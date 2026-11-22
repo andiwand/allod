@@ -64,8 +64,10 @@ first step.
   searchable and exportable. We don't send messages, bridge networks or replace a messenger.
 - **No office suite race.** Documents builds on OpenDocument.core (view, convert, search, light
   editing). Full Google-Docs-style collaborative editing is a direction, not a promise.
-- **No passwords, maps, video calls.** Good open-source tools exist (Vaultwarden, OpenStreetMap
-  apps, Jitsi). Point to them instead.
+- **No maps, video calls.** Good open-source tools exist (OpenStreetMap apps, Jitsi). Point to
+  them instead.
+- **No home-made crypto.** If Allod ever stores secrets (see Passwords under "Directions for
+  later"), it uses an existing open format and audited libraries.
 - **No lock-in by us.** No proprietary formats, no account required for local use, no telemetry,
   no ads. If Allod disappears, the folder still holds everything in formats other tools read.
 - **No mandatory cloud AI.** Features like photo search or faces run on the device or the user's
@@ -274,6 +276,13 @@ Mobile shells come with the first app that needs the phone (Calendar or Photos).
 - Bookmarks and RSS, location sharing with family.
 - A mail front end on top of the archive.
 - Collaborative editing of notes and documents (CRDT).
+- **Passwords (stretch goal).** Vaults as KeePass files (KDBX 4): open, encrypted on the device,
+  readable by KeePassXC, KeePassDX and KeePassium, which already do autofill. A first version
+  would only sync the `.kdbx` file and import the Google Password Manager CSV export; our own app
+  only if those clients fall short. Sync must merge vaults entry by entry, since a vault is one
+  file. For Bitwarden users, run Vaultwarden next to the Allod server instead of reimplementing
+  its protocol: Bitwarden's apps need a server and keep data in a database, which breaks "files
+  are the truth" and "the server is optional".
 
 ## Open questions
 

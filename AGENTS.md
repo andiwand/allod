@@ -19,7 +19,8 @@ project is at the idea stage: there is no code yet. The name may change.
   apps use open identifiers (email addresses, UIDs, URLs) and degrade gracefully when the other
   app is missing.
 - **The server is optional.** Nothing may require it for one user on one device.
-- **Out of scope:** a mail server, a messenger, passwords, maps. See "Borders" in PLAN.md.
+- **Out of scope:** a mail server, a messenger, maps. See "Borders" in PLAN.md. Passwords is a
+  stretch goal (see "Directions for later"), not part of the first apps.
 - **Standards at the edges:** CalDAV, CardDAV, WebDAV, IMAP wherever they fit.
 - No telemetry, no cloud AI.
 
