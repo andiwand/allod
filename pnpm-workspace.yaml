@@ -12,3 +12,5 @@ minimumReleaseAge: 10080
 # Packages whose install scripts may run (they fetch or build a native module).
 allowBuilds:
   better-sqlite3-multiple-ciphers: true
+  onnxruntime-node: false
+  protobufjs: false

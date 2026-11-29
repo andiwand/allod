@@ -12,6 +12,8 @@ searchable; it never sends. How data gets in is in [`sources.md`](sources.md).
   are not duplicated. Nothing is deleted because a later export no longer has it (exports have
   limits, phones lose history).
 - **Everything can be rebuilt** from these files; `.allod/` holds caches (search index).
+- **Exports and backups meet in one folder.** A WhatsApp chat imported from an export and
+  from a phone backup is one chat (see "Exports and backups" below).
 
 ## Folders
 
@@ -67,7 +69,7 @@ One JSON object per line, sorted by `time`, then `id`:
 
 | Field         | Meaning |
 | ------------- | ------- |
-| `id`          | stable id: 16 hex characters of a hash of the service's own message id where the source has one (Telegram, Signal, Threema), else (WhatsApp exports) of the time as written, sender, text, attachment names (without the per-export number iPhone puts in front) and the position among identical messages. The same message in two exports has the same id. |
+| `id`          | stable id: 16 hex characters of a hash of the service's own message id where the source has one (Telegram, Signal, Threema, WhatsApp backups: chat jid and key id), else (WhatsApp exports) of the time as written, sender, text, attachment names (without the per-export number iPhone puts in front) and the position among identical messages. The same message in two exports has the same id. |
 | `time`        | ISO 8601 with offset |
 | `sender`      | display name or number as the service shows it |
 | `fromMe`      | `true` for the user's own messages, when known |
@@ -78,6 +80,29 @@ One JSON object per line, sorted by `time`, then `id`:
 | `replyTo`     | id of the message this one replies to, in the same chat |
 | `edited`      | `true` when the message was edited |
 | `forwardedFrom` | who the message was forwarded from |
+
+## Exports and backups
+
+WhatsApp's chat exports carry no message ids, so their ids are hashes of what the export shows;
+backups (`whatsapp-backup`) have WhatsApp's own key ids. The same message from both would come
+in twice. So a backup finds the chat by its jid (`id` in `chat.toml`), else by title, and
+before merging folds what the chat already has under other ids:
+
+- A backup message is the same as one already there when both fall into the **same minute**
+  (exports show minutes), are on the **same side** (the user or someone else; unknown when the
+  export was imported without `--me`), and have the **same text** (whitespace and direction
+  marks aside). Media messages match media messages; their caption only has to match when the
+  export kept one. A system line matches any system line of the same minute.
+- Each message already there stands for at most one backup message: identical messages in one
+  minute ("ok", "ok") are matched one to one, the same sender first, then anyone on that side.
+- A matched message keeps its export id and text; when the export left its media out, it gets
+  the backup's. Replies to it point to its export id. Without `--me`, the backup's own messages
+  take the user's name from the export.
+- Backup ids hash the chat's jid and WhatsApp's key id, so Android and iPhone backups of the
+  same chat give the same ids, and a second backup adds only what is new.
+
+What can't match stays twice: messages from a different time zone than the archive's
+`default_timezone`, edited messages, locations, and system lines worded differently.
 
 ## Conversations across services
 
@@ -109,6 +134,6 @@ forwarded to another.
 
 ## Open points
 
-- Reactions, replies (quotes), edits and polls: not in WhatsApp's text export; they come with
-  the Android backup source (`msgstore.db`).
+- Reactions, edits and polls: not in WhatsApp's text export, and not yet read from backups
+  (replies are).
 - Should images from chats also appear in Photos (as `received/messenger/`), or only here?

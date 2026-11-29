@@ -12,12 +12,69 @@ export interface GalleryItem {
   albums: string[];
   width?: number;
   height?: number;
+  tags?: string[];
+  asks?: string[];
 }
 
 export interface Summary {
   areas: Record<string, number>;
   years: { year: number; count: number }[];
   albums: { name: string; count: number; cover: string; newest: number }[];
+  tags: { name: string; count: number }[];
+  /** Questions for the user: possible copies and unsure tags. */
+  questions: number;
+}
+
+/** How tags read in the app. */
+export const TAG_NAMES: Record<string, string> = {
+  phone: "Phone",
+  camera: "Camera",
+  screenshot: "Screenshots",
+  internet: "Internet",
+  video: "Videos",
+  people: "People",
+  animal: "Animals",
+  landscape: "Landscapes",
+  city: "City",
+  plant: "Plants",
+  food: "Food",
+  document: "Documents",
+  meme: "Memes",
+  vehicle: "Vehicles",
+  art: "Art",
+  night: "Night",
+  sport: "Sport",
+};
+export const tagName = (tag: string) => TAG_NAMES[tag] ?? tag;
+
+/** "Is this …?" for a tag question. */
+export const TAG_QUESTIONS: Record<string, string> = {
+  people: "Is this about people?",
+  animal: "Is there an animal?",
+  landscape: "Is this a landscape?",
+  city: "Is this a city scene?",
+  plant: "Is this about plants or flowers?",
+  food: "Is this food?",
+  document: "Is this a document?",
+  meme: "Is this a meme?",
+  internet: "Is this from the internet?",
+  vehicle: "Is there a vehicle?",
+  art: "Is this art?",
+  night: "Was this taken at night?",
+  sport: "Is this sport?",
+};
+
+export interface CopySide {
+  item: GalleryItem;
+  bytes: number;
+  device: string | null;
+  originalName: string | null;
+  sources: string[];
+}
+
+export interface Questions {
+  duplicates: { key: string; suggest: "a" | "b" | "unsure"; a: CopySide; b: CopySide }[];
+  tags: { item: GalleryItem; asks: string[] }[];
 }
 
 export interface PhotoRecord {
@@ -42,6 +99,7 @@ export interface PhotoRecord {
   albums: string[];
   archived?: boolean;
   provenance: { source: string; id?: string; at: string }[];
+  tags: string[];
 }
 
 export const thumbUrl = (lib: number, path: string, size: "s" | "l" = "s") =>

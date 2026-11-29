@@ -7,13 +7,15 @@ import { dirname, join, relative } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { openPart } from "@allod/archive";
 import type { MessageLibrary } from "@allod/messages-server";
-import type { PhotoLibrary } from "@allod/photos-server";
+import { dhash, type PhotoLibrary, SURE } from "@allod/photos-server";
 import { importTakeout } from "@allod/source-google-takeout";
 import { importSignalDesktop } from "@allod/source-signal";
 import { importTelegramExport } from "@allod/source-telegram";
 import { importThreemaBackup } from "@allod/source-threema";
-import { type DateOrder, importWhatsAppExport } from "@allod/source-whatsapp";
+import { type DateOrder, importWhatsAppBackup, importWhatsAppExport } from "@allod/source-whatsapp";
 import type { App } from "./state.ts";
+import { thumbnail } from "./thumbs.ts";
+import type { Tagger } from "./vision.ts";
 
 export interface Progress {
   phase: string;
@@ -28,11 +30,15 @@ export interface ImportRun {
   options: Record<string, unknown>;
   /** Scratch space on the data disk, for sources that need files unpacked. */
   tmpDir: string;
+  /** Scores pictures for tags (a model on this server). */
+  tagger: Tagger;
   onProgress: (p: Progress) => void;
 }
 
 export interface ImportKind {
   id: string;
+  /** Not an import the user starts from the import page (tagging, …). */
+  hidden?: boolean;
   app: App;
   label: string;
   /** What to give it, for the web app. */
@@ -166,6 +172,34 @@ export const importKinds: ImportKind[] = [
     },
   },
   {
+    id: "whatsapp-backup",
+    app: "messages",
+    label: "WhatsApp backup",
+    hint: "The whole history: Android's WhatsApp folder (with Databases/ and Media/) and the 64-digit key of the end-to-end encrypted backup, or an unencrypted iPhone backup from Finder or iTunes. Zipped, or a folder on the server. Chats already imported from exports are merged, not doubled.",
+    accept: ".zip",
+    options: [
+      { id: "key", label: "Backup key (Android)", placeholder: "64 hex digits", secret: true },
+      { id: "me", label: "Your name", placeholder: "how you want to appear" },
+    ],
+    async run({ library, inputs, options, tmpDir, onProgress }) {
+      const chats = [];
+      const key = text(options.key);
+      const me = text(options.me);
+      for (const path of inputs) {
+        const r = await unpacked(path, tmpDir, (folder) =>
+          importWhatsAppBackup(library as MessageLibrary, folder, {
+            ...(key ? { key } : {}),
+            ...(me ? { me } : {}),
+            onProgress: (done, total, title) =>
+              onProgress({ phase: "Importing", done, total, message: title }),
+          }),
+        );
+        chats.push(...r.chats);
+      }
+      return messageSummary(chats);
+    },
+  },
+  {
     id: "telegram",
     app: "messages",
     label: "Telegram",
@@ -237,6 +271,46 @@ export const importKinds: ImportKind[] = [
         chats.push(...r.chats);
       }
       return messageSummary(chats);
+    },
+  },
+  {
+    id: "tag-photos",
+    app: "photos",
+    hidden: true,
+    label: "Tag photos",
+    hint: "Looks at photos without tags yet and tags them with a model on this server.",
+    accept: "",
+    async run({ library, tagger, onProgress }) {
+      const photos = library as PhotoLibrary;
+      let done = 0;
+      let tagged = 0;
+      for (;;) {
+        const batch = photos.unscored(100);
+        if (batch.length === 0) break;
+        for (const item of batch) {
+          onProgress({
+            phase: "Looking at photos",
+            done,
+            message: item.path.split("/").at(-1) ?? "",
+          });
+          const preview = await thumbnail(photos.root, photos.resolve(item.path), item.sha256, "s");
+          // Files from before fingerprints existed get one from their preview; a photo no tool can
+          // read gets an empty fingerprint and scores, so it isn't tried again and again.
+          if (!item.phash) {
+            const phash = preview ? await dhash(preview) : undefined;
+            await photos.setHash(item.path, phash ?? "0".repeat(16));
+          }
+          if (!item.scored) {
+            const scores = preview ? await tagger.score(preview) : {};
+            await photos.setModelTags(item.path, scores);
+            if (Object.values(scores).some((s) => s >= SURE)) tagged++;
+          }
+          done++;
+        }
+      }
+      onProgress({ phase: "Looking for copies", done, total: done });
+      const copies = await photos.scanCopies();
+      return { photos: done, tagged, copies };
     },
   },
 ];

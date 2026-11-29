@@ -54,6 +54,10 @@ export interface TakeoutSummary {
   skipped: number;
   /** Deleted in the library before; their fingerprints keep them out. */
   deleted: number;
+  /** Better copies that took the place of a worse one in the library. */
+  replaced: number;
+  /** Worse copies of photos the library has better; their details went to the better one. */
+  worse: number;
   trashed: number;
   alreadyDone: number;
   undated: number;
@@ -412,6 +416,8 @@ export async function importTakeout(
     duplicates: 0,
     skipped: 0,
     deleted: 0,
+    replaced: 0,
+    worse: 0,
     trashed: planned.trashed,
     alreadyDone: 0,
     undated: 0,
@@ -457,6 +463,8 @@ export async function importTakeout(
         if (r.status === "added") summary.added++;
         else if (r.status === "duplicate") summary.duplicates++;
         else if (r.status === "deleted") summary.deleted++;
+        else if (r.status === "replaced") summary.replaced++;
+        else if (r.status === "worse") summary.worse++;
         else summary.skipped++;
         if (r.status === "added" && r.dateConfidence === "none") summary.undated++;
         if (r.status === "added" && r.path?.startsWith("received/")) summary.received++;

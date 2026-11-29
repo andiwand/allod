@@ -24,9 +24,16 @@ import { DateTime } from "luxon";
 import { stringify } from "smol-toml";
 import { type LibraryConfig, loadOrCreateConfig } from "./config.ts";
 import { isoWithOffset, type ResolvedTime, resolveCaptureTime } from "./dates.ts";
-import { type GalleryItem, type ItemQuery, PhotoIndex } from "./index-db.ts";
-import { type FileFacts, MetadataReader } from "./metadata.ts";
+import {
+  type DuplicateQuestion,
+  type GalleryItem,
+  type ItemQuery,
+  PhotoIndex,
+} from "./index-db.ts";
+import { type FileFacts, isVideoName, MetadataReader } from "./metadata.ts";
 import { classifyOrigin } from "./origin.ts";
+import { better, type Copy, hamming, SAME_PICTURE, sameShape } from "./similar.ts";
+import { metaTags, SURE } from "./tags.ts";
 import { normalizedExtension, renderTemplate, safeSegment, stem, usesTaken } from "./template.ts";
 import type {
   AlbumRef,
@@ -51,6 +58,8 @@ export const DELETED_FILE = "deleted.jsonl";
 
 export interface DeletedEntry {
   sha256: string;
+  /** The hash of the better copy that took this one's place. */
+  supersededBy?: string;
   originalName?: string;
   path: string;
   deletedAt: string;
@@ -144,7 +153,10 @@ export class PhotoLibrary {
    * stays in deleted.jsonl so that no later import brings it back. With `withPair`, the other
    * files of its pair (Live Photo video, RAW, edit) go too. Returns the deleted paths.
    */
-  async delete(path: string, options: { withPair?: boolean; by?: string } = {}): Promise<string[]> {
+  async delete(
+    path: string,
+    options: { withPair?: boolean; by?: string; supersededBy?: string } = {},
+  ): Promise<string[]> {
     const item = this.index.item(path);
     if (!item) throw new Error("no such file");
     const targets = [item, ...(options.withPair ? this.index.pairOf(item) : [])];
@@ -178,6 +190,7 @@ export class PhotoLibrary {
       };
       if (record?.originalName) entry.originalName = record.originalName;
       if (options.by) entry.by = options.by;
+      if (options.supersededBy) entry.supersededBy = options.supersededBy;
       await appendFile(join(this.root, DELETED_FILE), `${JSON.stringify(entry)}\n`);
       this.deleted.add(target.sha256);
       await rm(abs, { force: true });
@@ -186,6 +199,219 @@ export class PhotoLibrary {
       done.push(target.path);
     }
     return done;
+  }
+
+  // ---------- the same picture twice; tags; what the user decides ----------
+
+  /** Photos taken this close in time are compared as possible copies of each other. */
+  private static readonly COPY_WINDOW_MS = 2000;
+
+  private async copyOf(item: GalleryItem, record?: PhotoRecord): Promise<Copy> {
+    const info = await stat(this.resolve(item.path)).catch(() => undefined);
+    const r = record ?? (await this.readSidecar(item.path).catch(() => undefined));
+    const copy: Copy = { path: item.path, bytes: info?.size ?? 0 };
+    if (item.width) copy.width = item.width;
+    if (item.height) copy.height = item.height;
+    if (r?.device) copy.device = r.device;
+    return copy;
+  }
+
+  /** Two single photos that look like the same picture, unless the user said they aren't. */
+  private looksSame(a: GalleryItem, b: GalleryItem, notSame: string[]): boolean {
+    if (a.path === b.path || a.pair || b.pair || !a.phash || !b.phash) return false;
+    // All zeros: an unreadable file, or a picture with no detail (all one colour).
+    if (/^0+$/.test(a.phash) || /^0+$/.test(b.phash)) return false;
+    if (notSame.includes(b.sha256)) return false;
+    return hamming(a.phash, b.phash) <= SAME_PICTURE;
+  }
+
+  /**
+   * After a new single photo is placed: is it a copy of one already here? A clearly better copy
+   * takes the other's place, a clearly worse one gives way; when unsure, the user is asked.
+   */
+  private async compareCopies(
+    path: string,
+    record: PhotoRecord,
+  ): Promise<IngestResult | undefined> {
+    const item = this.index.item(path);
+    if (!item?.phash || !item.taken) return undefined;
+    const others = this.index
+      .near(item.sortMs, PhotoLibrary.COPY_WINDOW_MS)
+      .filter((o) => this.looksSame(item, o, record.notSame ?? []))
+      .sort(
+        (x, y) =>
+          hamming(item.phash as string, x.phash as string) -
+          hamming(item.phash as string, y.phash as string),
+      );
+    const other = others[0];
+    if (!other) return undefined;
+    const mine = await this.copyOf(item, record);
+    const theirs = await this.copyOf(other);
+    if (!sameShape(mine, theirs)) return undefined;
+    const choice = better(mine, theirs);
+    if (choice === "a") {
+      await this.supersede(other.path, path);
+      return { ...result("added", path, await this.readSidecar(path)), status: "replaced" };
+    }
+    if (choice === "b") {
+      await this.supersede(path, other.path);
+      return {
+        ...result("duplicate", other.path, await this.readSidecar(other.path)),
+        status: "worse",
+      };
+    }
+    this.index.putQuestion({
+      key: questionKey(other.sha256, item.sha256),
+      a: other.path,
+      b: path,
+      suggest: "unsure",
+    });
+    return undefined;
+  }
+
+  /**
+   * One copy takes another's place: the keeper gets everything the other knew (albums, people,
+   * descriptions, where it came from, a better date), the other goes, with its fingerprint kept
+   * as superseded so that it doesn't come back.
+   */
+  async supersede(loserPath: string, keeperPath: string, by?: string): Promise<void> {
+    const loser = await this.readSidecar(loserPath);
+    const keeper = await this.readSidecar(keeperPath);
+    for (const album of loser.albums) {
+      if (keeper.albums.includes(album)) continue;
+      keeper.albums.push(album);
+      await this.linkIntoAlbum({ path: album }, keeperPath, keeper.sha256, "allod");
+    }
+    keeper.provenance.push(
+      ...loser.provenance.filter(
+        (p) => !keeper.provenance.some((k) => k.source === p.source && k.id === p.id),
+      ),
+    );
+    keeper.subjects = [...new Set([...keeper.subjects, ...loser.subjects])];
+    keeper.tags = [...new Set([...keeper.tags, ...loser.tags])];
+    if (loser.tagsRejected?.length)
+      keeper.tagsRejected = [...new Set([...(keeper.tagsRejected ?? []), ...loser.tagsRejected])];
+    if (keeper.title === undefined && loser.title !== undefined) keeper.title = loser.title;
+    if (keeper.description === undefined && loser.description !== undefined) {
+      keeper.description = loser.description;
+    }
+    if (keeper.gps === undefined && loser.gps !== undefined) keeper.gps = loser.gps;
+    if (keeper.rating === undefined && loser.rating !== undefined) keeper.rating = loser.rating;
+    if (loser.archived) keeper.archived = true;
+    if (rank(loser.dateConfidence) > rank(keeper.dateConfidence) && loser.taken) {
+      keeper.taken = loser.taken;
+      keeper.dateConfidence = loser.dateConfidence;
+      if (loser.dateSource) keeper.dateSource = loser.dateSource;
+    }
+    await this.writeSidecar(keeperPath, keeper);
+    await this.delete(loserPath, { supersededBy: keeper.sha256, ...(by ? { by } : {}) });
+  }
+
+  /** Questions for the user: possible copies, and tags a model wasn't sure of. */
+  questions(): { duplicates: DuplicateQuestion[]; tags: GalleryItem[] } {
+    return { duplicates: this.index.questions(), tags: this.index.tagQuestions() };
+  }
+
+  /** The user's answer to "the same picture?": keep a, keep b, or both are different pictures. */
+  async answerDuplicate(key: string, answer: "a" | "b" | "both", by?: string): Promise<void> {
+    const q = this.index.questions().find((x) => x.key === key);
+    if (!q) throw new Error("no such question");
+    if (answer === "a") await this.supersede(q.b, q.a, by);
+    else if (answer === "b") await this.supersede(q.a, q.b, by);
+    else {
+      const a = await this.readSidecar(q.a);
+      const b = await this.readSidecar(q.b);
+      a.notSame = [...new Set([...(a.notSame ?? []), b.sha256])];
+      b.notSame = [...new Set([...(b.notSame ?? []), a.sha256])];
+      await this.writeSidecar(q.a, a);
+      await this.writeSidecar(q.b, b);
+      this.index.dropQuestions(q.a);
+      this.index.dropQuestions(q.b);
+    }
+  }
+
+  /** The user's answer to "does this tag fit?": written into the sidecar, never asked again. */
+  async answerTag(path: string, tag: string, fits: boolean): Promise<void> {
+    const record = await this.readSidecar(path);
+    record.tags = record.tags.filter((t) => t !== tag);
+    record.tagsRejected = (record.tagsRejected ?? []).filter((t) => t !== tag);
+    if (fits) record.tags.push(tag);
+    else record.tagsRejected.push(tag);
+    if (record.tagsRejected.length === 0) delete record.tagsRejected;
+    await this.writeSidecar(path, record);
+  }
+
+  /**
+   * Adds the tags a file's camera, origin and kind give, and a model's sure ones (for files from
+   * before tags existed, or scored before a threshold changed). True if something was added.
+   */
+  private withMetaTags(path: string, record: PhotoRecord): boolean {
+    const rejected = new Set(record.tagsRejected ?? []);
+    const add = metaTags({
+      ...(record.device ? { device: record.device } : {}),
+      origin: record.origin,
+      kind: isVideoName(path) ? "video" : "photo",
+    }).filter((t) => !record.tags.includes(t) && !rejected.has(t));
+    // A model's sure tags too, by today's threshold.
+    for (const [tag, score] of Object.entries(record.tagScores ?? {})) {
+      if (score >= SURE && !record.tags.includes(tag) && !rejected.has(tag) && !add.includes(tag))
+        add.push(tag);
+    }
+    record.tags.push(...add);
+    return add.length > 0;
+  }
+
+  /** A model's scores for a photo: sure ones become tags, unsure ones questions. */
+  async setModelTags(path: string, scores: Record<string, number>): Promise<void> {
+    const record = await this.readSidecar(path);
+    this.withMetaTags(path, record);
+    const rejected = new Set(record.tagsRejected ?? []);
+    record.tagScores = { ...(record.tagScores ?? {}), ...scores };
+    for (const [tag, score] of Object.entries(scores)) {
+      if (score >= SURE && !rejected.has(tag) && !record.tags.includes(tag)) record.tags.push(tag);
+    }
+    await this.writeSidecar(path, record);
+  }
+
+  /** Gives a photo its fingerprint (for files from before fingerprints existed). */
+  async setHash(path: string, phash: string): Promise<void> {
+    const record = await this.readSidecar(path);
+    record.phash = phash;
+    await this.writeSidecar(path, record);
+  }
+
+  /** Photos a model hasn't looked at yet, or without a fingerprint. */
+  unscored(limit = 500): GalleryItem[] {
+    return this.index.unscored(limit);
+  }
+
+  /**
+   * Finds possible copies in the whole library and asks about them (after a rebuild, or for a
+   * library that grew before this existed). Nothing is replaced without the user here.
+   */
+  async scanCopies(): Promise<number> {
+    const items = this.index.hashed();
+    let asked = 0;
+    for (let i = 0; i < items.length; i++) {
+      const a = items[i] as GalleryItem;
+      for (let j = i + 1; j < items.length; j++) {
+        const b = items[j] as GalleryItem;
+        if (b.sortMs - a.sortMs > PhotoLibrary.COPY_WINDOW_MS) break;
+        const record = await this.readSidecar(a.path).catch(() => undefined);
+        if (!record || !this.looksSame(a, b, record.notSame ?? [])) continue;
+        const ca = await this.copyOf(a, record);
+        const cb = await this.copyOf(b);
+        if (!sameShape(ca, cb)) continue;
+        this.index.putQuestion({
+          key: questionKey(a.sha256, b.sha256),
+          a: a.path,
+          b: b.path,
+          suggest: better(ca, cb),
+        });
+        asked++;
+      }
+    }
+    return asked;
   }
 
   /** How many files the library holds, by area (library, undated, received). */
@@ -305,7 +531,8 @@ export class PhotoLibrary {
       base = this.reserveBase(top, this.relativeBase(primary, groupTime, facts, sourceId));
       const record = buildRecord(primary, facts, groupTime, origin, sourceId, at, albums);
       const path = await this.place(primary, base, record, albums, sourceId, true, paired);
-      results.push(result("added", path, record));
+      const copy = paired ? undefined : await this.compareCopies(path, record);
+      results.push(copy ?? result("added", path, record));
     }
 
     // 2. The other members take the primary's base name.
@@ -616,12 +843,14 @@ export class PhotoLibrary {
             continue;
           }
           const relPath = toPosix(relative(this.root, file));
+          if (this.withMetaTags(relPath, record)) await this.writeSidecar(relPath, record);
           this.index.put(record.sha256, relPath);
           this.index.putItem(relPath, record);
           count++;
         }
       }
     });
+    await this.scanCopies();
     return count;
   }
 }
@@ -634,6 +863,11 @@ function result(status: "added" | "duplicate", path: string, record: PhotoRecord
     dateConfidence: record.dateConfidence,
     role: record.role,
   };
+}
+
+/** One key per pair of files (by content), whichever order they come in. */
+function questionKey(a: string, b: string): string {
+  return [a.slice(0, 16), b.slice(0, 16)].sort().join("-");
 }
 
 function rank(confidence: string): number {
@@ -689,6 +923,11 @@ function buildRecord(
     role: member.role,
     subjects: [...new Set(hints.people ?? [])],
     albums: albums.map(albumPath),
+    tags: metaTags({
+      ...(facts.device ? { device: facts.device } : {}),
+      origin,
+      kind: facts.kind,
+    }),
     provenance: [
       hints.sourceItemId
         ? { source: sourceId, id: hints.sourceItemId, at }
@@ -700,6 +939,7 @@ function buildRecord(
   if (time.guess) record.dateGuess = isoWithOffset(time.guess);
   if (time.guessSource) record.dateGuessSource = time.guessSource;
   if (facts.device) record.device = facts.device;
+  if (facts.phash) record.phash = facts.phash;
   if (facts.width && facts.height) {
     record.width = facts.width;
     record.height = facts.height;

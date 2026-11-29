@@ -24,6 +24,8 @@ beforeAll(async () => {
     host: "127.0.0.1",
     dataDir: join(work, "data"),
     importRoots: [join(work, "import")],
+    // A stand-in for the CLIP model: every picture is a landscape, maybe with people.
+    tagger: { score: async () => ({ landscape: 0.72, people: 0.31, meme: 0.02 }) },
     webDir: join(work, "no-web"),
     log: (line) => logs.push(line),
   });
@@ -324,6 +326,7 @@ describe("uploads and imports", () => {
     expect(kinds.map((k) => k.id)).toEqual([
       "google-takeout",
       "whatsapp",
+      "whatsapp-backup",
       "telegram",
       "signal",
       "threema",
@@ -524,6 +527,73 @@ describe("uploads and imports", () => {
     });
     expect(write.status).toBe(404);
     expect(write.data.error).toMatch(/read-only/);
+  });
+});
+
+describe("tags and questions", () => {
+  it("tags photos on request, asks about unsure tags, and keeps the answers", async () => {
+    const { photos } = await libraries(admin);
+    const started = await admin.call("POST", `/api/photos/${photos}/tag`);
+    expect(started.status).toBe(200);
+    const job = await waitForJob(admin, (started.data.job as { id: number }).id);
+    expect(job).toMatchObject({ status: "done" });
+
+    const tagged = (await admin.call("GET", `/api/photos/${photos}/items?tag=landscape`)).data
+      .items as { path: string; tags: string[] }[];
+    expect(tagged.length).toBeGreaterThan(0);
+    expect(tagged[0]?.tags).toContain("landscape");
+
+    const questions = (await admin.call("GET", `/api/photos/${photos}/questions`))
+      .data as unknown as {
+      tags: { item: { path: string }; asks: string[] }[];
+    };
+    expect(questions.tags.length).toBe(tagged.length);
+    expect(questions.tags[0]?.asks).toEqual(["people"]);
+    const path = questions.tags[0]?.item.path as string;
+    const answer = await admin.call("POST", `/api/photos/${photos}/answer`, {
+      path,
+      tag: "people",
+      fits: true,
+    });
+    expect(answer.status).toBe(200);
+    const item = (
+      await admin.call("GET", `/api/photos/${photos}/item?path=${encodeURIComponent(path)}`)
+    ).data.record as { tags: string[] };
+    expect(item.tags).toEqual(expect.arrayContaining(["landscape", "people"]));
+    expect(
+      (await admin.call("POST", `/api/photos/${photos}/answer`, { duplicate: "x", keep: "c" }))
+        .status,
+    ).toBe(400);
+    expect(
+      (await admin.call("POST", `/api/photos/${photos}/answer`, { duplicate: "nope", keep: "a" }))
+        .status,
+    ).toBe(404);
+  });
+
+  it("tags new photos after an import when automatic tags are on", async () => {
+    expect((await admin.call("GET", "/api/admin/settings")).data.autoTags).toBe(false);
+    await admin.call("PUT", "/api/admin/settings", { autoTags: true });
+    const { photos } = await libraries(admin);
+    await rm(join(work, "data", "users", "root", "photos", ".allod", "sources"), {
+      recursive: true,
+      force: true,
+    });
+    await admin.call("POST", "/api/jobs", {
+      libraryId: photos,
+      kind: "google-takeout",
+      paths: [join(work, "import", "takeout-001.zip")],
+    });
+    await server.context.idle();
+    await server.context.idle();
+    const jobs = (await admin.call("GET", "/api/jobs")).data.jobs as {
+      kind: string;
+      status: string;
+    }[];
+    expect(jobs[0]).toMatchObject({ kind: "tag-photos", status: "done" });
+    expect((await anna.call("GET", "/api/imports/kinds")).data.kinds).not.toContainEqual(
+      expect.objectContaining({ id: "tag-photos" }),
+    );
+    await admin.call("PUT", "/api/admin/settings", { autoTags: false });
   });
 });
 

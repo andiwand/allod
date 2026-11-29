@@ -121,6 +121,16 @@ export interface PhotoRecord {
   archived?: boolean;
   hidden?: boolean;
   provenance: Provenance[];
+  /** Perceptual hash (dHash, 16 hex digits): finds the same picture in another file. */
+  phash?: string;
+  /** Tags the photo has: from rules, from a model when it was sure, or confirmed by the user. */
+  tags: string[];
+  /** A model's scores (0–1) per tag, including the ones it wasn't sure of. */
+  tagScores?: Record<string, number>;
+  /** Tags the user said don't fit; they are never given again. */
+  tagsRejected?: string[];
+  /** Hashes of files the user said are a different picture, though they look alike. */
+  notSame?: string[];
 }
 
 export interface Provenance {
@@ -131,7 +141,12 @@ export interface Provenance {
 }
 
 /** "deleted": the user deleted this content before; its fingerprint keeps it out. */
-export type IngestStatus = "added" | "duplicate" | "skipped" | "deleted";
+/**
+ * "deleted": the user deleted this content before; its fingerprint keeps it out. "replaced": the
+ * file was a better copy of one in the library and took its place. "worse": the library has a
+ * better copy of it, which keeps the details.
+ */
+export type IngestStatus = "added" | "duplicate" | "skipped" | "deleted" | "replaced" | "worse";
 
 export interface IngestResult {
   status: IngestStatus;

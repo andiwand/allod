@@ -80,6 +80,16 @@ In WhatsApp, open a chat → Export chat → Include media, and save the `.zip` 
 pnpm allod messages import whatsapp ~/Downloads/WhatsApp\ Chat*.zip --library ~/Messages --me "Your Name"
 ```
 
+Exports stop at 40,000 messages per chat. For everything, use the backup: on Android, turn
+on the end-to-end encrypted backup (Chats → Chat backup), note its 64-digit key, and copy the
+phone's `Android/media/com.whatsapp/WhatsApp` folder; on an iPhone, make an unencrypted backup in
+Finder or iTunes. Chats you already imported from exports are merged, not doubled:
+
+```sh
+pnpm allod messages import whatsapp-backup ~/WhatsApp --key "…64 digits…" --me "Your Name" --library ~/Messages
+pnpm allod messages import whatsapp-backup ~/Library/Application\ Support/MobileSync/Backup/<id> --library ~/Messages
+```
+
 Telegram, Signal and Threema work the same way:
 
 ```sh

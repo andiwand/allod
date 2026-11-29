@@ -17,6 +17,7 @@ import {
 } from "./state.ts";
 import { closeThumbnails } from "./thumbs.ts";
 import { folderBytes, UsageCache } from "./usage.ts";
+import { clipTagger, type Tagger } from "./vision.ts";
 
 export interface ContextOptions {
   /** Where user data lives: <data>/users/<name>/<app> by default. */
@@ -33,6 +34,8 @@ export interface ContextOptions {
    * one the proxy added), for the login throttle. Only set it when a proxy is in front.
    */
   trustProxy?: boolean;
+  /** Scores pictures for automatic tags (default: CLIP, downloaded into the config folder). */
+  tagger?: Tagger;
   /** Run import jobs (default true; the command line's `users` doesn't, the server does). */
   runJobs?: boolean;
   log?: (line: string) => void;
@@ -42,6 +45,7 @@ export class Context {
   readonly dataDir: string;
   readonly configDir: string;
   readonly trustProxy: boolean;
+  readonly tagger: Tagger;
   readonly state: State;
   readonly usage = new UsageCache();
   readonly log: (line: string) => void;
@@ -60,6 +64,7 @@ export class Context {
     this.configDir = resolve(options.configDir ?? join(dirname(this.dataDir), "config"));
     this.state = new State(join(this.configDir, "state.sqlite"), this.dataDir);
     this.trustProxy = options.trustProxy ?? false;
+    this.tagger = options.tagger ?? clipTagger(this.configDir);
     this.defaultImportRoots = (options.importRoots ?? []).map((p) => resolve(p));
     this.log = options.log ?? ((line) => process.stdout.write(`${line}\n`));
     this.runJobs = options.runJobs ?? true;
@@ -218,6 +223,28 @@ export class Context {
     return importKinds;
   }
 
+  /** Automatic tags with the model: off until an admin turns them on (the model is a download). */
+  autoTags(): boolean {
+    return this.state.setting<boolean>("autoTags", false);
+  }
+
+  /** Queues tagging of a Photos library's untagged photos (the user needs write access). */
+  startTagging(user: User, libraryId: number): Job {
+    const lib = this.access(user, libraryId, true);
+    if (lib.app !== "photos") throw new StateError("tags are for Photos libraries");
+    return this.queueTagging(user.id, lib.id);
+  }
+
+  private queueTagging(userId: number, libraryId: number): Job {
+    const waiting = this.state
+      .jobs({ status: "queued", limit: 1000 })
+      .find((j) => j.kind === "tag-photos" && j.libraryId === libraryId);
+    if (waiting) return waiting;
+    const job = this.state.createJob({ userId, libraryId, kind: "tag-photos", inputs: [] });
+    this.enqueue(job.id);
+    return job;
+  }
+
   /** Queues an import; inputs are uploads of the user or (for admins) paths on the server. */
   async startImport(
     user: User,
@@ -327,6 +354,7 @@ export class Context {
         inputs: job.inputs,
         options: { ...job.options, ...secrets },
         tmpDir: this.tmpDir(),
+        tagger: this.tagger,
         onProgress,
       });
       this.state.updateJob(jobId, {
@@ -339,6 +367,10 @@ export class Context {
       // Uploads that were imported are not needed any more.
       for (const id of (job.options.uploads as string[] | undefined) ?? [])
         await this.deleteUpload(id);
+      // New photos get their tags right after, when automatic tags are on.
+      if (lib.app === "photos" && kind.id !== "tag-photos" && this.autoTags()) {
+        this.queueTagging(job.userId, lib.id);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       fail(message);

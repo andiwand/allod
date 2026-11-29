@@ -143,11 +143,12 @@ Details in [`spec/photos.md`](spec/photos.md).
 - Thumbnails and previews are a cache that can be rebuilt.
 - **Deleting is for good:** the file goes, a fingerprint (its hash) stays in `deleted.jsonl`, so
   no other backup or import brings it back.
-- **Better copies win (planned):** when an original turns up for a photo Google re-encoded, the
+- **Better copies win:** when an original turns up for a photo Google re-encoded, the
   better copy replaces the worse one, keeping all details (see "Duplicates" in
   `spec/photos.md`).
-- **Automatic tags (planned):** phone, camera, people, meme, internet, animal, landscape, …,
-  from metadata and local models (see "Automatic tags" in `spec/photos.md`).
+- **Automatic tags:** phone, camera, people, meme, internet, animal, landscape, …, from
+  metadata and a local CLIP model (see "Automatic tags" in `spec/photos.md`). Built 2026-11-29,
+  with better copies and the "Needs you" page.
 - Backup from the phone (the hard part on iOS: background limits), albums, a map, timeline,
   sharing, shared albums.
 - Search by text ("dog on a beach"), text in images, faces and duplicates, through the model
@@ -212,7 +213,8 @@ Getting the data out of each service is the hard part:
 - Storage: one folder per chat, messages as JSON Lines, media next to them. Details in
   [`spec/messages.md`](spec/messages.md). *Started 2026-11-29:* WhatsApp chat exports
   (`allod messages import whatsapp`); Telegram exports, Signal Desktop and Threema backups since
-  the same day. WhatsApp's full Android/iPhone backups come next.
+  the same day; full WhatsApp backups (Android crypt15/crypt14, unencrypted iPhone) too, merged
+  with exports. They still need a check against real backups.
 - Search across all chats and services, with attachments.
 - **One conversation across services:** the same person on WhatsApp and Signal shows as one
   timeline; sources can be switched on and off, linked and separated (see

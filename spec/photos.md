@@ -249,13 +249,26 @@ per pair: the original, else the edit, else the RAW, else the video.
 The identity of a file is the SHA-256 of its bytes. A file already in the library is not added
 again; its sidecar only gains a provenance entry and any albums.
 
-**Better copies replace worse ones (planned).** The same photo often exists twice: re-encoded by
-Google ("storage saver", smaller, metadata stripped) and as the original from the camera or an
-old backup. The intake finds such near duplicates by capture time, camera and a perceptual hash
-of the picture, keeps the better copy (higher resolution, larger, more metadata, not
-re-encoded), carries over the sidecar's details (albums, descriptions, people, provenance), and
-records the weaker copy's fingerprint in `deleted.jsonl` with `"supersededBy"`, so it doesn't
-come back. Every replacement is listed for the user, who can undo it.
+**Better copies replace worse ones.** The same photo often exists twice: re-encoded by Google
+("storage saver", smaller) or an app, and as the original from the camera or an old backup.
+
+- **Same picture:** every photo gets a perceptual hash at intake (`allod:phash`, a 64-bit
+  difference hash; from the camera's embedded preview for HEIC and RAW). Two single photos (not
+  part of a pair) taken within 2 seconds of each other, whose hashes differ in at most 6 bits
+  and whose shapes match, are taken for the same picture — unless the user said they aren't
+  (`allod:notSame`, the other file's hash).
+- **Which one to keep:** clearly better is 40 %+ more pixels; or the same size and the
+  camera's own format (HEIC, RAW) with camera details against a JPEG; or the same size and a
+  file at least 1.6× larger that still has its camera details. Anything else is unclear.
+- **Clear:** the better copy stays (or takes the other's place, when it comes later). It gets
+  everything the other knew — albums (with their links), people, descriptions, place, rating,
+  provenance, a more trustworthy date — and the other goes, its fingerprint in `deleted.jsonl`
+  with `"supersededBy": "<hash of the better copy>"`, so it doesn't come back with a later
+  import. The import reports it ("replaced", "worse copy").
+- **Unclear:** both stay, and the user is asked on the "Needs you" page.
+- Photos imported before this existed get their hash when the tagging job looks at them; it then
+  searches the whole library for copies and asks about them (it doesn't replace on its own).
+  A rebuilt index does the same search.
 
 ## Deleting
 
@@ -270,21 +283,30 @@ Live Photo video, RAW or edit). There is no trash folder. What stays is a finger
 The intake skips content whose hash is listed, whichever source or backup it comes from. The
 file is part of the data (not a cache): copying the library copies the decisions.
 
-## Automatic tags (planned)
+## Automatic tags
 
-Tags that describe a photo, written into the sidecar (`dc:subject` with an `allod:` prefix, so
-they stay apart from the user's own keywords) and offered as filters in the gallery:
+Tags describe a photo; the gallery filters by them. They live in the sidecar, apart from the
+user's own keywords (`dc:subject`):
 
-| Tag         | From |
-| ----------- | ---- |
-| `phone`, `camera` | camera make and model (a list of phone makers and models), lens data |
-| `screenshot`, `internet` | origin, file names, sizes typical of screens, a classifier for memes and shared graphics |
-| `meme`      | image classifier (text over image, typical formats) |
-| `people`    | face detection and a classifier: people are the subject, not in the background |
-| `animal`, `landscape`, `food`, `document`, `city`, … | an image-text model (CLIP class) matching the picture against the tag names |
+| Property            | Meaning |
+| ------------------- | ------- |
+| `allod:tags`        | the tags the photo has |
+| `allod:tagScores`   | a model's scores, `tag=0.734` |
+| `allod:tagsRejected`| tags the user said don't fit; never given again |
 
-Models run locally in the model slots (see "Search and AI" in PLAN.md). Tags carry a confidence;
-the user can confirm or remove them, which writes the decision into the sidecar.
+Where tags come from:
+
+| Tag | From |
+| --- | ---- |
+| `phone`, `camera` | the camera's make and model (a list of phone makers and models) |
+| `screenshot`, `internet` (downloads), `video` | origin and kind |
+| `people`, `animal`, `landscape`, `city`, `plant`, `food`, `document`, `meme`, `internet`, `vehicle`, `art`, `night`, `sport` | an image-text model (CLIP ViT-B/32, run on the server with ONNX Runtime) comparing the picture with a few phrases per tag; a tag's score is the sum of its phrases' shares |
+
+Rules always apply. The model runs when an admin turns on automatic tags (after each photo
+import) or when someone asks for it ("Look for tags now"); it is downloaded once (about 160 MB)
+into the server's config folder, and pictures never leave the server. From a score of 0.45 a
+tag is given; between 0.25 and 0.45 the user is asked. Later, faces (who is in a photo) will
+come from a separate model slot.
 
 ## Changing the layout
 
@@ -293,11 +315,20 @@ would make and runs only when confirmed. It moves files in `library/` together w
 sidecars and recreates the links in `albums/`. Capture times come from the sidecars, so the
 result does not depend on when files were imported.
 
-## Needs you (planned)
+## Needs you
 
-Possible duplicates, uncertain tags and undated photos are collected on one review page, where
-the user decides. The answers are written into the sidecars (dates, tags) and `deleted.jsonl`
-(what goes), never kept only in a cache.
+One page collects what Allod isn't sure of, for the user to decide:
+
+- **The same picture?** Two copies side by side, with what tells them apart (size, file size,
+  camera, date, where each came from) and which one looks better. Keep one (it gets everything
+  the other knew; the other is deleted for good with its fingerprint), or say they are different
+  pictures (`allod:notSame`).
+- **Tags to check:** "Is this a landscape?" — yes adds the tag, no rejects it for good.
+- **Undated photos:** a link to them (fixing dates on that page is planned).
+
+The answers go into the sidecars and `deleted.jsonl`; the open questions themselves are a cache
+in the index, found again by the copy search after a rebuild. Later: faces to name, contacts
+that may be one person.
 
 ## Open points
 

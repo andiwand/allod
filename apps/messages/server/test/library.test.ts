@@ -103,6 +103,34 @@ describe("the archive", () => {
     expect(m?.attachments?.[0]?.file).toBe("media/p.jpg");
   });
 
+  it("lets a source reconcile incoming messages with what the chat has", async () => {
+    const library = await archive("reconcile");
+    const chat = { service: "test", title: "Anna" };
+    await library.importChat(chat, [text("old", "2024-05-01T10:00:00Z")], "export");
+    const photo = await stage(library, "photo");
+    let seen: string[] = [];
+    const r = await library.importChat(
+      chat,
+      [
+        text("dup", "2024-05-01T10:00:00Z", {
+          attachments: [{ name: "p.jpg", file: photo, kind: "image" }],
+        }),
+        text("new", "2024-05-01T11:00:00Z"),
+      ],
+      "backup",
+      {
+        reconcile: (existing, incoming) => {
+          seen = existing.map((m) => m.id);
+          return incoming.filter((m) => m.id !== "dup");
+        },
+      },
+    );
+    expect(seen).toEqual(["old"]);
+    expect(r).toMatchObject({ added: 1, total: 2, media: 0 });
+    // The dropped message's staged photo is discarded.
+    expect(await tmpFiles(library)).toEqual([]);
+  });
+
   it("keeps media another message still shows when deleting", async () => {
     const library = await archive("delete");
     const chat = { service: "test", title: "Cleo" };

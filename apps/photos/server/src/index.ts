@@ -1,6 +1,6 @@
 export * from "./config.ts";
 export * from "./dates.ts";
-export { areaOf, type GalleryItem, type ItemQuery } from "./index-db.ts";
+export { areaOf, type DuplicateQuestion, type GalleryItem, type ItemQuery } from "./index-db.ts";
 export type { LibraryWarning, OpenOptions } from "./library.ts";
 export {
   ALBUMS_DIR,
@@ -14,6 +14,8 @@ export {
 } from "./library.ts";
 export { isMediaName, isRawName, isVideoName } from "./metadata.ts";
 export * from "./origin.ts";
+export { better, type Copy, dhash, hamming, SAME_PICTURE, sameShape } from "./similar.ts";
+export { ASK, isPhone, META_TAGS, metaTags, SURE } from "./tags.ts";
 export * from "./template.ts";
 export * from "./types.ts";
 export { formatXmp, parseXmp } from "./xmp.ts";

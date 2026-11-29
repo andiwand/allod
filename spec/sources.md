@@ -255,7 +255,7 @@ unpacked folder, or the `.txt` with the media beside it. One export is one chat.
 - Times are the phone's local time without a zone: read in the archive's `default_timezone`.
   Ids use the time as written, so a change of zone doesn't duplicate messages.
 - Exports have limits (fewer messages with media) and carry no reactions, replies or edits.
-  The backup source below has all of it.
+  The backup source below has the replies and all media.
 
 ### `telegram-export` (import)
 
@@ -305,17 +305,44 @@ the backup password, or the unpacked folder.
 The Signal and Threema formats are read as documented by their apps and by the tools that read
 them; they change with app versions, so real backups are the test that counts.
 
-### `whatsapp-backup` (import, planned)
+### `whatsapp-backup` (import)
 
-The full history from a phone backup, including reactions, replies, edits and media:
+The full history from a phone backup, including replies and all media, without the limits of
+exports. It goes into the same `whatsapp/<chat>/` folders; how it merges with chats from exports
+is in [`messages.md`](messages.md) ("Exports and backups").
 
-- **Android:** `msgstore.db.crypt15` from the WhatsApp folder, decrypted with the 64-digit key
-  of the end-to-end encrypted backup (Settings → Chats → Chat backup); media from
-  `WhatsApp/Media/`. Older `crypt14` with the `key` file from a rooted phone.
-- **iPhone:** `ChatStorage.sqlite` and the `Message/Media` folder from an unencrypted (or
-  decrypted) iTunes/Finder backup.
+- **Android:** `msgstore.db.crypt15` from `Android/media/com.whatsapp/WhatsApp/Databases/`,
+  decrypted with the 64-digit key of the end-to-end encrypted backup (Settings → Chats → Chat
+  backup; `--key`, spaces allowed, or the path of `encrypted_backup.key`); media from the
+  WhatsApp folder's `Media/`. Older `.crypt14` with the `key` file from a rooted phone (next to
+  the backup or as `--key`). An already decrypted `msgstore.db` works too. The path can be the
+  WhatsApp folder, a folder above it, `Databases/` or the database file; the newest dated
+  backup (`msgstore-YYYY-MM-DD.1.db.crypt15`) is used when there is no `msgstore.db.crypt15`.
+- The format (as read by wa-crypt-tools): a varint-sized protobuf header (`BackupPrefix`; the IV
+  in field 3 for crypt15, field 2 for crypt14), AES-256-GCM of the zlib-compressed database, the
+  16-byte tag, and an MD5 of everything before it (checked; missing in multifile backups). The
+  crypt15 key is the root key through HMAC-SHA256 (zero salt, "backup encryption", counter 1).
+  The decrypted copy lives in `.allod/tmp` during the import and is deleted after it.
+- The database in WhatsApp's schema since about 2022 (`message`, `chat`, `jid`,
+  `message_media`, `message_quoted`, `message_system`, `jid_map`); the older one (`messages`) is
+  refused with a message. LIDs are mapped to phone numbers where `jid_map` has them.
+- msgstore.db has no names for people: `wa.db` next to it (from a rooted phone) names them;
+  else the number ("+43…"). Groups have their subject. The user is `--me` (default "Me").
+- **iPhone:** `ChatStorage.sqlite` with `Message/Media/`, as WhatsApp's shared container folder
+  or inside an unencrypted iTunes/Finder backup (found through `Manifest.db`, domain
+  `AppDomainGroup-group.net.whatsapp.WhatsApp.shared`, file at `<fileID[0:2]>/<fileID>`).
+  Encrypted backups are refused: make an unencrypted one or decrypt it first. Names come from
+  the chat (`ZPARTNERNAME`), the group member or the push name.
+- Kept: text, captions, media (images, video, voice and other audio, documents, stickers),
+  replies, locations, contacts (as a line), group events with a readable text (created,
+  renamed, added, removed, left …). Left out: deleted messages, status updates, broadcasts and
+  channels, security-code and encryption notices, reactions, edits, polls, calls.
+- Message ids from the chat's jid and WhatsApp's key id (`key_id` on Android, `ZSTANZAID` on
+  iPhone): the same on both, stable across backups. The chat's jid is its `id` in `chat.toml`.
+- Times: Android has milliseconds since 1970, iPhone seconds since 2001 (UTC).
 
-Both need real backups to build and test against; the formats change with WhatsApp versions.
+The tables and columns are read as WhatsApp-Chat-Exporter reads them and looked up before use;
+they change with WhatsApp versions, so real backups are the test that counts.
 
 ## Later sources on the same model
 

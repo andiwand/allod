@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.0 — 2026-11-29
+
+- **Automatic tags.** Photos get tags: from their camera and origin (phone, camera, screenshot,
+  internet, video), and, when an admin turns it on, from a model that runs on the server (people,
+  animals, landscapes, food, documents, memes and more). The gallery filters by tag.
+- **Better copies.** When the same photo comes in twice — the original and a re-encode, as
+  Google's storage saver makes them — the better copy stays and takes over everything the other
+  knew; the other is gone for good. Older libraries are searched for copies too.
+- **Full WhatsApp backups.** The whole history from Android (the end-to-end encrypted backup,
+  crypt15 or crypt14, with its key) or from an unencrypted iPhone backup — in the web app or with
+  `allod messages import whatsapp-backup`. Chats already imported from exports are merged, not
+  doubled.
+- **Needs you.** Where Allod isn't sure (two copies, a tag), it asks on one page instead of
+  guessing. Answers are written into the files and never asked again.
+
 ## 0.1.0 — 2026-11-29
 
 The first release: Photos and Messages on your own server.

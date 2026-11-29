@@ -207,6 +207,11 @@ describe("sidecars", () => {
     rating: 5,
     subjects: ["Anna", "Ben"],
     albums: ["Italy 2024", "Family/Christmas"],
+    tags: ["phone"],
+    phash: "8f0f0e1c3c7cf8f0",
+    tagScores: { people: 0.81, landscape: 0.42 },
+    tagsRejected: ["meme"],
+    notSame: ["b".repeat(64)],
     archived: true,
     provenance: [
       { source: "google-takeout", id: "AF1Qip", at: "2026-11-29T12:00:00+01:00" },

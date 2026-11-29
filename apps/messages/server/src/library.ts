@@ -90,6 +90,16 @@ export interface ChatImportResult {
   total: number;
 }
 
+export interface ImportOptions {
+  /**
+   * Sees the chat's messages before the merge and returns what to merge in place of the
+   * incoming ones: a source uses it to drop (or fold into the existing message) what is already
+   * there under another id, e.g. a backup's copy of a message imported from a chat export.
+   * Staged media of messages it drops is discarded.
+   */
+  reconcile?: (existing: Message[], incoming: IncomingMessage[]) => IncomingMessage[];
+}
+
 /** What a source reports per chat. */
 export interface ChatReport extends ChatImportResult {
   title: string;
@@ -694,13 +704,14 @@ export class MessageLibrary {
     chat: ChatInfo,
     incoming: IncomingMessage[],
     sourceId: string,
+    options: ImportOptions = {},
   ): Promise<ChatImportResult> {
     return this.exclusive(async () => {
       // Staged files can be shared by several messages: whatever wasn't moved in is discarded at
       // the end, also when the import fails.
       const moved = new Set<string>();
       try {
-        return await this.merge(chat, incoming, sourceId, moved);
+        return await this.merge(chat, incoming, sourceId, moved, options);
       } finally {
         for (const m of incoming) {
           for (const a of m.attachments ?? []) {
@@ -716,9 +727,10 @@ export class MessageLibrary {
     incoming: IncomingMessage[],
     sourceId: string,
     moved: Set<string>,
+    options: ImportOptions,
   ): Promise<ChatImportResult> {
     // Messages the user deleted stay out; so does their media.
-    const wanted = incoming
+    let wanted = incoming
       .filter((m) => !this.deletedIds.has(m.id))
       .map((m) =>
         m.attachments?.some((a) => this.deletedMedia.has(a.file.sha256))
@@ -741,6 +753,7 @@ export class MessageLibrary {
     await mkdir(mediaDir, { recursive: true });
 
     const byId = new Map((await this.readMessages(folder)).map((m) => [m.id, m]));
+    if (options.reconcile) wanted = options.reconcile([...byId.values()], wanted);
     const mediaByHash = new Map<string, Attachment>();
     for (const m of byId.values())
       for (const a of m.attachments ?? []) mediaByHash.set(a.sha256, a);

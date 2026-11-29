@@ -14,7 +14,7 @@ import {
 import { defaultSignalFolder, importSignalDesktop } from "@allod/source-signal";
 import { importTelegramExport } from "@allod/source-telegram";
 import { importThreemaBackup } from "@allod/source-threema";
-import { type DateOrder, importWhatsAppExport } from "@allod/source-whatsapp";
+import { type DateOrder, importWhatsAppBackup, importWhatsAppExport } from "@allod/source-whatsapp";
 import pc from "picocolors";
 import { Context } from "./context.ts";
 import { serve } from "./serve.ts";
@@ -64,7 +64,10 @@ ${pc.bold("Import WhatsApp chats")}
 
   Importing a newer export of the same chat adds only what is new.
 
-${pc.bold("Import Telegram, Signal and Threema")}
+${pc.bold("Import a WhatsApp backup, Telegram, Signal and Threema")}
+  allod messages import whatsapp-backup <folder or database> --library <folder> [--key <hex>] [--me <name>]
+                     The whole WhatsApp history: Android's WhatsApp folder and the 64-digit key of
+                     the encrypted backup, or an unencrypted iPhone backup. Merges with exports.
   allod messages import telegram <export folder or .zip> --library <folder>
                      Telegram Desktop's export as JSON (all chats or one).
   allod messages import signal [<Signal folder>] --library <folder> [--key <hex>]
@@ -245,6 +248,10 @@ function printSummary(s: TakeoutSummary, ms: number): void {
   if (s.skipped > 0) lines.push(row("Skipped", s.skipped, "by the origin rules in allod.toml"));
   if (s.trashed > 0) lines.push(row("Trash", s.trashed, "in Google's trash, not imported"));
   if (s.deleted > 0) lines.push(row("Deleted", s.deleted, "you deleted these before; kept out"));
+  if (s.replaced > 0)
+    lines.push(row("Replaced", s.replaced, "better copies took a worse one's place"));
+  if (s.worse > 0)
+    lines.push(row("Worse copy", s.worse, "the library has these in better quality"));
   if (s.alreadyDone > 0) lines.push(row("Before", s.alreadyDone, "imported in an earlier run"));
   if (s.withoutSidecar > 0) {
     lines.push(row("No sidecar", s.withoutSidecar, "Google's JSON not found; file metadata used"));
@@ -479,7 +486,7 @@ async function importWhatsApp(args: string[]): Promise<void> {
 }
 
 async function importMessenger(
-  service: "telegram" | "signal" | "threema",
+  service: "telegram" | "signal" | "threema" | "whatsapp-backup",
   args: string[],
 ): Promise<void> {
   const { values, positionals } = parseArgs({
@@ -502,7 +509,12 @@ async function importMessenger(
         : fail(`give the ${service} export to import`);
   const root = fromCwd(values.library);
   const library = await MessageLibrary.open(root);
-  const names = { telegram: "Telegram", signal: "Signal", threema: "Threema" };
+  const names = {
+    telegram: "Telegram",
+    signal: "Signal",
+    threema: "Threema",
+    "whatsapp-backup": "a WhatsApp backup",
+  };
   process.stdout.write(
     `${pc.bold(`Importing ${names[service]}`)} from ${pc.cyan(input)} into ${pc.cyan(root)}\n\n`,
   );
@@ -518,7 +530,13 @@ async function importMessenger(
   };
   try {
     if (service === "telegram") summary = await importTelegramExport(library, input, common);
-    else if (service === "signal") {
+    else if (service === "whatsapp-backup") {
+      summary = await importWhatsAppBackup(library, input, {
+        onProgress,
+        ...(values.key ? { key: values.key } : {}),
+        ...(values.me ? { me: values.me } : {}),
+      });
+    } else if (service === "signal") {
       summary = await importSignalDesktop(library, input, {
         ...common,
         ...(values.key ? { key: values.key } : {}),
@@ -575,9 +593,12 @@ async function main(argv: string[]): Promise<void> {
   if (
     app === "messages" &&
     command === "import" &&
-    ["telegram", "signal", "threema"].includes(rest[0] ?? "")
+    ["telegram", "signal", "threema", "whatsapp-backup"].includes(rest[0] ?? "")
   ) {
-    return importMessenger(rest[0] as "telegram" | "signal" | "threema", rest.slice(1));
+    return importMessenger(
+      rest[0] as "telegram" | "signal" | "threema" | "whatsapp-backup",
+      rest.slice(1),
+    );
   }
   process.stderr.write(HELP);
   fail(`unknown command: ${argv.join(" ")}`);

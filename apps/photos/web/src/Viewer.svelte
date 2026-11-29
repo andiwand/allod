@@ -3,7 +3,14 @@
 // that shows what Allod knows about the file and where it came from.
 import { Dialog, del, formatDateTime, get, Icon } from "@allod/web-ui";
 import { onMount, untrack } from "svelte";
-import { fileUrl, type GalleryItem, type PhotoRecord, thumbUrl, viewUrl } from "./types.ts";
+import {
+  fileUrl,
+  type GalleryItem,
+  type PhotoRecord,
+  tagName,
+  thumbUrl,
+  viewUrl,
+} from "./types.ts";
 
 let {
   library,
@@ -269,6 +276,9 @@ const ORIGINS: Record<string, string> = {
           {#if r.subjects.length}
             <div><dt><Icon name="users" size={16} /> People</dt><dd>{r.subjects.join(", ")}</dd></div>
           {/if}
+          {#if r.tags?.length}
+            <div><dt><Icon name="tag" size={16} /> Tags</dt><dd class="tagrow">{#each r.tags as t (t)}<span class="chip">{tagName(t)}</span>{/each}</dd></div>
+          {/if}
           {#if r.albums.length}
             <div><dt><Icon name="album" size={16} /> Albums</dt><dd>{r.albums.join(", ")}</dd></div>
           {/if}
@@ -498,6 +508,11 @@ const ORIGINS: Record<string, string> = {
   }
   dd a {
     color: #f0a07e;
+  }
+  .tagrow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
   }
   .prov {
     display: block;

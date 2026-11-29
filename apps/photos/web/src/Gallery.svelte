@@ -10,6 +10,7 @@ let {
   library,
   area,
   album,
+  tag,
   years = [],
   canWrite = false,
   onChange,
@@ -17,6 +18,7 @@ let {
   library: number;
   area?: "library" | "undated" | "received";
   album?: string;
+  tag?: string;
   years?: { year: number; count: number }[];
   canWrite?: boolean;
   onChange?: () => void;
@@ -47,7 +49,7 @@ async function load(reset = false, before?: number) {
           ? `${last.sortMs}:${last.path}`
           : undefined;
     const res = await get<{ items: GalleryItem[] }>(
-      `/api/photos/${library}/items${qs({ area, album, after, limit: PAGE })}`,
+      `/api/photos/${library}/items${qs({ area, album, tag, after, limit: PAGE })}`,
     );
     if (gen !== generation) return;
     items = reset ? res.items : [...items, ...res.items];
@@ -64,6 +66,7 @@ $effect(() => {
   void library;
   void area;
   void album;
+  void tag;
   untrack(() => {
     items = [];
     done = false;

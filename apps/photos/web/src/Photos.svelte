@@ -2,21 +2,24 @@
 import { count, Empty, get, Icon, type Library, plural } from "@allod/web-ui";
 import { untrack } from "svelte";
 import Gallery from "./Gallery.svelte";
-import { type Summary, thumbUrl } from "./types.ts";
+import Review from "./Review.svelte";
+import { type Summary, tagName, thumbUrl } from "./types.ts";
 
-type View = "timeline" | "albums" | "undated" | "received" | "album";
+type View = "timeline" | "albums" | "undated" | "received" | "album" | "tag" | "review";
 
 let {
   libraries,
   library,
   view = "timeline",
   album,
+  tag,
   navigate,
 }: {
   libraries: Library[];
   library: Library;
   view?: View;
   album?: string;
+  tag?: string;
   navigate: (path: string) => void;
 } = $props();
 
@@ -60,6 +63,12 @@ const canWrite = $derived(library.role !== "read");
         </button>
         <h1 class="title">{album.split("/").at(-1)}</h1>
         {#if album.includes("/")}<p class="subtitle">{album}</p>{/if}
+      {:else if view === "tag" && tag}
+        <button class="btn quiet small back" onclick={() => navigate(base)}>
+          <Icon name="back" size={16} /> Timeline
+        </button>
+        <h1 class="title">{tagName(tag)}</h1>
+        <p class="subtitle">{plural(summary?.tags.find((t) => t.name === tag)?.count ?? 0, "photo")}</p>
       {:else}
         <h1 class="title">Photos</h1>
         <p class="subtitle">
@@ -73,7 +82,7 @@ const canWrite = $derived(library.role !== "read");
           {#each libraries as lib (lib.id)}<option value={lib.id}>{lib.name}{lib.ownerId === null ? " (shared)" : ""}</option>{/each}
         </select>
       {/if}
-      {#if view !== "album"}
+      {#if view !== "album" && view !== "tag"}
         <div class="tabs" role="tablist">
           <button role="tab" aria-selected={view === "timeline"} onclick={() => navigate(base)}>Timeline</button>
           <button role="tab" aria-selected={view === "albums"} onclick={() => navigate(`${base}/albums`)}>
@@ -82,6 +91,11 @@ const canWrite = $derived(library.role !== "read");
           {#if summary?.areas.undated}
             <button role="tab" aria-selected={view === "undated"} onclick={() => navigate(`${base}/undated`)}>
               Undated <span class="count">{count(summary.areas.undated)}</span>
+            </button>
+          {/if}
+          {#if summary?.questions}
+            <button role="tab" aria-selected={view === "review"} onclick={() => navigate(`${base}/review`)}>
+              Needs you <span class="count attention">{count(summary.questions)}</span>
             </button>
           {/if}
           {#if summary?.areas.received}
@@ -96,6 +110,16 @@ const canWrite = $derived(library.role !== "read");
 
   {#if error}<p class="error-box">{error}</p>{/if}
 
+  {#if view === "timeline" && summary && summary.tags.length > 0 && total > 0}
+    <nav class="tagbar" aria-label="Tags">
+      {#each summary.tags as t (t.name)}
+        <button class="chip tagchip" onclick={() => navigate(`${base}/tag/${encodeURIComponent(t.name)}`)}>
+          {tagName(t.name)} <span>{count(t.count)}</span>
+        </button>
+      {/each}
+    </nav>
+  {/if}
+
   {#if summary && total === 0}
     <Empty mark="/brand/apps/photos.svg" title="Your photos will live here">
       Bring them in from a Google Photos Takeout, or upload a folder of exports. Every photo keeps its
@@ -104,6 +128,8 @@ const canWrite = $derived(library.role !== "read");
         {#if canWrite}<button class="btn" onclick={() => navigate(`/import?app=photos&library=${library.id}`)}><Icon name="import" size={18} /> Import photos</button>{/if}
       {/snippet}
     </Empty>
+  {:else if view === "review"}
+    <Review library={library.id} {canWrite} undated={summary?.areas.undated ?? 0} onChange={refresh} {navigate} />
   {:else if view === "albums"}
     {#if summary && summary.albums.length === 0}
       <Empty title="No albums yet">Albums from your imports show up here, as folders of links in <code>albums/</code>.</Empty>
@@ -139,8 +165,9 @@ const canWrite = $derived(library.role !== "read");
     {/if}
     <Gallery
       library={library.id}
-      area={view === "album" ? undefined : view === "timeline" ? "library" : view}
+      area={view === "album" || view === "tag" ? undefined : view === "timeline" ? "library" : view}
       album={view === "album" ? album : undefined}
+      tag={view === "tag" ? tag : undefined}
       years={view === "timeline" ? summary.years : []}
       {canWrite}
       onChange={refresh}
@@ -149,6 +176,32 @@ const canWrite = $derived(library.role !== "read");
 </div>
 
 <style>
+  .tagbar {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding: 0 54px 6px 0;
+    scrollbar-width: none;
+  }
+  .tagchip {
+    border: 0;
+    cursor: pointer;
+    height: 30px;
+    padding: 0 12px;
+    font-size: 13px;
+  }
+  .tagchip:hover {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .tagchip span {
+    color: var(--muted);
+    font-weight: 500;
+  }
+  .count.attention {
+    color: var(--accent);
+    font-weight: 700;
+  }
   .page {
     padding: 0 clamp(16px, 3vw, 36px) 40px;
   }

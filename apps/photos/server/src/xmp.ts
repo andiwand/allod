@@ -101,6 +101,14 @@ export function formatXmp(record: PhotoRecord): string {
   if (record.archived) simple("allod:archived", true);
   if (record.hidden) simple("allod:hidden", true);
   bag("allod:albums", record.albums);
+  simple("allod:phash", record.phash);
+  bag("allod:tags", record.tags);
+  bag(
+    "allod:tagScores",
+    Object.entries(record.tagScores ?? {}).map(([tag, score]) => `${tag}=${score.toFixed(3)}`),
+  );
+  bag("allod:tagsRejected", record.tagsRejected ?? []);
+  bag("allod:notSame", record.notSame ?? []);
   if (record.provenance.length > 0) {
     lines.push("   <allod:provenance><rdf:Seq>");
     for (const p of record.provenance) {
@@ -170,6 +178,7 @@ export function parseXmp(text: string): PhotoRecord {
     role: (str("allod:role") as Role | undefined) ?? "original",
     subjects: listOf(props["dc:subject"]),
     albums: listOf(props["allod:albums"]),
+    tags: listOf(props["allod:tags"]),
     provenance: provenanceOf(props["allod:provenance"]),
   };
   const set = <K extends keyof PhotoRecord>(key: K, value: PhotoRecord[K] | undefined) => {
@@ -181,6 +190,17 @@ export function parseXmp(text: string): PhotoRecord {
   set("dateGuessSource", str("allod:dateGuessSource") as DateSource | undefined);
   set("pair", str("allod:pair"));
   set("device", str("allod:device"));
+  set("phash", str("allod:phash"));
+  const scores = listOf(props["allod:tagScores"]);
+  if (scores.length) {
+    record.tagScores = Object.fromEntries(
+      scores.map((s) => s.split("=")).map(([tag, score]) => [tag as string, Number(score)]),
+    );
+  }
+  const rejected = listOf(props["allod:tagsRejected"]);
+  if (rejected.length) record.tagsRejected = rejected;
+  const notSame = listOf(props["allod:notSame"]);
+  if (notSame.length) record.notSame = notSame;
   set("title", altOf(props["dc:title"]));
   set("description", altOf(props["dc:description"]));
   const width = Number(str("exif:PixelXDimension"));

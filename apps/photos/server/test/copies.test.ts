@@ -1,0 +1,201 @@
+// Better copies and tags: the same picture as an original and as a smaller re-encode (as Google's
+// "storage saver" makes them), in both orders; an unclear pair; the user's answers; model scores.
+
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { ExifTool } from "exiftool-vendored";
+import sharp from "sharp";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { better, dhash, hamming, isPhone, metaTags, PhotoLibrary, parseXmp } from "../src/index.ts";
+
+let work: string;
+let root: string;
+let library: PhotoLibrary;
+const exiftool = new ExifTool();
+const images: Record<string, Buffer> = {};
+
+/** A landscape-like test picture with EXIF, as `width`×`height` JPEG of the given quality. */
+async function picture(
+  width: number,
+  height: number,
+  quality: number,
+  exif: Record<string, string>,
+) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6c38a"/><stop offset="1" stop-color="#5b3a52"/></linearGradient></defs>
+    <rect width="100%" height="100%" fill="url(#g)"/>
+    <circle cx="${width * 0.3}" cy="${height * 0.3}" r="${height * 0.12}" fill="#fff6e0"/>
+    <polygon points="0,${height} ${width * 0.4},${height * 0.55} ${width * 0.7},${height * 0.75} ${width},${height * 0.5} ${width},${height}" fill="#2f2640"/>
+  </svg>`;
+  const path = join(work, `${width}x${height}-${quality}.jpg`);
+  await writeFile(path, await sharp(Buffer.from(svg)).jpeg({ quality }).toBuffer());
+  // biome-ignore lint/suspicious/noExplicitAny: plain tag names
+  await exiftool.write(path, exif as any, { writeArgs: ["-overwrite_original"] });
+  return readFile(path);
+}
+
+beforeAll(async () => {
+  work = await mkdtemp(join(tmpdir(), "allod-copies-"));
+  const date = { DateTimeOriginal: "2024:05:01 14:30:12", OffsetTimeOriginal: "+02:00" };
+  images.original = await picture(1600, 1200, 92, {
+    ...date,
+    Make: "Apple",
+    Model: "iPhone 15 Pro",
+  });
+  images.saver = await picture(800, 600, 70, { ...date, Make: "Apple", Model: "iPhone 15 Pro" });
+  images.twin = await picture(1600, 1200, 90, date);
+});
+
+beforeEach(async () => {
+  root = await mkdtemp(join(work, "lib-"));
+  await writeFile(join(root, "allod.toml"), '[layout]\ndefault_timezone = "Europe/Vienna"\n');
+  library = await PhotoLibrary.open(root);
+});
+
+afterEach(async () => {
+  await library.close();
+});
+
+afterAll(async () => {
+  await exiftool.end();
+  await rm(work, { recursive: true, force: true });
+});
+
+async function add(name: keyof typeof images, source: string, album?: string) {
+  const file = await library.stage(Readable.from([images[name] as Buffer]));
+  const [r] = await library.ingest(
+    {
+      members: [
+        {
+          role: "original",
+          file,
+          hints: { originalName: `${name}.jpg`, ...(album ? { albums: [{ path: album }] } : {}) },
+        },
+      ],
+    },
+    source,
+  );
+  return r;
+}
+
+const read = async (path: string) => parseXmp(await readFile(join(root, `${path}.xmp`), "utf8"));
+const deleted = async () =>
+  (await readFile(join(root, "deleted.jsonl"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l) as { sha256: string; supersededBy?: string });
+
+describe("the same picture twice", () => {
+  it("recognises it by its look, and tells which copy is better", async () => {
+    const a = (await dhash(images.original as Buffer)) as string;
+    const b = (await dhash(images.saver as Buffer)) as string;
+    expect(hamming(a, b)).toBeLessThanOrEqual(6);
+    expect(
+      better(
+        { path: "a.heic", width: 4000, height: 3000, bytes: 3e6, device: "x" },
+        { path: "b.jpg", width: 2000, height: 1500, bytes: 5e5 },
+      ),
+    ).toBe("a");
+    expect(
+      better(
+        { path: "a.jpg", width: 4000, height: 3000, bytes: 1e6 },
+        { path: "b.jpg", width: 4000, height: 3000, bytes: 1.1e6 },
+      ),
+    ).toBe("unsure");
+    expect(
+      better(
+        { path: "a.jpg", width: 4000, height: 3000, bytes: 1e6 },
+        { path: "b.heic", width: 4000, height: 3000, bytes: 8e5, device: "iPhone" },
+      ),
+    ).toBe("b");
+  });
+
+  it("keeps the original when a re-encode comes later, with what the re-encode knew", async () => {
+    const first = await add("original", "phone");
+    expect(first?.status).toBe("added");
+    const second = await add("saver", "google-takeout", "Italy");
+    expect(second).toMatchObject({ status: "worse", path: first?.path });
+    const kept = await read(first?.path as string);
+    expect(kept.albums).toEqual(["Italy"]);
+    expect(kept.provenance.map((p) => p.source)).toEqual(["phone", "google-takeout"]);
+    const gone = await deleted();
+    expect(gone).toHaveLength(1);
+    expect(gone[0]?.supersededBy).toBe(kept.sha256);
+    expect(library.questions().duplicates).toEqual([]);
+  });
+
+  it("puts the original in the re-encode's place when the original comes later", async () => {
+    const first = await add("saver", "google-takeout", "Italy");
+    const second = await add("original", "phone");
+    expect(second?.status).toBe("replaced");
+    expect(library.item(first?.path as string)).toBeUndefined();
+    const kept = await read(second?.path as string);
+    expect(kept.albums).toEqual(["Italy"]);
+    expect(kept.width).toBe(1600);
+    // The album shows the original now; the re-encode stays out of later imports.
+    expect(library.items({ album: "Italy" }).map((i) => i.path)).toEqual([second?.path]);
+    expect((await add("saver", "google-takeout"))?.status).toBe("deleted");
+  });
+
+  it("asks when it can't tell, and remembers the answer", async () => {
+    await add("twin", "camera-roll");
+    await add("original", "phone");
+    const [q] = library.questions().duplicates;
+    expect(q).toBeDefined();
+    await library.answerDuplicate(q?.key as string, "both");
+    expect(library.questions().duplicates).toEqual([]);
+    expect(await library.scanCopies()).toBe(0);
+    expect((await read(q?.a as string)).notSame).toHaveLength(1);
+  });
+
+  it("finds copies again after a rebuild, without replacing anything", async () => {
+    await add("twin", "camera-roll");
+    await add("original", "phone");
+    await rm(join(root, ".allod", "index.sqlite"));
+    await library.rebuildIndex();
+    const questions = library.questions().duplicates;
+    expect(questions).toHaveLength(1);
+    const [q] = questions;
+    await library.answerDuplicate(q?.key as string, "a");
+    expect(library.items({}).map((i) => i.path)).toEqual([q?.a]);
+  });
+});
+
+describe("tags", () => {
+  it("gives tags from the camera, the origin and the kind", () => {
+    expect(isPhone("Apple iPhone 15 Pro")).toBe(true);
+    expect(isPhone("SM-G991B")).toBe(true);
+    expect(isPhone("Canon EOS R6")).toBe(false);
+    expect(metaTags({ device: "Google Pixel 8", origin: "camera", kind: "photo" })).toEqual([
+      "phone",
+    ]);
+    expect(metaTags({ device: "Canon EOS R6", origin: "camera", kind: "video" })).toEqual([
+      "camera",
+      "video",
+    ]);
+    expect(metaTags({ origin: "download", kind: "photo" })).toEqual(["internet"]);
+  });
+
+  it("takes a model's sure tags, asks about the unsure ones, and keeps the answers", async () => {
+    const r = await add("original", "phone");
+    const path = r?.path as string;
+    expect((await read(path)).tags).toEqual(["phone"]);
+    expect(library.unscored().map((i) => i.path)).toEqual([path]);
+
+    await library.setModelTags(path, { landscape: 0.82, animal: 0.31, meme: 0.05 });
+    expect((await read(path)).tags).toEqual(["phone", "landscape"]);
+    expect(library.questions().tags.map((i) => [i.path, i.asks])).toEqual([[path, ["animal"]]]);
+    expect(library.unscored()).toEqual([]);
+    expect(library.items({ tag: "landscape" }).map((i) => i.path)).toEqual([path]);
+
+    await library.answerTag(path, "animal", false);
+    await library.answerTag(path, "landscape", false);
+    expect(library.questions().tags).toEqual([]);
+    // Rejected tags never come back, even when a model is sure later.
+    await library.setModelTags(path, { landscape: 0.95 });
+    expect((await read(path)).tags).toEqual(["phone"]);
+    expect(library.summary().tags).toEqual([{ name: "phone", count: 1 }]);
+  });
+});

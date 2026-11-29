@@ -40,7 +40,10 @@ RUN pnpm --filter @allod/web build
 
 FROM base AS deps
 RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
-    pnpm install --frozen-lockfile --prod --filter "@allod/server..."
+    pnpm install --frozen-lockfile --prod --filter "@allod/server..." \
+ # The model runtime ships binaries for every system; a Linux image needs only its own.
+ && rm -rf node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v*/darwin \
+           node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v*/win32
 COPY packages/archive/src packages/archive/src
 COPY apps/photos/server/src apps/photos/server/src
 COPY apps/messages/server/src apps/messages/server/src

@@ -1,8 +1,11 @@
 // Reads what a file says about itself, with exiftool.
 
-import { stat } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { ExifDateTime, ExifTool, type Tags } from "exiftool-vendored";
 import type { FileTimes, WallTime } from "./dates.ts";
+import { dhash } from "./similar.ts";
 import { normalizedExtension } from "./template.ts";
 import type { Gps } from "./types.ts";
 
@@ -18,6 +21,8 @@ export interface FileFacts {
   description?: string;
   rating?: number;
   /** Pixel size as shown, with the orientation applied. */
+  /** Perceptual hash of the picture (photos only), to find the same picture elsewhere. */
+  phash?: string;
   width?: number;
   height?: number;
 }
@@ -125,6 +130,24 @@ function gps(tags: Tags): Gps | undefined {
 export class MetadataReader {
   private readonly exiftool = new ExifTool({ taskTimeoutMillis: 60_000 });
 
+  /** The hash of the camera's embedded preview, for formats sharp can't read (HEIC, RAW). */
+  private async previewHash(path: string): Promise<string | undefined> {
+    const dir = await mkdtemp(join(tmpdir(), "allod-preview-"));
+    try {
+      for (const extract of ["extractPreview", "extractJpgFromRaw", "extractThumbnail"] as const) {
+        const out = join(dir, `${extract}.jpg`);
+        try {
+          await this.exiftool[extract](path, out);
+          const hash = await dhash(out);
+          if (hash) return hash;
+        } catch {}
+      }
+      return undefined;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
   async read(path: string, originalName: string): Promise<FileFacts> {
     const [tags, info] = await Promise.all([this.exiftool.read(path), stat(path)]);
     const isVideo =
@@ -163,6 +186,10 @@ export class MetadataReader {
       const turn = rotated(t);
       facts.width = turn ? h : w;
       facts.height = turn ? w : h;
+    }
+    if (!isVideo) {
+      const phash = (await dhash(path)) ?? (await this.previewHash(path));
+      if (phash) facts.phash = phash;
     }
     return facts;
   }

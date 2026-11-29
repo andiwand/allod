@@ -2,7 +2,7 @@
   "name": "@allod/source-whatsapp",
   "version": "0.0.0",
   "private": true,
-  "description": "Imports WhatsApp chat exports (iPhone and Android, any language) into the Messages archive",
+  "description": "Imports WhatsApp chat exports and phone backups (Android msgstore.db, iPhone ChatStorage.sqlite) into the Messages archive",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
@@ -10,9 +10,11 @@
   "dependencies": {
     "@allod/archive": "workspace:*",
     "@allod/messages-server": "workspace:*",
+    "better-sqlite3-multiple-ciphers": "^12.0.0",
     "luxon": "^3.7.0"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^7.6.0",
     "@types/luxon": "^3.7.0",
     "@types/yazl": "^3.0.0",
     "yazl": "^3.3.0"

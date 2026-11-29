@@ -3,6 +3,7 @@
 
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { isVideoName } from "./metadata.ts";
+import { ASK, SURE } from "./tags.ts";
 import type { PhotoRecord, Role } from "./types.ts";
 
 /** One file as the gallery shows it. */
@@ -21,11 +22,27 @@ export interface GalleryItem {
   albums: string[];
   width?: number;
   height?: number;
+  phash?: string;
+  tags: string[];
+  /** Tags a model wasn't sure of, still to ask the user about. */
+  asks: string[];
+  /** A model has looked at it. */
+  scored: boolean;
+}
+
+/** A question for the user: two files that look like the same picture. */
+export interface DuplicateQuestion {
+  key: string;
+  a: string;
+  b: string;
+  /** Which one Allod would keep, if it has a view. */
+  suggest: "a" | "b" | "unsure";
 }
 
 export interface ItemQuery {
   area?: GalleryItem["area"];
   album?: string;
+  tag?: string;
   /** Only the first file of each pair (the photo of a Live Photo, the original of an edit). */
   primaryOnly?: boolean;
   /** Keyset paging: items after this one in the order (newest first). */
@@ -34,7 +51,7 @@ export interface ItemQuery {
 }
 
 /** Bump when the tables change: the index is then dropped and rebuilt from the sidecars. */
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 /** Which file of a pair the gallery shows: the lowest rank in the pair. */
 const RANK: Record<Role, number> = { original: 0, edited: 1, raw: 2, "live-video": 3 };
@@ -70,6 +87,10 @@ interface ItemRow {
   albums: string;
   width: number | null;
   height: number | null;
+  phash: string | null;
+  tags: string;
+  asks: string;
+  scored: number;
 }
 
 function fromRow(r: ItemRow): GalleryItem {
@@ -83,6 +104,9 @@ function fromRow(r: ItemRow): GalleryItem {
     confidence: r.confidence,
     role: r.role,
     albums: JSON.parse(r.albums) as string[],
+    tags: [],
+    asks: [],
+    scored: r.scored === 1,
   };
   if (r.taken) item.taken = r.taken;
   if (r.pair) item.pair = r.pair;
@@ -90,7 +114,18 @@ function fromRow(r: ItemRow): GalleryItem {
     item.width = r.width;
     item.height = r.height;
   }
+  if (r.phash) item.phash = r.phash;
+  item.tags = JSON.parse(r.tags) as string[];
+  item.asks = JSON.parse(r.asks) as string[];
   return item;
+}
+
+/** Tags a model scored between "ask" and "sure" that the user hasn't decided on. */
+export function openQuestions(record: PhotoRecord): string[] {
+  const decided = new Set([...record.tags, ...(record.tagsRejected ?? [])]);
+  return Object.entries(record.tagScores ?? {})
+    .filter(([tag, score]) => score >= ASK && score < SURE && !decided.has(tag))
+    .map(([tag]) => tag);
 }
 
 export class PhotoIndex {
@@ -104,7 +139,7 @@ export class PhotoIndex {
     db.exec("PRAGMA journal_mode = WAL");
     const { user_version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
     if (user_version !== SCHEMA_VERSION) {
-      db.exec(`DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS items;
+      db.exec(`DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS review;
         PRAGMA user_version = ${SCHEMA_VERSION};`);
     }
     db.exec(`
@@ -127,9 +162,20 @@ export class PhotoIndex {
         pair TEXT,
         albums TEXT NOT NULL,
         width INTEGER,
-        height INTEGER
+        height INTEGER,
+        phash TEXT,
+        tags TEXT NOT NULL,
+        asks TEXT NOT NULL,
+        scored INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS review (
+        key TEXT PRIMARY KEY,
+        a TEXT NOT NULL,
+        b TEXT NOT NULL,
+        suggest TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS items_order ON items (area, sort_ms DESC, path DESC);
+      CREATE INDEX IF NOT EXISTS items_time ON items (sort_ms);
       CREATE INDEX IF NOT EXISTS items_pair ON items (pair, dir);
     `);
     this.getStmt = db.prepare("SELECT path FROM files WHERE sha256 = ?");
@@ -138,8 +184,9 @@ export class PhotoIndex {
     );
     this.putItemStmt = db.prepare(
       `INSERT OR REPLACE INTO items
-         (path, dir, sha256, taken, sort_ms, kind, area, origin, confidence, role, rank, pair, albums, width, height)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (path, dir, sha256, taken, sort_ms, kind, area, origin, confidence, role, rank, pair, albums,
+          width, height, phash, tags, asks, scored)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
   }
 
@@ -184,7 +231,69 @@ export class PhotoIndex {
       JSON.stringify(record.albums),
       record.width ?? null,
       record.height ?? null,
+      record.phash ?? null,
+      JSON.stringify(record.tags),
+      JSON.stringify(openQuestions(record)),
+      record.tagScores ? 1 : 0,
     );
+  }
+
+  /** Photos taken within `windowMs` of a time, for finding copies of the same picture. */
+  near(sortMs: number, windowMs: number): GalleryItem[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM items WHERE sort_ms BETWEEN ? AND ? AND kind = 'photo'")
+        .all(sortMs - windowMs, sortMs + windowMs) as unknown as ItemRow[]
+    ).map(fromRow);
+  }
+
+  /** All photos with a hash, oldest first: for a scan for copies after a rebuild. */
+  hashed(): GalleryItem[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM items WHERE phash IS NOT NULL AND sort_ms > 0 ORDER BY sort_ms")
+        .all() as unknown as ItemRow[]
+    ).map(fromRow);
+  }
+
+  /** Photos a model hasn't scored yet, or without a fingerprint, newest first. */
+  unscored(limit: number): GalleryItem[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT * FROM items WHERE kind = 'photo' AND (scored = 0 OR phash IS NULL) AND ${PRIMARY}
+           ORDER BY sort_ms DESC LIMIT ?`,
+        )
+        .all(limit) as unknown as ItemRow[]
+    ).map(fromRow);
+  }
+
+  putQuestion(q: DuplicateQuestion): void {
+    this.db
+      .prepare("INSERT OR REPLACE INTO review (key, a, b, suggest) VALUES (?, ?, ?, ?)")
+      .run(q.key, q.a, q.b, q.suggest);
+  }
+
+  questions(): DuplicateQuestion[] {
+    return this.db
+      .prepare("SELECT * FROM review ORDER BY key")
+      .all() as unknown as DuplicateQuestion[];
+  }
+
+  /** Forgets the questions about a file (it was deleted, replaced, or answered). */
+  dropQuestions(path: string): void {
+    this.db.prepare("DELETE FROM review WHERE a = ? OR b = ?").run(path, path);
+  }
+
+  /** Photos with tags still to ask about. */
+  tagQuestions(limit = 200): GalleryItem[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT * FROM items WHERE asks != '[]' AND ${PRIMARY} ORDER BY sort_ms DESC LIMIT ?`,
+        )
+        .all(limit) as unknown as ItemRow[]
+    ).map(fromRow);
   }
 
   /** Gallery items, newest first. */
@@ -198,6 +307,10 @@ export class PhotoIndex {
     if (query.album !== undefined) {
       where.push("EXISTS (SELECT 1 FROM json_each(items.albums) WHERE value = ?)");
       params.push(query.album);
+    }
+    if (query.tag !== undefined) {
+      where.push("EXISTS (SELECT 1 FROM json_each(items.tags) WHERE value = ?)");
+      params.push(query.tag);
     }
     if (query.primaryOnly) where.push(PRIMARY);
     if (query.after) {
@@ -232,6 +345,8 @@ export class PhotoIndex {
     areas: Record<string, number>;
     years: { year: number; count: number }[];
     albums: { name: string; count: number; cover: string; newest: number }[];
+    tags: { name: string; count: number }[];
+    questions: number;
   } {
     const areas = this.db
       .prepare(`SELECT area, COUNT(*) AS n FROM items WHERE ${PRIMARY} GROUP BY area`)
@@ -252,10 +367,22 @@ export class PhotoIndex {
          GROUP BY j.value ORDER BY newest DESC`,
       )
       .all() as { name: string; count: number; cover: string | null; newest: number }[];
+    const tags = this.db
+      .prepare(
+        `SELECT j.value AS name, COUNT(*) AS count FROM items, json_each(items.tags) j
+         WHERE ${PRIMARY} GROUP BY j.value ORDER BY count DESC`,
+      )
+      .all() as { name: string; count: number }[];
+    const asked = this.db
+      .prepare(`SELECT COUNT(*) AS n FROM items WHERE asks != '[]' AND ${PRIMARY}`)
+      .get() as { n: number };
+    const dupes = this.db.prepare("SELECT COUNT(*) AS n FROM review").get() as { n: number };
     return {
       areas: Object.fromEntries(areas.map((a) => [a.area, a.n])),
       years,
       albums: albums.map((a) => ({ ...a, cover: a.cover ?? "" })),
+      tags,
+      questions: asked.n + dupes.n,
     };
   }
 
@@ -279,13 +406,14 @@ export class PhotoIndex {
   remove(path: string): void {
     this.db.prepare("DELETE FROM files WHERE path = ?").run(path);
     this.db.prepare("DELETE FROM items WHERE path = ?").run(path);
+    this.dropQuestions(path);
   }
 
   /** Empties the index and fills it again in one transaction. */
   async refill(fill: () => Promise<void>): Promise<void> {
     this.db.exec("BEGIN");
     try {
-      this.db.exec("DELETE FROM files; DELETE FROM items;");
+      this.db.exec("DELETE FROM files; DELETE FROM items; DELETE FROM review;");
       await fill();
       this.db.exec("COMMIT");
     } catch (error) {

@@ -245,6 +245,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const { photos: library } = await photos(req);
     const area = req.query.get("area");
     const album = req.query.get("album");
+    const tag = req.query.get("tag");
     const after = req.query.get("after");
     const query: Parameters<typeof library.items>[0] = {
       primaryOnly: true,
@@ -252,6 +253,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     };
     if (area === "library" || area === "undated" || area === "received") query.area = area;
     if (album !== null) query.album = album;
+    if (tag) query.tag = tag;
     if (after) {
       // The cursor: sortMs:path of the last item the client has.
       const m = /^(-?\d+):(.+)$/s.exec(after);
@@ -289,6 +291,68 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       ...(download ? { download } : {}),
     });
   });
+
+  /** What Allod isn't sure of: possible copies (with what tells them apart) and unsure tags. */
+  router.get("/api/photos/:id/questions", async (req) => {
+    const { photos: library } = await photos(req);
+    const { duplicates, tags } = library.questions();
+    const side = async (path: string) => {
+      const item = library.item(path);
+      if (!item) return undefined;
+      const record = await library.record(path).catch(() => undefined);
+      const info = await stat(library.resolve(path)).catch(() => undefined);
+      return {
+        item,
+        bytes: info?.size ?? 0,
+        device: record?.device ?? null,
+        originalName: record?.originalName ?? null,
+        sources: [...new Set((record?.provenance ?? []).map((p) => p.source))],
+      };
+    };
+    const pairs = [];
+    for (const q of duplicates.slice(0, 100)) {
+      const a = await side(q.a);
+      const b = await side(q.b);
+      if (a && b) pairs.push({ key: q.key, suggest: q.suggest, a, b });
+    }
+    return { duplicates: pairs, tags: tags.map((item) => ({ item, asks: item.asks })) };
+  });
+
+  router.post("/api/photos/:id/answer", async (req) => {
+    const user = userOf(req);
+    const lib = ctx.access(user, libraryId(req), true);
+    const library = await ctx.photoLibrary(lib);
+    const body = await readJson<{
+      duplicate?: string;
+      keep?: "a" | "b" | "both";
+      path?: string;
+      tag?: string;
+      fits?: boolean;
+    }>(req);
+    try {
+      if (body.duplicate !== undefined) {
+        if (body.keep !== "a" && body.keep !== "b" && body.keep !== "both") {
+          throw new HttpError(400, "keep: a, b or both");
+        }
+        await library.answerDuplicate(String(body.duplicate), body.keep, user.username);
+      } else if (body.path !== undefined && body.tag !== undefined) {
+        itemOrThrow(library, String(body.path));
+        await library.answerTag(String(body.path), String(body.tag), body.fits === true);
+      } else {
+        throw new HttpError(400, "answer a duplicate (duplicate, keep) or a tag (path, tag, fits)");
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(404, (error as Error).message);
+    }
+    ctx.usage.invalidate();
+    return { ok: true };
+  });
+
+  /** Tags the library's untagged photos now (also without automatic tags turned on). */
+  router.post("/api/photos/:id/tag", (req) => ({
+    job: jobView(ctx.startTagging(userOf(req), libraryId(req))),
+  }));
 
   router.delete("/api/photos/:id/item", async (req) => {
     const user = userOf(req);
@@ -530,7 +594,10 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   router.get("/api/imports/kinds", (req) => {
     userOf(req);
     return {
-      kinds: ctx.kinds().map(({ run: _run, ...k }) => k),
+      kinds: ctx
+        .kinds()
+        .filter((k) => !k.hidden)
+        .map(({ run: _run, ...k }) => k),
       canBrowse: auth.get(req)?.user?.isAdmin === true && ctx.importRoots().length > 0,
     };
   });
@@ -718,17 +785,18 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   router.get("/api/admin/settings", (req) => {
     adminOf(req);
-    return { importRoots: ctx.importRoots() };
+    return { importRoots: ctx.importRoots(), autoTags: ctx.autoTags() };
   });
 
   router.put("/api/admin/settings", async (req) => {
     adminOf(req);
-    const body = await readJson<{ importRoots?: string[] }>(req);
+    const body = await readJson<{ importRoots?: string[]; autoTags?: boolean }>(req);
+    if (body.autoTags !== undefined) ctx.state.setSetting("autoTags", body.autoTags === true);
     if (body.importRoots !== undefined) {
       const roots = strings(body.importRoots).filter((r) => r.trim());
       ctx.state.setSetting("importRoots", roots.map(folder));
     }
-    return { importRoots: ctx.importRoots() };
+    return { importRoots: ctx.importRoots(), autoTags: ctx.autoTags() };
   });
 
   router.get("/api/admin/browse", async (req) => {

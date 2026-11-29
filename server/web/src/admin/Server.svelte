@@ -13,13 +13,16 @@ let version = $state("");
 let roots: string[] = $state([]);
 let draft = $state("");
 let saved = $state(false);
+let autoTags = $state(false);
 let error = $state("");
 
 async function load() {
   try {
     info = await get<Info>("/api/admin/server");
     version = (await get<{ version: string }>("/api/version")).version;
-    roots = (await get<{ importRoots: string[] }>("/api/admin/settings")).importRoots;
+    const settings = await get<{ importRoots: string[]; autoTags: boolean }>("/api/admin/settings");
+    roots = settings.importRoots;
+    autoTags = settings.autoTags;
     draft = roots.join("\n");
   } catch (e) {
     error = (e as Error).message;
@@ -38,6 +41,15 @@ async function save() {
     ).importRoots;
     draft = roots.join("\n");
     saved = true;
+  } catch (e) {
+    error = (e as Error).message;
+  }
+}
+
+async function setAutoTags(on: boolean) {
+  error = "";
+  try {
+    autoTags = (await put<{ autoTags: boolean }>("/api/admin/settings", { autoTags: on })).autoTags;
   } catch (e) {
     error = (e as Error).message;
   }
@@ -73,6 +85,16 @@ const TOOLS: Record<string, string> = {
           <li><span class="chip" class:good={ok} class:warn={!ok}>{ok ? "ready" : "missing"}</span> {TOOLS[tool] ?? tool}</li>
         {/each}
       </ul>
+    </section>
+
+    <section class="card box">
+      <h3><Icon name="tag" size={18} /> Automatic tags</h3>
+      <p class="muted">
+        A model on this server looks at new photos and tags them: people, animals, landscapes, food, documents, memes
+        and more. Where it isn't sure, it asks under Photos → Needs you. The model (about 160 MB) is downloaded once
+        from Hugging Face; your photos never leave the server.
+      </p>
+      <label class="check"><input type="checkbox" checked={autoTags} onchange={(e) => setAutoTags((e.currentTarget as HTMLInputElement).checked)} /> Tag new photos after each import</label>
     </section>
 
     <section class="card box wide">
