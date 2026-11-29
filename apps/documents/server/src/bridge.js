@@ -38,12 +38,36 @@
   window.addEventListener("message", (event) => {
     if (event.source !== window.parent) return;
     var m = event.data;
-    if (m?.allodDocument !== true || typeof odr.search !== "function") return;
-    if (m.type !== "search") return;
+    if (m?.allodDocument !== true) return;
+    // Editing: the app turns it on, asks for what changed, and says when it is saved.
+    var editing = odr.editing;
+    if (m.type === "edit-start" && window.allodEditing && editing) {
+      try {
+        editing.enable();
+        post({ type: "editing" });
+      } catch (e) {
+        post({ type: "edit-refused", message: String(e?.message || e) });
+      }
+      return;
+    }
+    if (m.type === "edit-get" && editing) {
+      post({ type: "operations", operations: editing.getOperations() });
+      return;
+    }
+    if (m.type === "edit-committed" && editing) {
+      editing.committed();
+      return;
+    }
+    if (typeof odr.search !== "function" || m.type !== "search") return;
     if (!m.text) odr.resetSearch();
     else if (m.step > 0) odr.searchNext(m.text);
     else if (m.step < 0) odr.searchPrevious(m.text);
     else odr.search(m.text);
   });
-  post({ type: "ready", searchable: typeof odr.search === "function" });
+  post({
+    type: "ready",
+    searchable: typeof odr.search === "function",
+    editable: !!window.allodEditable,
+    editing: !!window.allodEditing,
+  });
 })();

@@ -98,20 +98,15 @@ export class FileIndex {
         if (!info) continue;
         const known = get.get(rel) as { size: number; mtime: number } | undefined;
         const size = e.isDirectory() ? 0 : info.size;
-        if (known && known.size === size && known.mtime === info.mtimeMs) {
+        // The change time too: a file written again within the clock's step keeps its mtime.
+        const stamp = Math.max(info.mtimeMs, info.ctimeMs);
+        if (known && known.size === size && known.mtime === stamp) {
           touch.run(generation, rel);
         } else {
           const text = e.isFile()
             ? await textOf(abs, e.name, info.size).catch(() => undefined)
             : undefined;
-          put.run(
-            rel,
-            e.name,
-            e.isDirectory() ? 1 : 0,
-            e.isDirectory() ? 0 : info.size,
-            info.mtimeMs,
-            generation,
-          );
+          put.run(rel, e.name, e.isDirectory() ? 1 : 0, size, stamp, generation);
           drop.run(rel);
           add.run(rel, e.name, text ?? "");
           changed++;

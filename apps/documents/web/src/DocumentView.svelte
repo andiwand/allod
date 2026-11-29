@@ -10,16 +10,70 @@ let {
   page,
   download,
   unlock,
+  save,
   onClose,
 }: {
   name: string;
-  /** The page's address; with a key from `unlock` for a locked file. */
-  page: (key?: string) => string;
+  /** The page's address; with a key from `unlock` for a locked file; for editing with `edit`. */
+  page: (key?: string, edit?: boolean) => string;
   download: string;
   /** Sends the password; answers the key the page's address then carries. */
   unlock: (password: string) => Promise<string>;
+  /** Saves the changes made in the page (where the file may be changed). */
+  save?: (operations: string) => Promise<void>;
   onClose: () => void;
 } = $props();
+
+/** The page can be changed and saved (it says so when it is ready). */
+let editable = $state(false);
+/** The page is opened for editing (a second page, made editable on the server). */
+let editMode = $state(false);
+let editing = $state(false);
+let saving = $state(false);
+let note = $state("");
+/** What to do once the page has said what changed: save, or save and leave editing. */
+let after: "save" | "done" | undefined;
+
+function post(message: Record<string, unknown>) {
+  frame?.contentWindow?.postMessage({ allodDocument: true, ...message }, "*");
+}
+
+function startEditing() {
+  note = "";
+  editMode = true;
+  loading = true;
+}
+
+function askChanges(then: "save" | "done") {
+  after = then;
+  saving = true;
+  post({ type: "edit-get" });
+}
+
+async function gotChanges(operations: string) {
+  const then = after;
+  after = undefined;
+  let changed = true;
+  try {
+    changed = (JSON.parse(operations) as { ops?: unknown[] }).ops?.length !== 0;
+  } catch {}
+  try {
+    if (changed && save) {
+      await save(operations);
+      post({ type: "edit-committed" });
+      note = "Saved";
+    } else note = "Nothing changed";
+    if (then === "done") {
+      editMode = false;
+      editing = false;
+      loading = true;
+    }
+  } catch (e) {
+    note = `Not saved: ${(e as Error).message}`;
+  } finally {
+    saving = false;
+  }
+}
 
 let frame: HTMLIFrameElement | undefined = $state();
 let key: string | undefined = $state();
@@ -40,6 +94,15 @@ function onMessage(event: MessageEvent) {
   if (m.type === "ready") {
     loading = false;
     searchable = m.searchable === true;
+    editable = m.editable === true;
+    if (editMode && m.editing === true) post({ type: "edit-start" });
+  } else if (m.type === "editing") {
+    editing = true;
+  } else if (m.type === "edit-refused") {
+    editMode = false;
+    note = "This document can't be changed here.";
+  } else if (m.type === "operations") {
+    gotChanges(String(m.operations ?? ""));
   } else if (m.type === "locked") {
     loading = false;
     locked = { wrong: m.wrong === true };
@@ -104,14 +167,21 @@ onMount(() => {
     {:else if searchable}
       <button class="icon-btn" aria-label="Find (Ctrl+F)" title="Find" onclick={openFind}><Icon name="search" /></button>
     {/if}
+    {#if note}<small class="note" role="status">{note}</small>{/if}
+    {#if editing}
+      <button class="btn small" disabled={saving} onclick={() => askChanges("save")}>{saving ? "Saving…" : "Save"}</button>
+      <button class="btn ghost small" disabled={saving} onclick={() => askChanges("done")}>Done</button>
+    {:else if save && editable && !locked && !editMode}
+      <button class="icon-btn" aria-label="Edit" title="Edit" onclick={startEditing}><Icon name="edit" /></button>
+    {/if}
     <a class="icon-btn" href={download} download aria-label="Download" title="Download"><Icon name="download" /></a>
     <button class="icon-btn" bind:this={closeButton} aria-label="Close (Esc)" title="Close" onclick={onClose}><Icon name="close" /></button>
   </header>
   <div class="stage">
-    {#key key}
+    {#key `${key}:${editMode}`}
       <!-- allow-scripts without allow-same-origin: the document's own scripts run, in an
            opaque origin that can't reach the app (the server sends the same sandbox). -->
-      <iframe bind:this={frame} title={name} src={page(key)} sandbox="allow-scripts"></iframe>
+      <iframe bind:this={frame} title={name} src={page(key, editMode)} sandbox="allow-scripts"></iframe>
     {/key}
     {#if loading}<div class="veil"><span class="spinner" aria-label="Opening"></span></div>{/if}
     {#if locked}
@@ -221,5 +291,15 @@ onMount(() => {
   }
   .lock .input {
     width: 100%;
+  }
+  .note {
+    color: #cfc6b8;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  header .btn.ghost {
+    color: #f4efe6;
+    border-color: rgb(255 255 255 / 0.3);
+    background: transparent;
   }
 </style>

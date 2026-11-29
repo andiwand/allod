@@ -94,6 +94,7 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 **Documents** ([spec/documents.md](spec/documents.md))
 - Office files and PDFs open as pages in Files (OpenDocument.core, rendered on the server, shown
   in a sandbox), with find; locked files open with their password.
+- Editing in the page and saving in the document's own format; document text in search.
 
 **Encryption** ([spec/encryption.md](spec/encryption.md))
 - A key per user, made in the browser: age post-quantum hybrid, 24 recovery words, a
@@ -130,16 +131,15 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 
 Next, in this order:
 
-1. **Documents, further:** the text of documents for search; light editing and saving.
-2. **Mail, further:** flags pushed back and IMAP IDLE; Gmail over OAuth; deletes mirrored by
+1. **Mail, further:** flags pushed back and IMAP IDLE; Gmail over OAuth; deletes mirrored by
    choice; restore with IMAP `APPEND`; `.eml` and `.pst` imports. Then asking questions (LLM
    slot) and the MCP server.
-3. **Calendar + Contacts:** `.ics` per item, vCard 4 per contact; CalDAV/CardDAV so phones and
+2. **Calendar + Contacts:** `.ics` per item, vCard 4 per contact; CalDAV/CardDAV so phones and
    Thunderbird work as clients; import from Google APIs or Takeout.
-4. **Notes:** Markdown with front matter, attachments next to the note, Keep import. One writer
+3. **Notes:** Markdown with front matter, attachments next to the note, Keep import. One writer
    at a time first; CRDT later.
-5. **More messengers:** voice-message transcripts, Signal Android backup, iMessage (`chat.db`).
-6. **Native phone app** (Swift, Kotlin): camera-roll backup as a push source.
+4. **More messengers:** voice-message transcripts, Signal Android backup, iMessage (`chat.db`).
+5. **Native phone app** (Swift, Kotlin): camera-roll backup as a push source.
 
 Parked, to think about again: Google Photos and iCloud kept in sync continuously (beyond
 Takeout), push sources and the browser extension (see "Sources" under Architecture and

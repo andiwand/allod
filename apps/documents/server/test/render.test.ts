@@ -55,3 +55,20 @@ it("gives a document's text for search, without scripts or styles", async () => 
   expect(sheet).toMatch(/rent[\s\S]*900/);
   expect(await renderer.text(new Uint8Array([1, 2, 3]), "broken.docx")).toBeUndefined();
 });
+
+it("says whether a document can be changed, and saves changes in its format", async () => {
+  const page = await renderer.render(await odt("Draft"), "draft.odt", undefined, { edit: true });
+  expect(page.kind).toBe("page");
+  if (page.kind !== "page") return;
+  expect(page.editable).toBe(true);
+  expect(page.html).toContain("window.allodEditing=true");
+  // No operations: saved as it was, still a document that opens.
+  const none = JSON.stringify({ version: 2, ops: [] });
+  const saved = await renderer.save(await odt("Draft"), "draft.odt", none);
+  expect(await renderer.text(saved, "draft.odt")).toContain("Draft");
+  // A damaged file: said plainly, nothing written.
+  const broken = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0, 0, 0, 8, 0]);
+  await expect(renderer.save(broken, "x.docx", none)).rejects.toThrow(
+    /couldn't be saved|can't be changed/,
+  );
+});

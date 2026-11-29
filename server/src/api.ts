@@ -8,17 +8,20 @@ import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, readdir, readFile, stat, truncate, utimes } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { DocumentError, isDocument } from "@allod/documents-server";
 import { BIN_DAYS, type Entry, FileBin, FileSpaceError, nameLine } from "@allod/files-server";
 import type { Message } from "@allod/messages-server";
 import type { GalleryItem } from "@allod/photos-server";
-import { type NameLine, openName } from "@allod/seal";
+import { encryptBytes, type NameLine, openName, sealName } from "@allod/seal";
 import {
   appendName as appendNameLine,
   EntryKeys,
   encryptedNameOf,
   encryptionRule,
+  readRecipients,
+  writeAtomic,
 } from "@allod/seal/node";
 import { appPasswordRoutes } from "./app-passwords.ts";
 import { AccessError, type Context, QuotaError } from "./context.ts";
@@ -853,6 +856,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
         sealedDoc?.bytes ?? new Uint8Array(await readFile(abs)),
         sealedDoc?.name ?? basename(abs),
         password,
+        // Editing only where the user may change the file.
+        { edit: req.query.get("edit") === "1" && space.writable },
       );
       if (r.kind === "locked") {
         sendPage(
@@ -867,6 +872,57 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   });
 
   /** A password for a locked document: answered with a key for the frame's address. */
+  /**
+   * Saves changes made in a document's page (the operations its editing collected): applied
+   * and saved in the document's own format, then written in place. An encrypted document is
+   * changed while the server holds the session's key, and written encrypted again.
+   */
+  router.post("/api/files/:id/doc/save", async (req) => {
+    const { space, changed } = await place(req);
+    if (!space.writable) throw new HttpError(403, "you can only look at this folder");
+    const body = await readJson<{ path?: string; operations?: string }>(req, 32 * 1024 * 1024);
+    const path = String(body.path ?? "");
+    const operations = String(body.operations ?? "");
+    if (!operations) throw new HttpError(400, "no changes");
+    const abs = await files(() => space.file(path));
+    const sealed = encryptedNameOf(basename(abs)) ? await sealedFile(req, space, abs) : undefined;
+    const name = sealed?.details.name ?? basename(abs);
+    if (!isDocument(name)) throw new HttpError(415, "not a document");
+    const bytes = sealed
+      ? await decryptToMemory(abs, sealed.identity, 200 * 1024 * 1024)
+      : new Uint8Array(await readFile(abs));
+    let saved: Uint8Array;
+    try {
+      saved = await ctx.documents.save(bytes, name, operations);
+    } catch (error) {
+      if (error instanceof DocumentError) throw new HttpError(400, error.message);
+      throw error;
+    }
+    if (sealed) {
+      const line = await space.encryptedAt(abs);
+      const recipients = (await readRecipients(space.root)).map((r) => r.recipient);
+      if (!line || !recipients.length)
+        throw new HttpError(409, "this encrypted file can't be written here");
+      await writeAtomic(abs, await encryptBytes(recipients, saved));
+      // Its name line says the new size and time (sealed again with its entry key).
+      const key = await new EntryKeys(space.root, sealed.identity).get(line.k);
+      await appendNameLine(
+        dirname(abs),
+        sealName({ k: line.k, key }, line.id, {
+          ...sealed.details,
+          size: saved.length,
+          modified: new Date().toISOString(),
+        }),
+      );
+    } else {
+      await files(() =>
+        space.write(path, Readable.from([Buffer.from(saved)]), { overwrite: true }),
+      );
+    }
+    changed();
+    return { ok: true, size: saved.length };
+  });
+
   router.post("/api/files/:id/doc/unlock", async (req) => {
     const user = userOf(req);
     const { space } = await place(req);

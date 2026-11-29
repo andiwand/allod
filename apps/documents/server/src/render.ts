@@ -26,7 +26,8 @@ export function isDocument(name: string): boolean {
 const SHEET_CELL_BUDGET = 50_000;
 
 export type Rendered =
-  | { kind: "page"; html: string }
+  /** `editable`: it can be changed and saved here (the page says so to the app). */
+  | { kind: "page"; html: string; editable: boolean }
   /** Locked with a password: none given, or a wrong one. */
   | { kind: "locked"; wrong: boolean };
 
@@ -45,12 +46,21 @@ export class DocumentRenderer {
     return this.odr;
   }
 
-  render(bytes: Uint8Array, name: string, password?: string): Promise<Rendered> {
+  render(
+    bytes: Uint8Array,
+    name: string,
+    password?: string,
+    options: { edit?: boolean } = {},
+  ): Promise<Rendered> {
     const run = this.queue.then(async () => {
       const odr = await this.load();
       let doc: ReturnType<Odr["open"]>;
       try {
-        doc = odr.open(bytes, { name, spreadsheetCellLimit: SHEET_CELL_BUDGET });
+        doc = odr.open(bytes, {
+          name,
+          spreadsheetCellLimit: SHEET_CELL_BUDGET,
+          ...(options.edit ? { editable: true } : {}),
+        });
       } catch (error) {
         throw new DocumentError(plain(error));
       }
@@ -63,11 +73,42 @@ export class DocumentRenderer {
             return { kind: "locked", wrong: true } as const;
           }
         }
-        return { kind: "page", html: withBridge(doc.render(0).html) } as const;
+        // A locked file isn't edited here: saving would leave its password off.
+        const editable = !password && doc.isEditable() && doc.isSavable();
+        return {
+          kind: "page",
+          html: withBridge(doc.render(0).html, editable, editable && options.edit === true),
+          editable,
+        } as const;
       } catch (error) {
         throw new DocumentError(plain(error));
       } finally {
         doc.close();
+      }
+    });
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * A document with changes made in its page (the operations its editing collected), saved in
+   * its own format. Throws DocumentError in plain words.
+   */
+  save(bytes: Uint8Array, name: string, operations: string): Promise<Uint8Array> {
+    const run = this.queue.then(async () => {
+      const odr = await this.load();
+      let doc: ReturnType<Odr["open"]> | undefined;
+      try {
+        doc = odr.open(bytes, { name, editable: true, spreadsheetCellLimit: SHEET_CELL_BUDGET });
+        if (doc.isPasswordEncrypted() || !doc.isEditable() || !doc.isSavable())
+          throw new DocumentError("this document can't be changed here");
+        doc.edit(operations);
+        return doc.save();
+      } catch (error) {
+        if (error instanceof DocumentError) throw error;
+        throw new DocumentError("the changes couldn't be saved; the file is as it was");
+      } finally {
+        doc?.close();
       }
     });
     this.queue = run.catch(() => {});
@@ -139,8 +180,8 @@ function plain(error: unknown): string {
 }
 
 /** The bridge goes in after the renderer's scripts, at the end of the body. */
-function withBridge(html: string): string {
-  const script = `<script>${BRIDGE}</script>`;
+function withBridge(html: string, editable = false, editing = false): string {
+  const script = `<script>window.allodEditable=${editable};window.allodEditing=${editing};${BRIDGE}</script>`;
   const end = html.lastIndexOf("</body>");
   return end < 0 ? html + script : html.slice(0, end) + script + html.slice(end);
 }

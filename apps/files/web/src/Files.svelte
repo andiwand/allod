@@ -361,8 +361,12 @@ async function downloadEncrypted(e: Entry) {
 
 /** A document open as pages (see DocumentView). */
 let reading: Entry | undefined = $state();
-const docPage = (e: Entry) => (key?: string) =>
-  `/api/files/${place?.id}/doc${qs({ path: e.path, key })}`;
+const docPage = (e: Entry) => (key?: string, edit?: boolean) =>
+  `/api/files/${place?.id}/doc${qs({ path: e.path, key, edit: edit ? "1" : undefined })}`;
+const saveDoc = (e: Entry) => async (operations: string) => {
+  await post(`/api/files/${place?.id}/doc/save`, { path: e.path, operations });
+  await refresh();
+};
 const unlockDoc = (e: Entry) => async (password: string) =>
   (await post<{ key: string }>(`/api/files/${place?.id}/doc/unlock`, { path: e.path, password }))
     .key;
@@ -1054,7 +1058,7 @@ const daysLeft = (i: BinItem, days: number) =>
 
 {#if reading}
   {@const doc = reading}
-  <DocumentView name={label(doc)} page={docPage(doc)} download={doc.encrypted ? `${fileUrl(doc)}&decrypt=1&download=1` : fileUrl(doc, true)} unlock={unlockDoc(doc)} onClose={() => (reading = undefined)} />
+  <DocumentView name={label(doc)} page={docPage(doc)} download={doc.encrypted ? `${fileUrl(doc)}&decrypt=1&download=1` : fileUrl(doc, true)} unlock={unlockDoc(doc)} {...writable ? { save: saveDoc(doc) } : {}} onClose={() => (reading = undefined)} />
 {/if}
 
 {#if preview}

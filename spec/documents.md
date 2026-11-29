@@ -33,8 +33,24 @@ audio and video keep their own previews in Files.
 
 ## Planned
 
-- The text of documents for search, in Files and across apps.
-- Editing and saving (the renderer edits ODF and OOXML; the page sends its changes over the
-  bridge, the server applies and saves them).
 - Attachments in Messages opened the same way (Mail's open so already:
   `GET /api/mail/:id/doc?m=&part=`, see [`mail.md`](mail.md)).
+
+## Editing
+
+- A document that OpenDocument.core can edit and save (ODF, docx, xlsx, pptx, txt) shows an
+  Edit button where the user may change the file. The page is made again with `editable` (the
+  `edit=1` address); the bridge turns editing on (`odr.editing.enable()`), and on Save hands
+  the app what changed (`odr.editing.getOperations()`, `{"version":2,"ops":[…]}`).
+- `POST /api/files/:id/doc/save {path, operations}`: the server opens the file, applies the
+  operations (`doc.edit`), saves it in its own format (`doc.save`) and writes it in place
+  (through a temporary file). The bridge then marks the page as saved (`committed`).
+- A locked document isn't edited: saving would leave its password off.
+- An encrypted document is changed while the server holds the session's key, in memory, and
+  written encrypted again for the place's recipients, its names line updated.
+
+## Text for search
+
+- The text of a document comes from the page the renderer makes (every view: sheets, slides),
+  scripts, styles and the head left out, up to 200,000 characters; text, Markdown and CSV are
+  read as they are. OpenDocument.core's coming text export will replace the page route.

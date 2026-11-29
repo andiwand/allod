@@ -119,3 +119,30 @@ it("finds files by name and by what documents say, and albums by name", async ()
     files: [],
   });
 });
+
+it("saves changes made in a document's page, only where the file may be changed", async () => {
+  const me = (await call("GET", "/api/me")).data;
+  const files = me.libraries.find((l: { app: string }) => l.app === "files").id;
+  const none = JSON.stringify({ version: 2, ops: [] });
+  // Not a document; no changes; no such file.
+  expect(
+    (await call("POST", `/api/files/${files}/doc/save`, { path: "taxi receipts.txt" })).status,
+  ).toBe(400);
+  expect(
+    (await call("POST", `/api/files/${files}/doc/save`, { path: "nope.odt", operations: none }))
+      .status,
+  ).toBe(404);
+  const saved = await call("POST", `/api/files/${files}/doc/save`, {
+    path: "taxi receipts.txt",
+    operations: none,
+  });
+  expect(saved.status).toBe(200);
+  // The page in edit mode says it is editing.
+  const page = await fetch(
+    `${base}/api/files/${files}/doc?path=${encodeURIComponent("Tax return 2024.txt")}&edit=1`,
+    {
+      headers: { cookie },
+    },
+  );
+  expect(await page.text()).toContain("window.allodEditing=true");
+});
