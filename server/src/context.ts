@@ -28,6 +28,7 @@ import {
   saveConfig,
 } from "@allod/photos-server";
 import { ArrivalSealer } from "@allod/seal/node";
+import { readAccounts as readDavAccounts } from "@allod/source-dav";
 import type { ImapConnect } from "@allod/source-imap";
 import { Arrivals } from "./arrivals.ts";
 import { forgetDecrypted } from "./decrypt.ts";
@@ -464,6 +465,64 @@ export class Context {
     return `mail:${libraryId}:${account}`;
   }
 
+  /** Where a CalDAV or CardDAV account's password is kept (encrypted, like mail's). */
+  davSecret(libraryId: number, account: string): string {
+    return `dav:${libraryId}:${account}`;
+  }
+
+  /** The job kind that syncs accounts of a library's app. */
+  davKind(app: App): string {
+    return app === "contacts" ? "dav-sync-contacts" : "dav-sync";
+  }
+
+  /** Queues a sync of a calendar or contacts account; one waiting per account is enough. */
+  queueDavSync(userId: number, lib: Library, account: string): Job {
+    const kind = this.davKind(lib.app);
+    const waiting = this.state
+      .jobs({ status: "queued", limit: 1000 })
+      .find((j) => j.kind === kind && j.libraryId === lib.id && j.options.account === account);
+    if (waiting) return waiting;
+    const job = this.state.createJob({
+      userId,
+      libraryId: lib.id,
+      kind,
+      inputs: [],
+      options: { account },
+    });
+    this.enqueue(job.id);
+    return job;
+  }
+
+  /** The newest sync job of a calendar or contacts account. */
+  davJob(lib: Library, account: string): Job | undefined {
+    const kind = this.davKind(lib.app);
+    return this.state
+      .jobs({ limit: 200 })
+      .find((j) => j.kind === kind && j.libraryId === lib.id && j.options.account === account);
+  }
+
+  /** Calendar and contacts accounts that are due, like mail's. */
+  async syncDueDav(now = Date.now()): Promise<number> {
+    let queued = 0;
+    const admin = this.state.users().find((u) => u.isAdmin);
+    for (const lib of this.state.libraries()) {
+      if (lib.app !== "calendar" && lib.app !== "contacts") continue;
+      const userId = lib.ownerId ?? admin?.id;
+      if (userId === undefined) continue;
+      const kind = lib.app === "contacts" ? "carddav" : "caldav";
+      for (const account of await readDavAccounts(lib.path, kind).catch(() => [])) {
+        if (account.every <= 0 || !this.vault.has(this.davSecret(lib.id, account.name))) continue;
+        const last = this.davJob(lib, account.name);
+        if (last && (last.status === "queued" || last.status === "running")) continue;
+        const at = last ? Date.parse(last.finishedAt ?? last.createdAt) : 0;
+        if (now - at < account.every * 60_000) continue;
+        this.queueDavSync(userId, lib, account.name);
+        queued++;
+      }
+    }
+    return queued;
+  }
+
   /** Queues a sync of one mail account; one waiting per account is enough. */
   queueMailSync(userId: number, libraryId: number, account: string): Job {
     const waiting = this.state
@@ -498,7 +557,10 @@ export class Context {
    */
   startMailSchedule(everyMs = 60_000): void {
     if (!this.runJobs || this.mailTimer) return;
-    const tick = () => this.syncDueMail().catch((e: Error) => this.log(`mail: ${e.message}`));
+    const tick = () => {
+      this.syncDueMail().catch((e: Error) => this.log(`mail: ${e.message}`));
+      this.syncDueDav().catch((e: Error) => this.log(`calendar and contacts: ${e.message}`));
+    };
     this.mailTimer = setInterval(tick, everyMs);
     this.mailTimer.unref();
     setTimeout(tick, 5_000).unref();
@@ -886,6 +948,7 @@ export class Context {
         tmpDir: this.tmpDir(),
         vision: this.vision,
         onProgress,
+        dav: { password: (account) => this.vault.get(this.davSecret(lib.id, account)) },
         mail: {
           password: (account) => this.vault.get(this.mailSecret(lib.id, account)),
           ...(this.imap ? { connect: this.imap } : {}),
@@ -915,11 +978,11 @@ export class Context {
       this.progress.delete(jobId);
       this.usage.invalidate();
       // Syncs run every few minutes: only the newest of an account is kept in the job list.
-      if (kind.id === "mail-sync") {
+      if (kind.id === "mail-sync" || kind.id === "dav-sync" || kind.id === "dav-sync-contacts") {
         for (const old of this.state.jobs({ limit: 1000 }))
           if (
             old.id !== jobId &&
-            old.kind === "mail-sync" &&
+            old.kind === kind.id &&
             old.libraryId === job.libraryId &&
             old.options.account === job.options.account &&
             (old.status === "done" || old.status === "failed")

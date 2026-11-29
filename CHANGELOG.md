@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Calendars and contacts from iCloud** (and Fastmail, Nextcloud, any CalDAV or CardDAV
+  server): Calendar or Contacts → Accounts, with an app password. They are copied in and kept
+  in step every 30 minutes (only what changed); they are read only here, as you change them
+  there. What is deleted there is deleted here too, or kept, as you choose.
+- Opening Calendar or Contacts for the very first time no longer shows an error.
 - **Review and fixes:** a share link's password can't be guessed quickly (after 5 wrong ones, a
   wait); opening Mail and the search across apps do less work when nothing is encrypted; an
   import from the command line into a Messages archive that encrypts says to use the server.

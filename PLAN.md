@@ -40,7 +40,8 @@ formats in the specs.
 - **Notes** ([spec](spec/notes.md)): Markdown, notebooks, checklists, Keep import; changes made at
   once merged.
 - **Calendar** ([spec](spec/calendar.md)) and **Contacts** ([spec](spec/contacts.md)): `.ics`
-  and `.vcf`, CalDAV and CardDAV with sync tokens, month/week/day, tasks, invitations from Mail.
+  and `.vcf`, CalDAV and CardDAV with sync tokens, month/week/day, tasks, invitations from Mail;
+  kept in step with iCloud or any CalDAV/CardDAV account.
 - **Search** across all apps.
 - **Encryption** ([spec](spec/encryption.md)): a key per user made in the browser (age,
   post-quantum); Files, Photos, Mail and Messages; decrypt in the browser or on the server;
@@ -50,16 +51,22 @@ formats in the specs.
 
 ## Next
 
-1. **Mail, further:** flags pushed back, IMAP IDLE, Gmail over OAuth, deletes mirrored by
+1. **Google and iCloud, kept in step** (choices for the user, see [spec/sources.md](spec/sources.md)):
+   - Google sign-in (OAuth, a client the admin registers once), for Calendar and Contacts over
+     CalDAV/CardDAV, scheduled Photos Takeouts fetched from Drive, and Gmail.
+   - iCloud Photos through the iCloud website's API; or icloudpd's folder, read in place.
+2. **Mail, further:** flags pushed back, IMAP IDLE, Gmail over OAuth, deletes mirrored by
    choice, restore with `APPEND`, `.eml` and `.pst` imports; then questions over mail (LLM) and
    an MCP server.
-2. **More messengers:** voice-message transcripts, Signal Android backup, iMessage.
-3. **Phone app** (Swift, Kotlin): camera-roll backup.
+3. **More messengers:** voice-message transcripts, Signal Android backup, iMessage.
+4. **Phone app** (Swift, Kotlin): camera-roll backup.
 
 Loose ends: answering invitations (needs sending mail); upload links; live typing in notes;
 Mail and Messages read in the browser; encrypting per mail account or chat.
 
-Parked: Google Photos and iCloud kept in sync continuously; the browser extension.
+Parked: the browser extension (reading Google Photos' website). Not possible: Google Photos'
+API and the Data Portability API don't give the library (2025, 2026); the Picker gives up to
+2,000 chosen items.
 
 ## Search and AI
 
@@ -79,8 +86,8 @@ Parked: Google Photos and iCloud kept in sync continuously; the browser extensio
   device sends). One intake step; deletes at the source are not copied
   ([spec/sources.md](spec/sources.md)).
 - **Sync:** one file is one unit; structured items merge field by field, else both are kept.
-- **Google and iCloud:** the Google Photos API can't read existing libraries (since 2025), so
-  history comes from Takeout; iCloud has no public API.
+- **Google and iCloud:** Google Photos comes through Takeout (scheduled, fetched from Drive);
+  iCloud Photos through its website's API. Calendars and contacts over CalDAV and CardDAV.
 - **The web app's weak spot:** its code comes from the server. Native apps close it.
 
 ## Technology

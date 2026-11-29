@@ -2,7 +2,18 @@
 // Contacts: everyone in your address books, by name, found as you type; a card with what you
 // know of them; making and changing contacts. The vCards phones sync over CardDAV.
 // See spec/contacts.md.
-import { ApiError, Dialog, del, Empty, get, Icon, type Library, post, qs } from "@allod/web-ui";
+import {
+  ApiError,
+  DavAccounts,
+  Dialog,
+  del,
+  Empty,
+  get,
+  Icon,
+  type Library,
+  post,
+  qs,
+} from "@allod/web-ui";
 import { untrack } from "svelte";
 
 let { library }: { library: Library } = $props();
@@ -31,6 +42,8 @@ interface Contact {
 interface Book {
   id: string;
   name: string;
+  /** Kept in step with an account (read only here). */
+  source?: string;
 }
 
 let contacts: Contact[] | undefined = $state();
@@ -104,9 +117,14 @@ let saving = $state(false);
 let draftError = $state("");
 const TYPES = ["home", "work", "cell", "other"];
 
+let accountsOpen = $state(false);
+/** An address book changed here (not one kept in step with an account). */
+const editable = (book: string) => writable && !books.find((b) => b.id === book)?.source;
+const ownBook = $derived(books.find((b) => !b.source)?.id);
+
 function newContact() {
   draft = {
-    book: books[0]?.id ?? "Contacts",
+    book: ownBook ?? "Contacts",
     fullName: "",
     given: "",
     family: "",
@@ -171,7 +189,12 @@ async function remove(c: Contact) {
         <h1 class="title">Contacts</h1>
         <p class="subtitle">{contacts ? `${contacts.length} people` : " "}</p>
       </div>
-      {#if writable}<button class="btn small" onclick={newContact}><Icon name="plus" size={16} /> Contact</button>{/if}
+      {#if writable}
+        <span class="head-acts">
+          <button class="icon-btn" onclick={() => (accountsOpen = true)} title="Accounts (iCloud, …)" aria-label="Accounts"><Icon name="refresh" size={17} /></button>
+          {#if ownBook}<button class="btn small" onclick={newContact}><Icon name="plus" size={16} /> Contact</button>{/if}
+        </span>
+      {/if}
     </header>
     <label class="search"><Icon name="search" size={16} /><input class="input" type="search" bind:value={filter} placeholder="Find someone" aria-label="Find someone" /></label>
     {#if error}<p class="error-box">{error}</p>{/if}
@@ -212,7 +235,7 @@ async function remove(c: Contact) {
         {#if c.birthday}<div><dt>birthday</dt><dd>{new Date(`${c.birthday}T12:00`).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })}</dd></div>{/if}
         {#if c.note}<div><dt>note</dt><dd class="note">{c.note}</dd></div>{/if}
       </dl>
-      {#if writable}
+      {#if editable(c.book)}
         <div class="acts">
           <button class="btn ghost small" onclick={() => edit(c)}><Icon name="edit" size={15} /> Change</button>
           <button class="btn quiet small" onclick={() => remove(c)}><Icon name="trash" size={15} /> Delete</button>
@@ -260,6 +283,8 @@ async function remove(c: Contact) {
     {/snippet}
   </Dialog>
 {/if}
+
+<DavAccounts bind:open={accountsOpen} app="contacts" library={library.id} onChanged={load} />
 
 <style>
   .page {
@@ -437,5 +462,10 @@ async function remove(c: Contact) {
     .person {
       position: static;
     }
+  }
+  .head-acts {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
   }
 </style>

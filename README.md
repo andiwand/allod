@@ -74,6 +74,8 @@ pnpm allod mail import mbox ~/Downloads/takeout-*.zip --library ~/Mail --account
 - **WhatsApp:** exports hold at most 10,000 messages with media; a phone backup has everything
   (Android: the encrypted backup and its 64-digit key; iPhone: an unencrypted Finder backup).
   Export and backup merge without doubles.
+- **Calendars and contacts** from iCloud, Fastmail, Nextcloud or any CalDAV/CardDAV server:
+  Calendar or Contacts → Accounts, with an app password; kept in step.
 - **Mail over IMAP:** Mail → Add an account, with an app password. Everything is copied, then new
   mail every 15 minutes. The password is kept on the server, encrypted with its key.
 

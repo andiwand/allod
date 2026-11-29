@@ -3,7 +3,18 @@
 // a dialog to make or change an event (all day or with times, where, notes, repeating), and the
 // tasks of every calendar. The files are the ones phones and Thunderbird sync over CalDAV. See
 // spec/calendar.md.
-import { ApiError, Dialog, del, Empty, get, Icon, type Library, post, qs } from "@allod/web-ui";
+import {
+  ApiError,
+  DavAccounts,
+  Dialog,
+  del,
+  Empty,
+  get,
+  Icon,
+  type Library,
+  post,
+  qs,
+} from "@allod/web-ui";
 import { untrack } from "svelte";
 
 let { library }: { library: Library } = $props();
@@ -13,6 +24,8 @@ interface Cal {
   name: string;
   color?: string;
   count: number;
+  /** Kept in step with an account (read only here). */
+  source?: string;
 }
 interface Occurrence {
   calendar: string;
@@ -85,6 +98,12 @@ function load(k: string): string[] {
 function firstOfMonth(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), 1);
 }
+/** A calendar changed here (not one kept in step with an account). */
+const editable = (id: string) => writable && !calendars.find((c) => c.id === id)?.source;
+const firstEditable = () =>
+  (calendars.find((c) => !hidden.includes(c.id) && !c.source) ?? calendars.find((c) => !c.source))
+    ?.id;
+let accountsOpen = $state(false);
 const colorOf = (id: string) => {
   const c = calendars.find((x) => x.id === id);
   return c?.color ?? PALETTE[Math.max(0, calendars.indexOf(c as Cal)) % PALETTE.length];
@@ -204,13 +223,13 @@ const REPEATS: Record<string, string> = {
 };
 
 function newEvent(day?: Date, at?: Date) {
-  if (!writable || !calendars.length) return;
+  if (!writable || !firstEditable()) return;
   const start =
     at ?? (day ? new Date(day.getFullYear(), day.getMonth(), day.getDate(), 9) : new Date());
   if (!day) start.setMinutes(0, 0, 0);
   const end = new Date(start.getTime() + 3_600_000);
   draft = {
-    calendar: calendars.find((c) => !hidden.includes(c.id))?.id ?? (calendars[0] as Cal).id,
+    calendar: firstEditable() as string,
     summary: "",
     allDay: false,
     start: localInput(start),
@@ -415,10 +434,10 @@ const shownTasks = $derived(
 );
 const doneCount = $derived(tasks.filter((t) => t.completed && !hidden.includes(t.calendar)).length);
 async function addTask() {
-  if (!newTask.trim() || !calendars.length) return;
+  if (!newTask.trim() || !firstEditable()) return;
   try {
     await post(`/api/calendar/${library.id}/task`, {
-      calendar: calendars.find((c) => !hidden.includes(c.id))?.id ?? (calendars[0] as Cal).id,
+      calendar: firstEditable() as string,
       summary: newTask.trim(),
       ...(newDue ? { due: newDue } : {}),
     });
@@ -563,10 +582,11 @@ const agenda = $derived.by(() => {
   <nav class="cals" aria-label="Calendars">
     {#each calendars as c (c.id)}
       <button class="cal" class:off={hidden.includes(c.id)} onclick={() => toggle(c.id)} title={hidden.includes(c.id) ? "Show" : "Hide"}>
-        <span class="dot" style:background={colorOf(c.id)}></span>{c.name}
+        <span class="dot" style:background={colorOf(c.id)}></span>{c.name}{#if c.source}<span class="from" title="Kept in step with {c.source}: change it there">· {c.source}</span>{/if}
       </button>
     {/each}
     {#if writable}<button class="cal quiet" onclick={() => { calName = ""; making = true; }}><Icon name="plus" size={14} /> Calendar</button>{/if}
+    {#if writable}<button class="cal quiet" onclick={() => (accountsOpen = true)}><Icon name="refresh" size={14} /> Accounts</button>{/if}
   </nav>
 
   {#if error}<p class="error-box">{error}</p>{/if}
@@ -587,7 +607,7 @@ const agenda = $derived.by(() => {
     <ul class="tasks">
       {#each shownTasks as t (t.calendar + t.name)}
         <li class:done={t.completed}>
-          <input type="checkbox" checked={t.completed} disabled={!writable} onchange={() => tick(t)} aria-label={t.completed ? "Not done" : "Done"} style:accent-color={colorOf(t.calendar)} />
+          <input type="checkbox" checked={t.completed} disabled={!editable(t.calendar)} onchange={() => tick(t)} aria-label={t.completed ? "Not done" : "Done"} style:accent-color={colorOf(t.calendar)} />
           <button class="task" onclick={() => { taskDraft = { ...t }; draftError = ""; }}>
             <span>{t.summary}</span>
             {#if t.due}<small class:late={overdue(t)}>{dueLabel(t.due)}</small>{/if}
@@ -690,60 +710,64 @@ const agenda = $derived.by(() => {
 
 {#if draft}
   {@const d = draft}
+  {@const ro = !editable(d.calendar)}
   <Dialog bind:open={() => true, (v) => !v && (draft = undefined)} title={d.name ? "Event" : "New event"} width={520}>
     <form id="ev" class="form" onsubmit={(e) => { e.preventDefault(); save(); }}>
       <!-- svelte-ignore a11y_autofocus -->
-      <input class="input big" bind:value={d.summary} placeholder="Title" aria-label="Title" autofocus disabled={!writable} />
-      <label class="check"><input type="checkbox" bind:checked={d.allDay} onchange={() => { if (d.allDay) { d.start = d.start.slice(0, 10); d.end = d.end.slice(0, 10); } else { d.start = `${d.start.slice(0, 10)}T09:00`; d.end = `${d.end.slice(0, 10)}T10:00`; } }} disabled={!writable} /> All day</label>
+      <input class="input big" bind:value={d.summary} placeholder="Title" aria-label="Title" autofocus disabled={ro} />
+      <label class="check"><input type="checkbox" bind:checked={d.allDay} onchange={() => { if (d.allDay) { d.start = d.start.slice(0, 10); d.end = d.end.slice(0, 10); } else { d.start = `${d.start.slice(0, 10)}T09:00`; d.end = `${d.end.slice(0, 10)}T10:00`; } }} disabled={ro} /> All day</label>
       <div class="row">
-        <label>Starts<input class="input" type={d.allDay ? "date" : "datetime-local"} bind:value={d.start} disabled={!writable} /></label>
-        <label>Ends<input class="input" type={d.allDay ? "date" : "datetime-local"} bind:value={d.end} disabled={!writable} /></label>
+        <label>Starts<input class="input" type={d.allDay ? "date" : "datetime-local"} bind:value={d.start} disabled={ro} /></label>
+        <label>Ends<input class="input" type={d.allDay ? "date" : "datetime-local"} bind:value={d.end} disabled={ro} /></label>
       </div>
       <div class="row">
         <label>Repeats
-          <select class="select" bind:value={d.repeat} disabled={!writable}>
+          <select class="select" bind:value={d.repeat} disabled={ro}>
             {#each Object.entries(REPEATS) as [k, v] (k)}<option value={k}>{v}</option>{/each}
             {#if d.rrule}<option value="keep">As set elsewhere ({d.rrule})</option>{/if}
           </select>
         </label>
         <label>Calendar
-          <select class="select" bind:value={d.calendar} disabled={!writable || !!d.name}>
-            {#each calendars as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
+          <select class="select" bind:value={d.calendar} disabled={ro || !!d.name}>
+            {#each calendars.filter((c) => !c.source || c.id === d.calendar) as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
           </select>
         </label>
       </div>
-      <input class="input" bind:value={d.location} placeholder="Where" aria-label="Where" disabled={!writable} />
-      <textarea class="input" bind:value={d.description} placeholder="Notes" aria-label="Notes" rows="3" disabled={!writable}></textarea>
+      <input class="input" bind:value={d.location} placeholder="Where" aria-label="Where" disabled={ro} />
+      <textarea class="input" bind:value={d.description} placeholder="Notes" aria-label="Notes" rows="3" disabled={ro}></textarea>
       {#if draftError}<p class="error-box">{draftError}</p>{/if}
     </form>
     {#snippet actions()}
-      {#if d.name && writable}<button class="btn danger" onclick={remove}>Delete</button>{/if}
+      {#if d.name && !ro}<button class="btn danger" onclick={remove}>Delete</button>{/if}
       <span class="grow"></span>
       <button class="btn ghost" onclick={() => (draft = undefined)}>Cancel</button>
-      {#if writable}<button class="btn" type="submit" form="ev" disabled={saving}>{saving ? "Saving…" : "Save"}</button>{/if}
+      {#if !ro}<button class="btn" type="submit" form="ev" disabled={saving}>{saving ? "Saving…" : "Save"}</button>{/if}
     {/snippet}
   </Dialog>
 {/if}
 
 {#if taskDraft}
   {@const t = taskDraft}
+  {@const ro = !editable(t.calendar)}
   <Dialog bind:open={() => true, (v) => !v && (taskDraft = undefined)} title="Task" width={480}>
     <form id="tk" class="form" onsubmit={(e) => { e.preventDefault(); saveTaskDraft(); }}>
-      <input class="input big" bind:value={t.summary} placeholder="Title" aria-label="Title" data-autofocus disabled={!writable} />
+      <input class="input big" bind:value={t.summary} placeholder="Title" aria-label="Title" data-autofocus disabled={ro} />
       <label>Due
-        <input class="input" type="date" value={t.due?.slice(0, 10) ?? ""} oninput={(e) => (t.due = e.currentTarget.value || undefined)} disabled={!writable} />
+        <input class="input" type="date" value={t.due?.slice(0, 10) ?? ""} oninput={(e) => (t.due = e.currentTarget.value || undefined)} disabled={ro} />
       </label>
-      <textarea class="input" bind:value={t.description} placeholder="Notes" aria-label="Notes" rows="3" disabled={!writable}></textarea>
+      <textarea class="input" bind:value={t.description} placeholder="Notes" aria-label="Notes" rows="3" disabled={ro}></textarea>
       {#if draftError}<p class="error-box">{draftError}</p>{/if}
     </form>
     {#snippet actions()}
-      {#if writable}<button class="btn danger" onclick={removeTask}>Delete</button>{/if}
+      {#if !ro}<button class="btn danger" onclick={removeTask}>Delete</button>{/if}
       <span class="grow"></span>
       <button class="btn ghost" onclick={() => (taskDraft = undefined)}>Cancel</button>
-      {#if writable}<button class="btn" type="submit" form="tk">Save</button>{/if}
+      {#if !ro}<button class="btn" type="submit" form="tk">Save</button>{/if}
     {/snippet}
   </Dialog>
 {/if}
+
+<DavAccounts bind:open={accountsOpen} app="calendar" library={library.id} onChanged={() => { loadCalendars(); loadEvents(); }} />
 
 <Dialog bind:open={making} title="New calendar" width={400}>
   <form id="nc" onsubmit={(e) => { e.preventDefault(); makeCalendar(); }}>
@@ -1153,5 +1177,9 @@ const agenda = $derived.by(() => {
     width: 8px;
     height: 8px;
     border-radius: 50%;
+  }
+  .from {
+    color: var(--muted);
+    font-size: 12px;
   }
 </style>

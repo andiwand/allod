@@ -74,3 +74,16 @@ it("tells what changed since a sync token, and starts over after changes made el
   // The log is hidden: not an item.
   expect((await c.items(id)).map((i) => i.name)).toEqual(["b.ics", "c.ics"]);
 });
+
+it("makes the first collection once, also when asked twice at the same moment", async () => {
+  const { mkdtemp } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const fresh = new Collections(await mkdtemp(join(tmpdir(), "allod-first-")), {
+    ext: ".ics",
+    meta: "calendar.toml",
+    defaultName: "Calendar",
+  });
+  const [a, b] = await Promise.all([fresh.list(), fresh.list()]);
+  expect(a.map((c) => c.id)).toEqual(["Calendar"]);
+  expect(b.map((c) => c.id)).toEqual(["Calendar"]);
+});

@@ -17,6 +17,11 @@ export interface CollectionInfo {
   /** Changes whenever anything in it changes. */
   ctag: string;
   count: number;
+  /**
+   * Kept in step with an account elsewhere (its name): changed there, not here. Only the sync
+   * writes to it (`fromSource`).
+   */
+  source?: string;
 }
 
 export interface ItemInfo {
@@ -79,6 +84,8 @@ export class Collections {
     return join(this.dir(id), name);
   }
 
+  private firstMade: Promise<string> | undefined;
+
   /** The collections there are; a first one is made if there is none. */
   async list(): Promise<CollectionInfo[]> {
     await mkdir(this.root, { recursive: true });
@@ -86,7 +93,11 @@ export class Collections {
       .filter((e) => e.isDirectory() && safeId(e.name))
       .map((e) => e.name);
     if (!ids.length) {
-      await this.create(this.defaultName);
+      // The first one, once: two requests at the same moment don't both make it.
+      this.firstMade ??= this.create(this.defaultName).finally(() => {
+        this.firstMade = undefined;
+      });
+      await this.firstMade;
       ids = (await readdir(this.root, { withFileTypes: true }))
         .filter((e) => e.isDirectory() && safeId(e.name))
         .map((e) => e.name);
@@ -114,6 +125,9 @@ export class Collections {
       name: typeof settings.name === "string" && settings.name ? settings.name : id,
       ...(typeof settings.color === "string" ? { color: settings.color } : {}),
       ...(typeof settings.description === "string" ? { description: settings.description } : {}),
+      ...(typeof settings.source === "string" && settings.source
+        ? { source: settings.source }
+        : {}),
       ctag: `"${hash.digest("hex").slice(0, 24)}"`,
       count: items.length,
     };
@@ -138,7 +152,10 @@ export class Collections {
     return id;
   }
 
-  async setInfo(id: string, info: { name?: string; color?: string | null; description?: string }) {
+  async setInfo(
+    id: string,
+    info: { name?: string; color?: string | null; description?: string; source?: string | null },
+  ) {
     const dir = this.dir(id);
     let settings: Record<string, unknown> = {};
     try {
@@ -148,6 +165,8 @@ export class Collections {
     if (info.color === null) delete settings.color;
     else if (info.color !== undefined) settings.color = info.color;
     if (info.description !== undefined) settings.description = info.description;
+    if (info.source === null) delete settings.source;
+    else if (info.source !== undefined) settings.source = info.source;
     await writeFile(join(dir, this.meta), `${stringify(settings)}\n`);
   }
 
@@ -208,19 +227,28 @@ export class Collections {
     id: string,
     name: string,
     text: string,
-    options: { ifMatch?: string; ifNoneMatch?: boolean } = {},
+    options: { ifMatch?: string; ifNoneMatch?: boolean; fromSource?: boolean } = {},
   ): Promise<{ etag: string; created: boolean }> {
     return this.serial(id, () => this.putNow(id, name, text, options));
+  }
+
+  /** A collection kept in step with an account takes changes from its sync only. */
+  private keptInStep(info: CollectionInfo, fromSource?: boolean): void {
+    if (info.source && !fromSource)
+      throw new CollectionError(
+        `this is kept in step with ${info.source}: change it there, and it comes here`,
+        403,
+      );
   }
 
   private async putNow(
     id: string,
     name: string,
     text: string,
-    options: { ifMatch?: string; ifNoneMatch?: boolean },
+    options: { ifMatch?: string; ifNoneMatch?: boolean; fromSource?: boolean },
   ): Promise<{ etag: string; created: boolean }> {
     const path = this.file(id, name);
-    await this.info(id);
+    this.keptInStep(await this.info(id), options.fromSource);
     const old = await stat(path).catch(() => undefined);
     if (options.ifNoneMatch && old) throw new CollectionError("it is there already", 412);
     if (options.ifMatch !== undefined) {
@@ -235,9 +263,14 @@ export class Collections {
     return { etag: etagOf(now.size, now.mtimeMs), created: !old };
   }
 
-  async delete(id: string, name: string, options: { ifMatch?: string } = {}): Promise<void> {
+  async delete(
+    id: string,
+    name: string,
+    options: { ifMatch?: string; fromSource?: boolean } = {},
+  ): Promise<void> {
     return this.serial(id, async () => {
       const path = this.file(id, name);
+      this.keptInStep(await this.info(id), options.fromSource);
       const old = await stat(path).catch(() => undefined);
       if (!old) throw new CollectionError("no such item", 404);
       if (options.ifMatch !== undefined && etagOf(old.size, old.mtimeMs) !== options.ifMatch)

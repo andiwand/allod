@@ -25,6 +25,7 @@ import {
 } from "@allod/seal/node";
 import { appPasswordRoutes } from "./app-passwords.ts";
 import { AccessError, type Context, QuotaError } from "./context.ts";
+import { davAccountRoutes } from "./dav-accounts.ts";
 import {
   decryptedStream,
   decryptedThumb,
@@ -265,6 +266,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   keyRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
   mailRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
   shareRoutes(router, ctx, userOf);
+  davAccountRoutes(router, ctx, userOf);
   zipRoutes(router, userOf);
   searchRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
   notesRoutes(router, ctx, userOf);

@@ -19,6 +19,7 @@
     "@allod/notes-server": "workspace:*",
     "@allod/photos-server": "workspace:*",
     "@allod/seal": "workspace:*",
+    "@allod/source-dav": "workspace:*",
     "@allod/source-files": "workspace:*",
     "@allod/source-google-keep": "workspace:*",
     "@allod/source-google-takeout": "workspace:*",

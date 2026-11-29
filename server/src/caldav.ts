@@ -188,7 +188,8 @@ export function buildGroupware(ctx: Context) {
         P(NS.D, "current-user-principal"),
         `<D:href>${href(["principals", user.username], true)}</D:href>`,
       ],
-      [P(NS.D, "current-user-privilege-set"), privileges(c.writable)],
+      // Kept in step with an account elsewhere: read only here (change it there).
+      [P(NS.D, "current-user-privilege-set"), privileges(c.writable && !info.source)],
       [
         P(NS.D, "supported-report-set"),
         `<D:supported-report><D:report>${kind === CAL ? "<C:calendar-multiget/>" : "<CR:addressbook-multiget/>"}</D:report></D:supported-report><D:supported-report><D:report>${kind === CAL ? "<C:calendar-query/>" : "<CR:addressbook-query/>"}</D:report></D:supported-report><D:supported-report><D:report><D:sync-collection/></D:report></D:supported-report>`,

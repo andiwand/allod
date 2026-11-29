@@ -12,6 +12,7 @@ import type { MailLibrary } from "@allod/mail-server";
 import type { MessageLibrary } from "@allod/messages-server";
 import type { NotesLibrary } from "@allod/notes-server";
 import { dhash, type PhotoLibrary, SURE } from "@allod/photos-server";
+import { basicAuth, readAccounts, syncAccount as syncDavAccount } from "@allod/source-dav";
 import { importFiles } from "@allod/source-files";
 import { importKeep } from "@allod/source-google-keep";
 import { importTakeout } from "@allod/source-google-takeout";
@@ -49,6 +50,8 @@ export interface ImportRun {
   onProgress: (p: Progress) => void;
   /** Mail: an account's stored password (for its sync), and how IMAP servers are reached. */
   mail?: { password: (account: string) => string | undefined; connect?: ImapConnect };
+  /** Calendar and Contacts: a CalDAV or CardDAV account's stored password. */
+  dav?: { password: (account: string) => string | undefined };
 }
 
 export interface ImportKind {
@@ -489,6 +492,8 @@ export const importKinds: ImportKind[] = [
       return { messages: count };
     },
   },
+  davSyncKind("dav-sync", "calendar"),
+  davSyncKind("dav-sync-contacts", "contacts"),
   {
     id: "mail-reindex",
     app: "mail",
@@ -610,3 +615,31 @@ export const importKinds: ImportKind[] = [
     },
   },
 ];
+
+/** Keeps a library's calendars or address books in step with a CalDAV or CardDAV account. */
+function davSyncKind(id: string, app: "calendar" | "contacts"): ImportKind {
+  return {
+    id,
+    app,
+    hidden: true,
+    label: "Sync an account",
+    hint: "Copies in what changed in a CalDAV or CardDAV account's calendars or address books.",
+    accept: "",
+    async run({ library, options, onProgress, dav }) {
+      const lib = library as CalendarLibrary | ContactsLibrary;
+      const kind = app === "contacts" ? "carddav" : "caldav";
+      const name = String(options.account ?? "");
+      const account = (await readAccounts(lib.root, kind)).find((a) => a.name === name);
+      if (!account) throw new Error("this account isn't there any more");
+      const password = dav?.password(name);
+      if (!password) throw new Error("the password isn't stored any more; give it again");
+      const summary = await syncDavAccount(
+        lib.store,
+        account,
+        basicAuth(account.username, password),
+        (done, total, what) => onProgress({ phase: "Syncing", done, total, message: what }),
+      );
+      return summary as unknown as Record<string, unknown>;
+    },
+  };
+}

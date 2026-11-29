@@ -440,11 +440,41 @@ folder of them.
   first 200 messages were delivered to (`Delivered-To`).
 - Importing the same file again adds nothing.
 
+## Calendar and contacts accounts
+
+### `caldav`, `carddav` (pull)
+
+Keeps a Calendar or Contacts library in step with an account elsewhere: iCloud, Fastmail,
+Nextcloud, any CalDAV or CardDAV server, with an app password (Google needs OAuth: planned, see
+below).
+
+- **Settings** in the library's `accounts.toml` (`[[account]]` with name, url, username, every,
+  deletes); the password in the server's configuration, encrypted, as for mail. The state (sync
+  tokens, etags, which item is which file) in `.allod/sources/dav/`, a cache.
+- **Found:** the principal from the server's address (`/.well-known/caldav` or `/carddav`), its
+  calendar or address book home, the collections in it (calendars without events or tasks left
+  out). Each becomes a collection here, its name and colour followed, marked
+  `source = "<account>"` in its `calendar.toml` / `addressbook.toml`.
+- **Copied:** what changed since the last sync, by the collection's sync token (RFC 6578) when
+  the server has one, else by etags; items fetched with multiget, 50 at a time. An item keeps its
+  name there if it is a fine file name, else it is named after its UID.
+- **One way.** Changes are made there (on the phone); here the collection is read only (the web
+  app, and CalDAV and CardDAV, refuse changes and say where to make them). Deleted there:
+  deleted here too, or kept, as the account says. A collection gone there stays here as an
+  ordinary one. Removing the account keeps its collections, or removes them too.
+- **Runs** as a job when added (after signing in and finding collections), on "Sync now", and on
+  its schedule (every 30 minutes by default), as mail does. Only admins may use a server that
+  isn't HTTPS.
+
 ## Later sources on the same model
 
 - Mail: `gmail` (pull, OAuth, Gmail push notifications), `.eml` files, Outlook's `.pst`.
-- Calendar and Contacts: `google-calendar`, `google-people` (pull), `caldav`, `carddav` (pull),
-  Takeout `.ics` and `.vcf` (import).
+- Google, with one sign-in (OAuth, a client the admin registers once): Google Calendar and
+  Contacts over CalDAV and CardDAV (as above); scheduled Photos Takeouts (every two months for a
+  year, only what changed after the first) fetched from Drive; Gmail over IMAP.
+- iCloud Photos through the iCloud website's own API (as icloudpd does: sign-in with two-factor,
+  sessions renewed now and then; not with Advanced Data Protection), or icloudpd's folder read in
+  place.
 - Messages: Telegram's API (continuous), iMessage `chat.db`, Signal's Android backup.
 
 ## Open points

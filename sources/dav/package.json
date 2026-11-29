@@ -1,0 +1,18 @@
+{
+  "name": "@allod/source-dav",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Keeps calendars and address books in step with a CalDAV or CardDAV account (iCloud, Fastmail, Nextcloud, Google)",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@allod/collections": "workspace:*",
+    "smol-toml": "^1.4.0"
+  },
+  "devDependencies": {
+    "@allod/calendar-server": "workspace:*",
+    "@allod/contacts-server": "workspace:*"
+  }
+}

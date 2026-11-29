@@ -445,6 +445,9 @@ importers:
       '@allod/seal':
         specifier: workspace:*
         version: link:../packages/seal
+      '@allod/source-dav':
+        specifier: workspace:*
+        version: link:../sources/dav
       '@allod/source-files':
         specifier: workspace:*
         version: link:../sources/files
@@ -549,6 +552,22 @@ importers:
       vite:
         specifier: ^8.0.0
         version: 8.3.8(@types/node@24.19.2)
+
+  sources/dav:
+    dependencies:
+      '@allod/collections':
+        specifier: workspace:*
+        version: link:../../packages/collections
+      smol-toml:
+        specifier: ^1.4.0
+        version: 1.9.1
+    devDependencies:
+      '@allod/calendar-server':
+        specifier: workspace:*
+        version: link:../../apps/calendar/server
+      '@allod/contacts-server':
+        specifier: workspace:*
+        version: link:../../apps/contacts/server
 
   sources/files:
     dependencies:

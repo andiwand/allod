@@ -87,6 +87,7 @@ COPY sources/signal/package.json sources/signal/
 COPY sources/threema/package.json sources/threema/
 COPY sources/mbox/package.json sources/mbox/
 COPY sources/imap/package.json sources/imap/
+COPY sources/dav/package.json sources/dav/
 COPY sources/google-keep/package.json sources/google-keep/
 COPY server/package.json server/
 COPY server/web/package.json server/web/
@@ -134,6 +135,7 @@ COPY sources/signal/src sources/signal/src
 COPY sources/threema/src sources/threema/src
 COPY sources/mbox/src sources/mbox/src
 COPY sources/imap/src sources/imap/src
+COPY sources/dav/src sources/dav/src
 COPY sources/google-keep/src sources/google-keep/src
 COPY server/src server/src
 

@@ -1,5 +1,6 @@
 export { default as Avatar } from "./Avatar.svelte";
 export * from "./api.ts";
+export { default as DavAccounts } from "./DavAccounts.svelte";
 export { default as Dialog } from "./Dialog.svelte";
 export * from "./drop.ts";
 export { default as Empty } from "./Empty.svelte";
