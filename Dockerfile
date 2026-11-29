@@ -43,7 +43,9 @@ RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --prod --filter "@allod/server..." \
  # The model runtime ships binaries for every system; a Linux image needs only its own.
  && rm -rf node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v*/darwin \
-           node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v*/win32
+           node_modules/.pnpm/onnxruntime-node@*/node_modules/onnxruntime-node/bin/napi-v*/win32 \
+ # The browser runtime's WebAssembly; on the server the model runs with onnxruntime-node.
+ && rm -f node_modules/.pnpm/onnxruntime-web@*/node_modules/onnxruntime-web/dist/*.wasm
 COPY packages/archive/src packages/archive/src
 COPY apps/photos/server/src apps/photos/server/src
 COPY apps/messages/server/src apps/messages/server/src
