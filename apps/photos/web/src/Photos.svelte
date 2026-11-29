@@ -1,11 +1,11 @@
 <script lang="ts">
-import { count, Empty, get, Icon, type Library, plural, post, put } from "@allod/web-ui";
+import { count, Dialog, Empty, get, Icon, type Library, plural, post, put } from "@allod/web-ui";
 import { untrack } from "svelte";
 import Gallery from "./Gallery.svelte";
 import Review from "./Review.svelte";
 import { type Summary, tagName, thumbUrl } from "./types.ts";
 
-type View = "timeline" | "albums" | "undated" | "received" | "album" | "tag" | "review";
+type View = "timeline" | "albums" | "undated" | "received" | "album" | "tag" | "review" | "search";
 
 let {
   libraries,
@@ -13,6 +13,7 @@ let {
   view = "timeline",
   album,
   tag,
+  q = "",
   navigate,
 }: {
   libraries: Library[];
@@ -20,6 +21,8 @@ let {
   view?: View;
   album?: string;
   tag?: string;
+  /** The search phrase, for the search view. */
+  q?: string;
   navigate: (path: string) => void;
 } = $props();
 
@@ -52,6 +55,44 @@ const total = $derived(
     : 0,
 );
 const canWrite = $derived(library.role !== "read");
+
+// Fixing dates: undated photos chosen, then given the date the user knows.
+let choosing = $state(false);
+let chosen: string[] = $state([]);
+let shown: string[] = $state([]);
+let dating = $state(false);
+let day = $state("");
+let at = $state("");
+let dateError = $state("");
+let galleryKey = $state(0);
+$effect(() => {
+  void view;
+  void library.id;
+  choosing = false;
+  chosen = [];
+});
+async function setDate() {
+  dateError = "";
+  try {
+    await post(`/api/photos/${library.id}/date`, {
+      paths: chosen,
+      local: at ? `${day}T${at}` : day,
+    });
+    dating = false;
+    choosing = false;
+    chosen = [];
+    galleryKey++;
+    await refresh();
+  } catch (e) {
+    dateError = (e as Error).message;
+  }
+}
+let draftQ = $state("");
+let coverage: { vectors: number; photos: number } | undefined = $state();
+$effect(() => {
+  // The box shows what is searched for, and empties when leaving the search.
+  draftQ = view === "search" ? q : "";
+});
 const inPlace = $derived(summary?.inPlace);
 const albumTitle = (name: string) =>
   summary?.albums.find((a) => a.name === name)?.title ?? name.split("/").at(-1) ?? name;
@@ -120,6 +161,16 @@ async function rename() {
           </h1>
           {#if album.includes("/") || albumTitle(album) !== album.split("/").at(-1)}<p class="subtitle">{inPlace ? "Folder" : "In"} {album}</p>{/if}
         {/if}
+      {:else if view === "search"}
+        <button class="btn quiet small back" onclick={() => navigate(base)}>
+          <Icon name="back" size={16} /> Timeline
+        </button>
+        <h1 class="title">“{q}”</h1>
+        <p class="subtitle">
+          {#if coverage && coverage.vectors < coverage.photos}
+            Looked through {count(coverage.vectors)} of {plural(coverage.photos, "photo")}; the rest are still to be looked at.
+          {:else}&nbsp;{/if}
+        </p>
       {:else if view === "tag" && tag}
         <button class="btn quiet small back" onclick={() => navigate(base)}>
           <Icon name="back" size={16} /> Timeline
@@ -142,12 +193,16 @@ async function rename() {
       {/if}
     </div>
     <div class="controls">
+      <form class="search" role="search" onsubmit={(e) => { e.preventDefault(); if (draftQ.trim()) navigate(`${base}/search?q=${encodeURIComponent(draftQ.trim())}`); }}>
+        <Icon name="search" size={16} />
+        <input class="input" type="search" bind:value={draftQ} placeholder="Search photos" title="What is in them: a dog on the beach, a red car, a birthday cake" aria-label="Search photos" />
+      </form>
       {#if libraries.length > 1}
         <select class="select lib" value={library.id} onchange={(e) => navigate(`/photos/${(e.currentTarget as HTMLSelectElement).value}`)} aria-label="Library">
           {#each libraries as lib (lib.id)}<option value={lib.id}>{lib.name}{lib.ownerId === null ? " (shared)" : ""}</option>{/each}
         </select>
       {/if}
-      {#if view !== "album" && view !== "tag"}
+      {#if view !== "album" && view !== "tag" && view !== "search"}
         <div class="tabs" role="tablist">
           <button role="tab" aria-selected={view === "timeline"} onclick={() => navigate(base)}>Timeline</button>
           <button role="tab" aria-selected={view === "albums"} onclick={() => navigate(`${base}/albums`)}>
@@ -226,9 +281,23 @@ async function rename() {
         <Icon name="undated" />
         <p>
           <strong>These have no trustworthy date.</strong> Their files carried none, and the only time known is when
-          they were uploaded or copied. They wait here instead of piling up on one day in your timeline.
+          they were uploaded or copied. They wait here instead of piling up on one day in your timeline. If you know
+          when they were taken, choose them and give them the date.
         </p>
       </div>
+      {#if canWrite}
+        <div class="choose" class:on={choosing}>
+          {#if choosing}
+            <strong>{plural(chosen.length, "photo")} chosen</strong>
+            <button class="btn quiet small" onclick={() => (chosen = chosen.length === shown.length ? [] : [...shown])}>{chosen.length === shown.length && shown.length ? "None" : "All"}</button>
+            <span class="grow"></span>
+            <button class="btn ghost small" onclick={() => { choosing = false; chosen = []; }}>Cancel</button>
+            <button class="btn small" disabled={chosen.length === 0} onclick={() => { dateError = ""; dating = true; }}><Icon name="undated" size={16} /> Set the date…</button>
+          {:else}
+            <button class="btn small" onclick={() => (choosing = true)}><Icon name="check" size={16} /> Choose photos to date</button>
+          {/if}
+        </div>
+      {/if}
     {:else if view === "received"}
       <div class="note">
         <Icon name="inbox" />
@@ -238,19 +307,80 @@ async function rename() {
         </p>
       </div>
     {/if}
+    {#key galleryKey}
     <Gallery
       library={library.id}
-      area={view === "album" || view === "tag" ? undefined : view === "timeline" ? "library" : view}
+      selecting={choosing && view === "undated"}
+      bind:selected={chosen}
+      bind:loaded={shown}
+      area={view === "album" || view === "tag" || view === "search" ? undefined : view === "timeline" ? "library" : view}
       album={view === "album" ? album : undefined}
       tag={view === "tag" ? tag : undefined}
+      search={view === "search" ? q : undefined}
+      onCoverage={(c) => (coverage = c)}
       years={view === "timeline" ? summary.years : []}
       {canWrite}
       onChange={refresh}
     />
+    {/key}
   {/if}
 </div>
 
+<Dialog bind:open={dating} title="When were they taken?" width={420}>
+  <form id="date-form" class="dateform" onsubmit={(e) => { e.preventDefault(); setDate(); }}>
+    <p class="muted">{chosen.length === 1 ? "It gets" : `${plural(chosen.length, "photo")} get`} this date and join your timeline. The date is written into the photo's details, marked as yours.</p>
+    <label class="field"><span>Day</span><input class="input" type="date" bind:value={day} required max={new Date().toISOString().slice(0, 10)} /></label>
+    <label class="field"><span>Time (if you know it)</span><input class="input" type="time" bind:value={at} /></label>
+    {#if dateError}<p class="error-box">{dateError}</p>{/if}
+  </form>
+  {#snippet actions()}
+    <button class="btn ghost" onclick={() => (dating = false)}>Cancel</button>
+    <button class="btn" type="submit" form="date-form" disabled={!day}>Set the date</button>
+  {/snippet}
+</Dialog>
+
 <style>
+  .choose {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin: -4px 0 14px;
+  }
+  .choose.on {
+    position: sticky;
+    top: 0;
+    z-index: 6;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: var(--surface);
+    box-shadow: var(--shadow-lg);
+  }
+  .choose .grow {
+    flex: 1;
+  }
+  .dateform {
+    display: grid;
+    gap: 12px;
+  }
+  .search {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 1 1 220px;
+    max-width: 320px;
+    min-width: 0;
+  }
+  .search :global(svg) {
+    position: absolute;
+    left: 12px;
+    color: var(--muted);
+    pointer-events: none;
+  }
+  .search .input {
+    width: 100%;
+    padding-left: 36px;
+  }
   .inplace code {
     font-size: 12px;
   }

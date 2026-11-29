@@ -66,7 +66,7 @@ const nav = [
   { id: "messages", label: "Messages", mark: "/brand/apps/messages.svg", to: "/messages" },
   { id: "files", label: "Files", mark: "/brand/apps/files.svg", to: "/files" },
 ];
-const PHOTO_VIEWS = ["albums", "undated", "received", "album", "tag", "review"] as const;
+const PHOTO_VIEWS = ["albums", "undated", "received", "album", "tag", "review", "search"] as const;
 const photoView = $derived(PHOTO_VIEWS.find((v) => v === parts[2]) ?? ("timeline" as const));
 const adminTab = $derived(parts[1] ?? "users");
 
@@ -146,6 +146,7 @@ $effect(() => {
             view={photoView}
             album={photoView === "album" ? parts.slice(3).join("/") : undefined}
             tag={photoView === "tag" ? parts[3] : undefined}
+            q={route.params.get("q") ?? ""}
             navigate={route.go}
           />
         {:else}

@@ -91,13 +91,14 @@ const TOOLS: Record<string, string> = {
     </section>
 
     <section class="card box">
-      <h3><Icon name="tag" size={18} /> Automatic tags</h3>
+      <h3><Icon name="tag" size={18} /> Tags and search</h3>
       <p class="muted">
-        A model on this server looks at new photos and tags them: people, animals, landscapes, food, documents, memes
-        and more. Where it isn't sure, it asks under Photos → Needs you. The model (about 160 MB) is downloaded once
-        from Hugging Face; your photos never leave the server.
+        A model on this server looks at new photos: it tags them (people, animals, landscapes, food, documents, memes
+        and more) and makes them searchable by what is in them ("a dog on the beach"). Where it isn't sure of a tag,
+        it asks under Photos → Needs you. The model (about 150 MB) is downloaded once from Hugging Face; your photos
+        never leave the server.
       </p>
-      <label class="check"><input type="checkbox" checked={autoTags} onchange={(e) => setAutoTags(e.currentTarget)} /> Tag new photos after each import</label>
+      <label class="check"><input type="checkbox" checked={autoTags} onchange={(e) => setAutoTags(e.currentTarget)} /> Look at new photos after each import</label>
     </section>
 
     <section class="card box wide">

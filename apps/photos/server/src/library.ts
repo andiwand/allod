@@ -509,6 +509,91 @@ export class PhotoLibrary {
     return isMono(this.resolve(item.path));
   }
 
+  // ---------- dates the user gives ----------
+
+  /**
+   * Gives photos the capture time the user knows (`local`: "2016-07-12" or "2016-07-12T14:30",
+   * in `zone` or the library's time zone). Their pairs get it too. In a library Allod lays out,
+   * the files then move to where that date puts them (album links stay: they are hard links);
+   * in a folder read in place they stay where they are. Returns the new paths.
+   */
+  async setDate(paths: string[], local: string, zone?: string): Promise<string[]> {
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(local);
+    const taken = DateTime.fromISO(dateOnly ? `${local}T12:00` : local, {
+      zone: zone ?? this.config.layout.defaultTimezone,
+    });
+    if (!taken.isValid || taken.year < 1826 || taken > DateTime.now().plus({ days: 1 }))
+      throw new Error("not a date a photo can have");
+    const moved: string[] = [];
+    const done = new Set<string>();
+    for (const path of paths) {
+      const item = this.index.item(path);
+      if (!item || done.has(item.path)) continue;
+      const group = [item, ...this.index.pairOf(item)];
+      for (const member of group) done.add(member.path);
+      moved.push(...(await this.redate(group, taken)));
+    }
+    return moved;
+  }
+
+  /** One group (a photo and its pair): the new time in the sidecars, then the new place. */
+  private async redate(group: GalleryItem[], taken: DateTime): Promise<string[]> {
+    const records = await Promise.all(group.map((m) => this.readSidecar(m.path)));
+    for (const record of records) {
+      record.taken = isoWithOffset(taken);
+      record.dateConfidence = "user";
+      record.dateSource = "user";
+    }
+    const primary = group[0] as GalleryItem;
+    const first = records[0] as PhotoRecord;
+    // Where the date puts it: the same top folder (library/ or received/<origin>/), by the template.
+    const inLayout = !inFolder(primary.path) && /^(library|received)\//.test(primary.path);
+    let base: Base | undefined;
+    if (inLayout) {
+      const top = primary.path.startsWith(`${RECEIVED_DIR}/`)
+        ? join(RECEIVED_DIR, first.origin)
+        : LIBRARY_DIR;
+      const values: Parameters<typeof renderTemplate>[1] = {
+        taken,
+        original: stem(first.originalName),
+        sha256: first.sha256,
+        source: first.provenance[0]?.source ?? "allod",
+        kind: isVideoName(primary.path) ? "video" : "photo",
+      };
+      if (first.device) values.device = first.device;
+      const wanted = this.reserveBase(top, renderTemplate(this.config.layout.library, values));
+      if (toPosix(dirname(primary.path)) !== toPosix(wanted.dir)) base = wanted;
+    }
+    const paths: string[] = [];
+    for (const [i, member] of group.entries()) {
+      const record = records[i] as PhotoRecord;
+      let path = member.path;
+      if (base) {
+        const ext = normalizedExtension(member.path);
+        const suffix = ROLE_SUFFIX[record.role];
+        for (let n = 1; ; n++) {
+          const name = `${base.name}${suffix}${n > 1 ? `_${n}` : ""}${ext ? `.${ext}` : ""}`;
+          const target = toPosix(join(base.dir, name));
+          await this.makeDir(base.dir);
+          if (await moveNew(this.resolve(member.path), this.resolve(target))) {
+            await rm(this.sidecarPath(member.path), { force: true });
+            this.index.remove(member.path);
+            path = target;
+            break;
+          }
+        }
+        if (group.length > 1) record.pair = base.name;
+      }
+      // Allod's own files carry the capture time as their date too; a user's folder is left alone.
+      if (inLayout)
+        await utimes(this.resolve(path), taken.toJSDate(), taken.toJSDate()).catch(() => {});
+      await this.writeSidecar(path, record);
+      this.index.put(record.sha256, path);
+      paths.push(path);
+    }
+    return paths;
+  }
+
   // ---------- stacks: versions of one picture, kept together ----------
 
   /** The versions in an item's stack (the cover first); empty if it is in none. */
@@ -753,9 +838,35 @@ export class PhotoLibrary {
     await this.writeSidecar(path, record);
   }
 
-  /** Photos a model hasn't looked at yet, or without a fingerprint. */
-  unscored(limit = 500): GalleryItem[] {
-    return this.index.unscored(limit);
+  /** Photos a model hasn't looked at yet (no scores, no fingerprint, no vector of `model`). */
+  unscored(limit = 500, model?: string): GalleryItem[] {
+    return this.index.unscored(limit, model);
+  }
+
+  /** Keeps a picture's vector for search by text (an empty one: unreadable, don't try again). */
+  setVector(sha256: string, model: string, vector: Float32Array): void {
+    this.index.putVector(sha256, model, vector);
+  }
+
+  /**
+   * Photos that match a phrase (`query`, its vector from the same model), best first: what is
+   * above the floor and close to the best match.
+   */
+  search(query: Float32Array, model: string, limit = 300): { item: GalleryItem; score: number }[] {
+    const hits = this.index.nearest(query, model, limit * 2).filter((h) => h.score >= SEARCH_FLOOR);
+    const best = hits[0]?.score ?? 0;
+    const kept = hits.filter((h) => h.score >= best - SEARCH_SPREAD);
+    const scoreOf = new Map(kept.map((h) => [h.sha256, h.score]));
+    return this.index
+      .shownFor(kept.map((h) => h.sha256))
+      .map((item) => ({ item, score: scoreOf.get(item.sha256) ?? 0 }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit);
+  }
+
+  /** How far search by text can see: photos with a vector of `model`, of all photos. */
+  searchable(model: string): { vectors: number; photos: number } {
+    return this.index.vectorCount(model);
   }
 
   /**
@@ -1289,6 +1400,14 @@ export class PhotoLibrary {
     return count;
   }
 }
+
+/**
+ * Search by text: below the floor a picture doesn't match; above the best match minus the
+ * spread, it does. For CLIP ViT-B/32, what is in a picture scores 0.24 and up; a phrase about
+ * something that isn't there stays below 0.235, whatever the picture.
+ */
+const SEARCH_FLOOR = 0.24;
+const SEARCH_SPREAD = 0.06;
 
 /** A black and white version may be this far from its colour one (filters change the tones). */
 const TONED_PICTURE = 12;

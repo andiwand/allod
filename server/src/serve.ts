@@ -8,6 +8,7 @@ import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildApi } from "./api.ts";
 import { Context, type ContextOptions } from "./context.ts";
+import { buildDav, DAV_PREFIX } from "./dav.ts";
 import { HttpError, type Request, sendFile, sendJson } from "./http.ts";
 
 export interface ServeOptions extends ContextOptions {
@@ -15,6 +16,8 @@ export interface ServeOptions extends ContextOptions {
   host: string;
   /** The built web app (default: server/web/dist next to this file). */
   webDir?: string;
+  /** How long WebDAV uploads into Photos wait for the sending to pause (tests make it short). */
+  davQuietMs?: number;
 }
 
 export const VERSION = (
@@ -55,6 +58,10 @@ export async function serve(
     );
   }
   const api = buildApi(ctx, () => (ctx.state.countUsers() === 0 ? setupCode : undefined));
+  const dav = buildDav(
+    ctx,
+    options.davQuietMs === undefined ? {} : { quietMs: options.davQuietMs },
+  );
   // Folders read in place may have changed while the server was off.
   ctx.scanFolders().catch((e: Error) => log(`reading folders: ${e.message}`));
   ctx.ensureOwnFiles().catch((e: Error) => log(`files folders: ${e.message}`));
@@ -81,6 +88,15 @@ export async function serve(
       }
       if (req.path === "/api/version") {
         sendJson(res, 200, { version: VERSION });
+        return;
+      }
+      // WebDAV, with its own sign-in (app passwords); Windows asks the root for OPTIONS first.
+      if (
+        req.path === DAV_PREFIX ||
+        req.path.startsWith(`${DAV_PREFIX}/`) ||
+        (req.method === "OPTIONS" && req.path === "/")
+      ) {
+        await dav(req);
         return;
       }
       if (req.path.startsWith("/api/")) {

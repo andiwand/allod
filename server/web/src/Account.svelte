@@ -1,5 +1,6 @@
 <script lang="ts">
-import { bytes, Dialog, Icon, post, type User } from "@allod/web-ui";
+import { bytes, Dialog, del, formatWhen, get, Icon, post, type User } from "@allod/web-ui";
+import { untrack } from "svelte";
 import { install } from "./install.svelte.ts";
 
 let {
@@ -20,6 +21,74 @@ let current = $state("");
 let next = $state("");
 let message = $state("");
 let error = $state("");
+
+interface AppPassword {
+  id: number;
+  name: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+// App passwords: for backup apps and file managers that speak WebDAV.
+const davAddress = `${location.origin}/dav/`;
+let devices: AppPassword[] = $state([]);
+let deviceName = $state("");
+let created: { name: string; password: string } | null = $state(null);
+let deviceError = $state("");
+let copied = $state("");
+
+async function loadDevices() {
+  try {
+    devices = (await get<{ passwords: AppPassword[] }>("/api/me/app-passwords")).passwords;
+  } catch (err) {
+    deviceError = (err as Error).message;
+  }
+}
+
+$effect(() => {
+  if (open) untrack(loadDevices);
+  else created = null;
+});
+
+async function addDevice(e: SubmitEvent) {
+  e.preventDefault();
+  deviceError = "";
+  try {
+    const res = await post<{ password: string; appPassword: AppPassword }>(
+      "/api/me/app-passwords",
+      { name: deviceName },
+    );
+    created = { name: res.appPassword.name, password: res.password };
+    deviceName = "";
+    await loadDevices();
+  } catch (err) {
+    deviceError = (err as Error).message;
+  }
+}
+
+async function revoke(device: AppPassword) {
+  if (!confirm(`Revoke the app password “${device.name}”? Apps that use it stop working.`)) return;
+  deviceError = "";
+  try {
+    await del(`/api/me/app-passwords/${device.id}`);
+    if (created?.name === device.name) created = null;
+    await loadDevices();
+  } catch (err) {
+    deviceError = (err as Error).message;
+  }
+}
+
+async function copy(what: string, text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    copied = what;
+    setTimeout(() => {
+      if (copied === what) copied = "";
+    }, 1500);
+  } catch {
+    deviceError = "Copying isn't allowed here; select the text and copy it by hand.";
+  }
+}
 
 async function change(e: SubmitEvent) {
   e.preventDefault();
@@ -57,6 +126,41 @@ async function change(e: SubmitEvent) {
       {#if install.way === "prompt"}<button class="btn small" onclick={() => install.prompt()}><Icon name="download" size={16} /> Install</button>{/if}
     </div>
   {/if}
+  <section class="devices">
+    <h3>Devices and apps</h3>
+    <p class="muted">Use it in a backup app like PhotoSync (WebDAV) to send your camera roll to Allod.</p>
+    {#if created}
+      <div class="created">
+        <p>The app password for <strong>{created.name}</strong>. It is shown only now: put it into the app.</p>
+        {#each [["Address", davAddress], ["Username", user.username], ["Password", created.password]] as [label, value] (label)}
+          <div class="row">
+            <span>{label}</span>
+            <code>{value}</code>
+            <button type="button" class="btn small quiet" onclick={() => copy(label, value)}>{copied === label ? "Copied" : "Copy"}</button>
+          </div>
+        {/each}
+        <button type="button" class="btn small ghost" onclick={() => (created = null)}>Done</button>
+      </div>
+    {/if}
+    <form onsubmit={addDevice} class="add">
+      <input class="input" bind:value={deviceName} placeholder="Name, like iPhone backup" maxlength="100" required aria-label="Name of the app password" />
+      <button class="btn ghost"><Icon name="key" size={16} /> Create app password</button>
+    </form>
+    {#if deviceError}<p class="error-box">{deviceError}</p>{/if}
+    {#if devices.length}
+      <ul>
+        {#each devices as d (d.id)}
+          <li>
+            <span>
+              <strong>{d.name}</strong>
+              <small>{d.lastUsedAt ? `Last used ${formatWhen(d.lastUsedAt)}` : "Not used yet"}</small>
+            </span>
+            <button type="button" class="btn small quiet" onclick={() => revoke(d)}>Revoke</button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
   <form onsubmit={change} class="pw">
     <h3>Change password</h3>
     <label class="field"><span>Current password</span><input class="input" type="password" bind:value={current} autocomplete="current-password" required /></label>
@@ -118,6 +222,65 @@ async function change(e: SubmitEvent) {
   }
   h3 {
     font: 600 15px var(--body);
+  }
+  .devices {
+    display: grid;
+    gap: 10px;
+    margin: 16px 0;
+  }
+  .devices h3,
+  .devices p {
+    margin: 0;
+  }
+  .muted,
+  .devices small {
+    color: var(--muted);
+  }
+  .created {
+    display: grid;
+    gap: 8px;
+    justify-items: start;
+    padding: 12px;
+    border-radius: 12px;
+    background: var(--surface-2);
+  }
+  .created .row {
+    display: grid;
+    grid-template-columns: 70px 1fr auto;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+  }
+  .created code {
+    font: 13px var(--mono);
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+  .add {
+    display: flex;
+    gap: 8px;
+  }
+  .add .input {
+    flex: 1;
+    min-width: 0;
+  }
+  .devices ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 4px;
+  }
+  .devices li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 0;
+    border-top: 1px solid var(--line);
+  }
+  .devices li span {
+    flex: 1;
+    display: grid;
   }
   .ok {
     color: var(--good);

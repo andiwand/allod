@@ -1,13 +1,18 @@
-// Picture tags from a model that runs on this server: CLIP (zero-shot image classification via
-// transformers.js and ONNX Runtime). The model is downloaded once, into the config folder, the
-// first time tags are made; nothing about the photos leaves the server. See "Automatic tags" in
-// spec/photos.md.
+// A model that runs on this server and looks at pictures: CLIP (via transformers.js and ONNX
+// Runtime). One look gives a picture's tags and its vector for search by text; a search phrase
+// gives a vector in the same space. The model is downloaded once, into the config folder, the
+// first time it is needed; nothing about the photos leaves the server. See "Automatic tags" and
+// "Search" in spec/photos.md.
 
 import { join } from "node:path";
 
-/** Scores a picture (a file path) per tag, 0 to 1. */
-export interface Tagger {
-  score(image: string): Promise<Record<string, number>>;
+export interface Vision {
+  /** Which model made the vectors: vectors of different models can't be compared. */
+  readonly model: string;
+  /** A picture (a file path): its score per tag (0 to 1) and its vector (unit length). */
+  look(image: string): Promise<{ scores: Record<string, number>; vector: Float32Array }>;
+  /** A search phrase's vector (unit length), comparable with pictures' vectors. */
+  text(query: string): Promise<Float32Array>;
 }
 
 /** Each tag and the phrases CLIP compares the picture with; a tag's score is the sum of them. */
@@ -38,33 +43,99 @@ export const VISION_TAGS: Record<string, string[]> = {
 };
 
 const MODEL = "Xenova/clip-vit-base-patch32";
+/** CLIP's temperature: its logits are 100 × the cosine similarity. */
+const LOGIT_SCALE = 100;
 
-/** The CLIP tagger; loads the model (and downloads it on first use) when first asked. */
-export function clipTagger(configDir: string): Tagger {
-  type Classify = (image: string, labels: string[]) => Promise<{ label: string; score: number }[]>;
-  let classify: Promise<Classify> | undefined;
-  const labels = Object.values(VISION_TAGS).flat();
-  const tagOf = new Map(
-    Object.entries(VISION_TAGS).flatMap(([tag, phrases]) => phrases.map((p) => [p, tag])),
-  );
+function unit(data: ArrayLike<number>, from: number, size: number): Float32Array {
+  const v = new Float32Array(size);
+  let n = 0;
+  for (let i = 0; i < size; i++) {
+    v[i] = data[from + i] as number;
+    n += (v[i] as number) ** 2;
+  }
+  n = Math.sqrt(n) || 1;
+  for (let i = 0; i < size; i++) v[i] = (v[i] as number) / n;
+  return v;
+}
+
+/**
+ * CLIP on this server; loads the model (and downloads it on first use) when first asked. The
+ * model takes a picture and phrases together: for a picture the phrases are the tags', for a
+ * search phrase the picture is a blank one (only the text side's result is used).
+ */
+export function clipVision(configDir: string): Vision {
+  type Model = (inputs: Record<string, unknown>) => Promise<{
+    image_embeds: { data: Float32Array; dims: number[] };
+    text_embeds: { data: Float32Array; dims: number[] };
+  }>;
+  let loaded:
+    | Promise<{
+        model: Model;
+        tokens: (texts: string[]) => Record<string, unknown>;
+        pixels: (path: string) => Promise<Record<string, unknown>>;
+        blank: Record<string, unknown>;
+      }>
+    | undefined;
+  const load = () => {
+    loaded ??= (async () => {
+      const t = await import("@huggingface/transformers");
+      t.env.cacheDir = join(configDir, "models");
+      const [model, tokenizer, processor] = await Promise.all([
+        t.CLIPModel.from_pretrained(MODEL, { dtype: "q8" }),
+        t.AutoTokenizer.from_pretrained(MODEL),
+        t.AutoProcessor.from_pretrained(MODEL),
+      ]);
+      const pixels = async (path: string) =>
+        (await processor(await t.RawImage.read(path))) as Record<string, unknown>;
+      const blank = (await processor(
+        new t.RawImage(new Uint8ClampedArray(224 * 224 * 3), 224, 224, 3),
+      )) as Record<string, unknown>;
+      return {
+        model: model as unknown as Model,
+        tokens: (texts: string[]) =>
+          tokenizer(texts, { padding: true, truncation: true }) as Record<string, unknown>,
+        pixels,
+        blank,
+      };
+    })();
+    loaded.catch(() => (loaded = undefined));
+    return loaded;
+  };
+  const phrases = Object.values(VISION_TAGS).flat();
+  const tagOf = Object.entries(VISION_TAGS).flatMap(([tag, list]) => list.map(() => tag));
+
   return {
-    async score(image) {
-      classify ??= (async () => {
-        const { env, pipeline } = await import("@huggingface/transformers");
-        env.cacheDir = join(configDir, "models");
-        return (await pipeline("zero-shot-image-classification", MODEL, {
-          dtype: "q8",
-        })) as unknown as Classify;
-      })();
-      const results = await (await classify)(image, labels);
+    model: `${MODEL}:q8`,
+    async look(image) {
+      const m = await load();
+      const out = await m.model({ ...m.tokens(phrases), ...(await m.pixels(image)) });
+      const size = out.image_embeds.dims.at(-1) as number;
+      const vector = unit(out.image_embeds.data, 0, size);
+      // The tags: a softmax over every phrase (as CLIP's zero-shot classification does), summed
+      // per tag.
+      const logits = phrases.map((_, i) => {
+        const text = unit(out.text_embeds.data, i * size, size);
+        let dot = 0;
+        for (let k = 0; k < size; k++) dot += (text[k] as number) * (vector[k] as number);
+        return LOGIT_SCALE * dot;
+      });
+      const max = Math.max(...logits);
+      const exp = logits.map((l) => Math.exp(l - max));
+      const sum = exp.reduce((a, b) => a + b, 0);
       const scores: Record<string, number> = {};
-      for (const { label, score } of results) {
-        const tag = tagOf.get(label);
-        if (tag) scores[tag] = (scores[tag] ?? 0) + score;
-      }
+      exp.forEach((e, i) => {
+        const tag = tagOf[i] as string;
+        scores[tag] = (scores[tag] ?? 0) + e / sum;
+      });
       for (const tag of Object.keys(scores))
         scores[tag] = Math.round((scores[tag] as number) * 1000) / 1000;
-      return scores;
+      return { scores, vector };
+    },
+    async text(query) {
+      const m = await load();
+      const out = await m.model({ ...m.tokens([query]), ...m.blank });
+      const size = out.text_embeds.dims.at(-1) as number;
+      return unit(out.text_embeds.data, 0, size);
     },
   };
 }

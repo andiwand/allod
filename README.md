@@ -131,8 +131,9 @@ export of the same chat adds only what is new.
 `allod serve` runs the server with its web app:
 
 - **Photos:** a timeline of your photos and videos, albums, tags, stacks (versions of one
-  picture kept together), a viewer that shows where each photo came from, and "Needs you" for
-  what Allod isn't sure of.
+  picture kept together), search by what is in a photo ("a dog on the beach"), a viewer that
+  shows where each photo came from, dates for undated photos, and "Needs you" for what Allod
+  isn't sure of.
 - **Messages:** your chats from every service, one conversation even when it spans WhatsApp
   and Signal.
 - **Files:** your own folder, folders an admin gives you, and the folders of your Photos
@@ -156,6 +157,25 @@ pnpm allod users add anna --admin --data ~/allod/data   # or add users from the 
 
 Video previews need `ffmpeg`, iPhone photos (HEIC) `heif-convert` (or `sips` on a Mac); the
 Docker image has both.
+
+## Back up your phone
+
+Backup apps and file managers that speak WebDAV can send photos and files to the server.
+
+1. In the web app, open your name → **Devices and apps**, give the device a name ("iPhone
+   backup") and create an app password. It is shown once, with the address and your username.
+2. **PhotoSync** (iPhone, Android): Settings → Configure → WebDAV → add a server with the
+   address `https://your-server/dav/` (host, port 443 or 8080, path `/dav/`), your username and
+   the app password; as target folder pick **Photos upload**. Then send everything, or turn on
+   auto transfer. Photos that are already in Allod are not added twice.
+3. **Other apps** (FolderSync, the iPhone's Files app, Finder → Go → Connect to Server, Windows
+   → Map network drive): the same address, username and app password. You see your folders as
+   in Files; **Photos upload** takes photos and videos into Photos, folders you send them in
+   become albums.
+
+Use HTTPS when the phone sends over the internet (put the server behind a reverse proxy, see
+below); Windows only signs in to WebDAV over HTTPS. Revoke an app password and the device using
+it stops at once.
 
 ## Run the server with Docker
 

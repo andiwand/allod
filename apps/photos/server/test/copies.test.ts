@@ -250,6 +250,29 @@ describe("versions of one picture", () => {
   });
 });
 
+describe("dates the user gives", () => {
+  it("dates undated photos, moves them into place, and keeps their albums", async () => {
+    const undated = await sharp({
+      create: { width: 64, height: 48, channels: 3, background: "#3a6" },
+    })
+      .jpeg()
+      .toBuffer();
+    images.undated = undated;
+    const r = await add("undated", "phone", "Garden");
+    expect(r?.path).toMatch(/^library\/undated\//);
+    expect(library.summary().areas.undated).toBe(1);
+    const [moved] = await library.setDate([r?.path as string], "2016-07-12T14:30");
+    expect(moved).toBe("library/2016/2016-07/2016-07-12_143000.jpg");
+    const record = await read(moved as string);
+    expect(record).toMatchObject({ dateConfidence: "user", dateSource: "user" });
+    expect(record.taken).toBe("2016-07-12T14:30:00+02:00");
+    expect(library.summary().areas.undated ?? 0).toBe(0);
+    // The album still shows it (its link is the same file).
+    expect(library.items({ album: "Garden" }).map((i) => i.path)).toEqual([moved]);
+    await expect(library.setDate([moved as string], "tomorrow")).rejects.toThrow(/date/);
+  });
+});
+
 describe("tags", () => {
   it("gives tags from the camera, the origin and the kind", () => {
     expect(isPhone("Apple iPhone 15 Pro")).toBe(true);

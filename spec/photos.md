@@ -371,6 +371,27 @@ write = false              # may Allod delete and replace files in the folder?
   folder's owner and group. Otherwise they belong to whoever runs Allod; a shared group and
   setgid folders (with umask 002) keep them usable for the folder's owner.
 
+## Search by text
+
+Photos are found by what is in them ("a dog on the beach", "red car", "birthday cake"):
+
+- The model that makes the tags (CLIP ViT-B/32, on the server) also gives each photo a vector
+  in the same look; a search phrase gets one too, and photos whose vectors are close match.
+- A photo matches when its similarity is at least 0.24 and within 0.06 of the best match.
+- Vectors are a cache: `.allod/index.sqlite` (table `vectors`, by content hash and model, one
+  byte per value, about 0.5 KB a photo). They survive index rebuilds and moves; a new model
+  means looking at the photos again.
+- Photos are looked at with the tags: after each import when the admin turned that on, or with
+  "Look at photos now". Search tells how many of the photos it can see yet.
+
+## Fixing dates
+
+On the Undated page the user chooses photos and gives them the day (and, if known, the time)
+they were taken, read in the library's time zone. It is written into their sidecars as
+`dateSource = user`, `dateConfidence = user`, for their pairs too. In a library Allod lays out,
+the files then move to where the template puts that date (`_2` when taken; album links stay, as
+they are hard links). In a folder read in place, nothing moves; the photos only leave Undated.
+
 ## Changing the layout
 
 (Planned.) When the templates in `allod.toml` change, `allod photos relayout` first prints every move it
@@ -387,7 +408,7 @@ One page collects what Allod isn't sure of, for the user to decide:
   the other knew; the other is deleted for good with its fingerprint), keep both as versions (a
   stack, see "Stacks"), or say they are different pictures (`allod:notSame`).
 - **Tags to check:** "Is this a landscape?" Yes adds the tag, no rejects it for good.
-- **Undated photos:** a link to them (fixing dates on that page is planned).
+- **Undated photos:** a link to them, where they can be dated (see "Fixing dates").
 
 The answers go into the sidecars and `deleted.jsonl`; the open questions themselves are a cache
 in the index, found again by the copy search after a rebuild. Later: faces to name, contacts

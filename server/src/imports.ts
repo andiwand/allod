@@ -16,7 +16,7 @@ import { importThreemaBackup } from "@allod/source-threema";
 import { type DateOrder, importWhatsAppBackup, importWhatsAppExport } from "@allod/source-whatsapp";
 import type { App } from "./state.ts";
 import { thumbnail } from "./thumbs.ts";
-import type { Tagger } from "./vision.ts";
+import type { Vision } from "./vision.ts";
 
 export interface Progress {
   phase: string;
@@ -31,8 +31,8 @@ export interface ImportRun {
   options: Record<string, unknown>;
   /** Scratch space on the data disk, for sources that need files unpacked. */
   tmpDir: string;
-  /** Scores pictures for tags (a model on this server). */
-  tagger: Tagger;
+  /** Looks at pictures, for tags and search (a model on this server). */
+  vision: Vision;
   onProgress: (p: Progress) => void;
 }
 
@@ -319,15 +319,15 @@ export const importKinds: ImportKind[] = [
     id: "tag-photos",
     app: "photos",
     hidden: true,
-    label: "Tag photos",
-    hint: "Looks at photos without tags yet and tags them with a model on this server.",
+    label: "Look at photos",
+    hint: "Looks at photos with a model on this server: tags, and search by text.",
     accept: "",
-    async run({ library, tagger, onProgress }) {
+    async run({ library, vision, onProgress }) {
       const photos = library as PhotoLibrary;
       let done = 0;
       let tagged = 0;
       for (;;) {
-        const batch = photos.unscored(100);
+        const batch = photos.unscored(100, vision.model);
         if (batch.length === 0) break;
         for (const item of batch) {
           onProgress({
@@ -342,11 +342,15 @@ export const importKinds: ImportKind[] = [
             const phash = preview ? await dhash(preview) : undefined;
             await photos.setHash(item.path, phash ?? "0".repeat(16));
           }
+          // One look gives the tags and the vector for search; a photo no tool can read gets
+          // empty scores and no vector, and is not tried again until it changes.
+          const look = preview ? await vision.look(preview).catch(() => undefined) : undefined;
           if (!item.scored) {
-            const scores = preview ? await tagger.score(preview) : {};
+            const scores = look?.scores ?? {};
             await photos.setModelTags(item.path, scores);
             if (Object.values(scores).some((s) => s >= SURE)) tagged++;
           }
+          photos.setVector(item.sha256, vision.model, look?.vector ?? new Float32Array(0));
           done++;
         }
       }

@@ -12,6 +12,7 @@ import { pipeline } from "node:stream/promises";
 import { FileSpaceError } from "@allod/files-server";
 import type { Message } from "@allod/messages-server";
 import type { GalleryItem } from "@allod/photos-server";
+import { appPasswordRoutes } from "./app-passwords.ts";
 import { AccessError, type Context, QuotaError } from "./context.ts";
 import { detect, detectNames, type Finding } from "./detect.ts";
 import {
@@ -53,7 +54,7 @@ function publicUser(u: User) {
  * Slows down guessing: after 5 failures per user or address, wait a while. Failures are
  * forgotten after a quiet quarter of an hour.
  */
-class LoginGuard {
+export class LoginGuard {
   private readonly failures = new Map<string, { count: number; until: number; at: number }>();
   check(keys: string[]): void {
     for (const key of keys) {
@@ -218,6 +219,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     };
   });
 
+  appPasswordRoutes(router, ctx, userOf);
+
   // ---------- photos ----------
 
   const photos = async (req: Request) => {
@@ -380,6 +383,39 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     }
     ctx.usage.invalidate();
     return { ok: true };
+  });
+
+  /**
+   * Search by text: the photos that look like the phrase ("a dog on the beach"), best first,
+   * with how far search can see (photos the model has looked at, of all).
+   */
+  router.get("/api/photos/:id/search", async (req) => {
+    const { photos: library } = await photos(req);
+    const q = (req.query.get("q") ?? "").trim().slice(0, 200);
+    const coverage = library.searchable(ctx.vision.model);
+    if (!q || coverage.vectors === 0) return { items: [], coverage };
+    const query = await ctx.vision.text(q);
+    const hits = library.search(query, ctx.vision.model);
+    return { items: hits.map((h) => h.item), coverage };
+  });
+
+  /** The date the user knows for photos ("2016-07-12" or "2016-07-12T14:30", local time). */
+  router.post("/api/photos/:id/date", async (req) => {
+    const lib = ctx.access(userOf(req), libraryId(req), true);
+    const library = await ctx.photoLibrary(lib);
+    const body = await readJson<{ paths?: string[]; local?: string; zone?: string }>(req);
+    const paths = strings(body.paths).slice(0, 5000);
+    for (const p of paths) itemOrThrow(library, p);
+    const local = String(body.local ?? "");
+    if (!/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$/.test(local))
+      throw new HttpError(400, "local: a date like 2016-07-12, maybe with a time like T14:30");
+    try {
+      return {
+        paths: await library.setDate(paths, local, body.zone ? String(body.zone) : undefined),
+      };
+    } catch (error) {
+      throw new HttpError(400, (error as Error).message);
+    }
   });
 
   /** Reads a folder read in place again, for new, changed and moved files. */

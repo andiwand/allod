@@ -11,6 +11,11 @@ let {
   area,
   album,
   tag,
+  search,
+  onCoverage,
+  selecting = false,
+  selected = $bindable([]),
+  loaded = $bindable([]),
   years = [],
   canWrite = false,
   onChange,
@@ -19,6 +24,14 @@ let {
   area?: "library" | "undated" | "received";
   album?: string;
   tag?: string;
+  /** Search by text: the photos that look like this phrase, instead of a list. */
+  search?: string;
+  onCoverage?: (coverage: { vectors: number; photos: number }) => void;
+  /** Clicks choose photos (into `selected`, their paths) instead of opening them. */
+  selecting?: boolean;
+  selected?: string[];
+  /** The paths shown so far (for choosing all of them). */
+  loaded?: string[];
   years?: { year: number; count: number }[];
   canWrite?: boolean;
   onChange?: () => void;
@@ -33,6 +46,9 @@ let width = $state(0);
 let open: number | null = $state(null);
 let sentinel: HTMLElement | undefined = $state();
 let generation = 0;
+$effect(() => {
+  loaded = items.map((i) => i.path);
+});
 
 async function load(reset = false, before?: number) {
   if (loading && !reset) return;
@@ -48,6 +64,18 @@ async function load(reset = false, before?: number) {
         : last
           ? `${last.sortMs}:${last.path}`
           : undefined;
+    if (search !== undefined) {
+      // Search results come at once; the gallery shows them by day, like everything else.
+      const res = await get<{
+        items: GalleryItem[];
+        coverage: { vectors: number; photos: number };
+      }>(`/api/photos/${library}/search${qs({ q: search })}`);
+      if (gen !== generation) return;
+      items = res.items.sort((a, b) => b.sortMs - a.sortMs || (a.path < b.path ? 1 : -1));
+      done = true;
+      onCoverage?.(res.coverage);
+      return;
+    }
     const res = await get<{ items: GalleryItem[] }>(
       `/api/photos/${library}/items${qs({ area, album, tag, after, limit: PAGE })}`,
     );
@@ -67,6 +95,7 @@ $effect(() => {
   void area;
   void album;
   void tag;
+  void search;
   untrack(() => {
     items = [];
     done = false;
@@ -161,10 +190,17 @@ function removed(paths: string[]) {
             <button
               class="tile"
               style:width="{tile.width}px"
-              onclick={() => (open = tile.index)}
+              class:chosen={selecting && selected.includes(tile.item.path)}
+              aria-pressed={selecting ? selected.includes(tile.item.path) : undefined}
+              onclick={() => {
+                if (!selecting) open = tile.index;
+                else if (selected.includes(tile.item.path)) selected = selected.filter((p) => p !== tile.item.path);
+                else selected = [...selected, tile.item.path];
+              }}
               aria-label="{tile.item.kind === 'video' ? 'Video' : 'Photo'}, {tile.item.taken ? formatDateTime(tile.item.taken) : 'no date'}"
             >
               <img src={thumbUrl(library, tile.item.path)} alt="" loading="lazy" decoding="async" />
+              {#if selecting}<span class="tick" aria-hidden="true">{#if selected.includes(tile.item.path)}<Icon name="check" size={14} stroke={2.6} />{/if}</span>{/if}
               {#if tile.item.stackSize}
                 <span class="badge count" title="{tile.item.stackSize} versions"><Icon name="stack" size={13} stroke={2} />{tile.item.stackSize}</span>
               {:else if tile.item.kind === "video"}
@@ -179,6 +215,9 @@ function removed(paths: string[]) {
     </section>
   {/each}
 
+  {#if search !== undefined && !loading && done && items.length === 0 && !error}
+    <p class="none">Nothing looks like that. Try other words: what is in the picture, not when or where.</p>
+  {/if}
   {#if loading && items.length === 0}
     <div class="skeletons">
       {#each Array(18) as _, i (i)}<div class="skeleton" style:width="{140 + ((i * 47) % 120)}px"></div>{/each}
@@ -213,6 +252,34 @@ function removed(paths: string[]) {
 {/if}
 
 <style>
+  .tile.chosen img {
+    transform: scale(0.9);
+    border-radius: 10px;
+  }
+  .tile img {
+    transition: transform 0.15s var(--ease);
+  }
+  .tick {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 2px solid #fff;
+    background: rgb(0 0 0 / 0.25);
+    color: #fff;
+    display: grid;
+    place-items: center;
+  }
+  .tile.chosen .tick {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .none {
+    color: var(--muted);
+    padding: 24px 0;
+  }
   .gallery {
     position: relative;
   }

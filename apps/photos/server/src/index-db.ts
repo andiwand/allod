@@ -171,6 +171,13 @@ export class PhotoIndex {
       db.exec(`DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS items; DROP TABLE IF EXISTS review;
         PRAGMA user_version = ${SCHEMA_VERSION};`);
     }
+    // Vectors for search by text: costly to make, so kept across rebuilds and schema changes,
+    // by content (a moved or renamed file keeps its vector). One byte per value.
+    db.exec(`CREATE TABLE IF NOT EXISTS vectors (
+      sha256 TEXT PRIMARY KEY,
+      model TEXT NOT NULL,
+      vec BLOB NOT NULL
+    )`);
     db.exec(`
       CREATE TABLE IF NOT EXISTS files (
         sha256 TEXT PRIMARY KEY,
@@ -288,16 +295,102 @@ export class PhotoIndex {
     ).map(fromRow);
   }
 
-  /** Photos a model hasn't scored yet, or without a fingerprint, newest first. */
-  unscored(limit: number): GalleryItem[] {
+  /**
+   * Photos a model hasn't looked at yet: no scores, no fingerprint, or (with `model`) no vector
+   * of that model. Newest first.
+   */
+  unscored(limit: number, model?: string): GalleryItem[] {
+    const noVector = model
+      ? "OR NOT EXISTS (SELECT 1 FROM vectors v WHERE v.sha256 = items.sha256 AND v.model = ?)"
+      : "";
+    const params: (string | number)[] = model ? [model, limit] : [limit];
     return (
       this.db
         .prepare(
-          `SELECT * FROM items WHERE kind = 'photo' AND (scored = 0 OR phash IS NULL) AND ${PRIMARY}
-           ORDER BY sort_ms DESC LIMIT ?`,
+          `SELECT * FROM items WHERE kind = 'photo' AND (scored = 0 OR phash IS NULL ${noVector})
+           AND ${PRIMARY} ORDER BY sort_ms DESC LIMIT ?`,
         )
-        .all(limit) as unknown as ItemRow[]
+        .all(...params) as unknown as ItemRow[]
     ).map(fromRow);
+  }
+
+  /** Keeps a picture's vector (unit length), one signed byte per value. */
+  putVector(sha256: string, model: string, vector: Float32Array): void {
+    const bytes = new Int8Array(vector.length);
+    for (let i = 0; i < vector.length; i++) {
+      bytes[i] = Math.max(-127, Math.min(127, Math.round((vector[i] as number) * 127)));
+    }
+    this.db
+      .prepare("INSERT OR REPLACE INTO vectors (sha256, model, vec) VALUES (?, ?, ?)")
+      .run(sha256, model, new Uint8Array(bytes.buffer));
+    this.vectorCache = undefined;
+  }
+
+  private vectorCache: { model: string; shas: string[]; vecs: Int8Array; size: number } | undefined;
+
+  /**
+   * The pictures closest to `query` (a unit vector of `model`), best first: hashes with their
+   * cosine similarity. Vectors stay in memory between searches (about 0.5 KB a photo).
+   */
+  nearest(query: Float32Array, model: string, limit: number): { sha256: string; score: number }[] {
+    if (this.vectorCache?.model !== model) {
+      const rows = this.db
+        .prepare("SELECT sha256, vec FROM vectors WHERE model = ?")
+        .all(model) as { sha256: string; vec: Uint8Array }[];
+      const size = query.length;
+      // Empty vectors mark pictures no tool could read.
+      const usable = rows.filter((r) => r.vec.byteLength === size);
+      const vecs = new Int8Array(usable.length * size);
+      for (const [i, r] of usable.entries()) {
+        vecs.set(new Int8Array(r.vec.buffer, r.vec.byteOffset, size), i * size);
+      }
+      this.vectorCache = { model, shas: usable.map((r) => r.sha256), vecs, size };
+    }
+    const { shas, vecs, size } = this.vectorCache;
+    const scores = new Float32Array(shas.length);
+    for (let i = 0; i < shas.length; i++) {
+      let dot = 0;
+      const at = i * size;
+      for (let k = 0; k < size; k++) dot += (vecs[at + k] as number) * (query[k] as number);
+      scores[i] = dot / 127;
+    }
+    const order = [...scores.keys()].sort((a, b) => (scores[b] as number) - (scores[a] as number));
+    return order
+      .slice(0, limit)
+      .map((i) => ({ sha256: shas[i] as string, score: scores[i] as number }));
+  }
+
+  /** How many pictures have a vector of `model`, and how many photos there are. */
+  vectorCount(model: string): { vectors: number; photos: number } {
+    const v = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM items WHERE kind = 'photo' AND ${PRIMARY}
+         AND EXISTS (SELECT 1 FROM vectors v WHERE v.sha256 = items.sha256 AND v.model = ?)`,
+      )
+      .get(model) as { n: number };
+    const p = this.db
+      .prepare(`SELECT COUNT(*) AS n FROM items WHERE kind = 'photo' AND ${PRIMARY}`)
+      .get() as { n: number };
+    return { vectors: v.n, photos: p.n };
+  }
+
+  /** The items the gallery shows for these hashes (covers of stacks, photos of pairs). */
+  shownFor(shas: string[]): GalleryItem[] {
+    if (shas.length === 0) return [];
+    const rows: ItemRow[] = [];
+    for (let i = 0; i < shas.length; i += 500) {
+      const part = shas.slice(i, i + 500);
+      rows.push(
+        ...(this.db
+          .prepare(
+            `SELECT items.*, CASE WHEN items.stack IS NULL THEN 1
+               ELSE (SELECT COUNT(*) FROM items s WHERE s.stack = items.stack) END AS stack_size
+             FROM items WHERE sha256 IN (${part.map(() => "?").join(",")}) AND ${PRIMARY}`,
+          )
+          .all(...part) as unknown as ItemRow[]),
+      );
+    }
+    return rows.map(fromRow);
   }
 
   putQuestion(q: DuplicateQuestion): void {

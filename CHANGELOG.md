@@ -1,7 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2026-11-29
 
+- **WebDAV: back up your phone.** Backup apps like PhotoSync and FolderSync, the iPhone's Files
+  app, Finder and Windows connect to `/dav/` with an app password. They see the folders Files
+  shows, with the same rights, and a **Photos upload** folder for each Photos library you may add
+  to: what is sent there goes into Photos (copies are noticed, folders become albums).
+- **App passwords** for devices and apps (your name → Devices and apps): shown once, stored as a
+  hash, with when each was last used, revoked with one click. The account password never works
+  for WebDAV, and wrong guesses are slowed down like logins.
+- **Search by text.** Find photos by what is in them: "a dog on the beach", "red car". The model
+  that tags photos looks once and gives both, on the server; nothing new to download.
+- **Fixing dates.** On the Undated page, choose photos and give them the day (and time) they
+  were taken; they join the timeline, and in a library Allod lays out they move into place.
+- The setting "Automatic tags" is now "Tags and search".
+- The day headings in the timeline no longer let the right-most photo of a row show through
+  when scrolling.
 - **Install it like an app.** The web app can be installed on phones and computers (a PWA):
   its own window and icon, shortcuts to Photos, Messages, Files and Import, and it opens offline
   with a kind word instead of the browser's error. Your data is never kept by it; it always

@@ -98,7 +98,7 @@ const empty = $derived(
     <Empty title="Nothing to decide">
       Allod has no questions right now. New ones come with imports, and with tags once they are looked for.
       {#snippet actions()}
-        {#if canWrite}<button class="btn ghost" onclick={tagNow} disabled={tagging}><Icon name="refresh" size={18} /> {tagging ? "Looking for tags…" : "Look for tags now"}</button>{/if}
+        {#if canWrite}<button class="btn ghost" onclick={tagNow} disabled={tagging}><Icon name="refresh" size={18} /> {tagging ? "Looking at photos…" : "Look at photos now"}</button>{/if}
       {/snippet}
     </Empty>
   {/if}

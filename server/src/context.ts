@@ -34,7 +34,7 @@ import {
 } from "./state.ts";
 import { closeThumbnails } from "./thumbs.ts";
 import { folderBytes, UsageCache } from "./usage.ts";
-import { clipTagger, type Tagger } from "./vision.ts";
+import { clipVision, type Vision } from "./vision.ts";
 
 export interface ContextOptions {
   /** Where user data lives: <data>/users/<name>/<app> by default. */
@@ -52,7 +52,8 @@ export interface ContextOptions {
    */
   trustProxy?: boolean;
   /** Scores pictures for automatic tags (default: CLIP, downloaded into the config folder). */
-  tagger?: Tagger;
+  /** The model that looks at pictures (tags, search); CLIP on this server by default. */
+  vision?: Vision;
   /** Run import jobs (default true; the command line's `users` doesn't, the server does). */
   runJobs?: boolean;
   log?: (line: string) => void;
@@ -72,7 +73,7 @@ export class Context {
   readonly dataDir: string;
   readonly configDir: string;
   readonly trustProxy: boolean;
-  readonly tagger: Tagger;
+  readonly vision: Vision;
   readonly state: State;
   readonly usage = new UsageCache();
   readonly log: (line: string) => void;
@@ -91,7 +92,7 @@ export class Context {
     this.configDir = resolve(options.configDir ?? join(dirname(this.dataDir), "config"));
     this.state = new State(join(this.configDir, "state.sqlite"), this.dataDir);
     this.trustProxy = options.trustProxy ?? false;
-    this.tagger = options.tagger ?? clipTagger(this.configDir);
+    this.vision = options.vision ?? clipVision(this.configDir);
     this.defaultImportRoots = (options.importRoots ?? []).map((p) => resolve(p));
     this.log = options.log ?? ((line) => process.stdout.write(`${line}\n`));
     this.runJobs = options.runJobs ?? true;
@@ -356,7 +357,7 @@ export class Context {
   }
 
   /** A job without inputs (tagging, reading a folder); one waiting per library is enough. */
-  private queueJob(kind: string, userId: number, libraryId: number, reuse = true): Job {
+  queueJob(kind: string, userId: number, libraryId: number, reuse = true): Job {
     const waiting = this.state
       .jobs({ status: "queued", limit: 1000 })
       .find((j) => j.kind === kind && j.libraryId === libraryId);
@@ -597,7 +598,7 @@ export class Context {
         inputs: job.inputs,
         options: { ...job.options, ...secrets },
         tmpDir: this.tmpDir(),
-        tagger: this.tagger,
+        vision: this.vision,
         onProgress,
       });
       this.state.updateJob(jobId, {

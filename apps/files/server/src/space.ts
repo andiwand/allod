@@ -2,10 +2,12 @@
 // is relative to the folder and checked, links included, so nothing outside it can be reached.
 // See spec/files.md.
 
-import { constants } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { constants, createWriteStream } from "node:fs";
 import {
   chown,
   copyFile,
+  cp,
   link,
   lstat,
   mkdir,
@@ -14,8 +16,10 @@ import {
   rename,
   rm,
   stat,
+  utimes,
 } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { pipeline } from "node:stream/promises";
 
 export interface Entry {
   name: string;
@@ -158,8 +162,16 @@ export class FileSpace {
     return toPosix(relative(this.root, abs));
   }
 
-  /** Renames or moves `path` to the folder `to` (default: where it is) as `name`; no overwriting. */
-  async move(path: string, to: string | undefined, name: string): Promise<string> {
+  /**
+   * Renames or moves `path` to the folder `to` (default: where it is) as `name`. A taken name is
+   * refused, unless `overwrite` (then what is there is deleted first).
+   */
+  async move(
+    path: string,
+    to: string | undefined,
+    name: string,
+    options: { overwrite?: boolean } = {},
+  ): Promise<string> {
     this.mustWrite();
     this.mustName(name, "file");
     const from = await this.resolve(path);
@@ -169,12 +181,137 @@ export class FileSpace {
     await this.resolve(toPosix(relative(this.root, target)));
     if (target === from) return toPosix(relative(this.root, target));
     if (inside(from, target)) throw new FileSpaceError("a folder can't go into itself");
-    if (await lstat(target).catch(() => undefined))
-      throw new FileSpaceError(`${name} exists already`, 409);
+    if (await lstat(target).catch(() => undefined)) {
+      if (!options.overwrite) throw new FileSpaceError(`${name} exists already`, 409);
+      await rm(target, { recursive: true, force: true });
+    }
     await rename(from, target).catch(() => {
       throw new FileSpaceError("it can't be moved there");
     });
     return toPosix(relative(this.root, target));
+  }
+
+  /** A file or folder in the space (the space itself for ""). */
+  async info(path: string): Promise<Entry> {
+    const abs = await this.resolve(path);
+    const info = await stat(abs).catch(() => undefined);
+    if (!info || (!info.isFile() && !info.isDirectory()))
+      throw new FileSpaceError("no such file", 404);
+    return {
+      name: abs === this.root ? "" : basename(abs),
+      path: toPosix(relative(this.root, abs)),
+      dir: info.isDirectory(),
+      size: info.isDirectory() ? 0 : info.size,
+      modified: info.mtime.toISOString(),
+    };
+  }
+
+  /**
+   * Writes a file at `path` from a stream, into a folder that must be there. It is written to a
+   * hidden file next to it first and then put in place, so a broken upload leaves nothing half
+   * done. A file that is there is replaced only with `overwrite`; more than `limit` bytes are
+   * refused (507). Returns whether the file is new.
+   */
+  async write(
+    path: string,
+    data: AsyncIterable<Uint8Array>,
+    options: { overwrite?: boolean; limit?: number; modified?: Date } = {},
+  ): Promise<{ path: string; created: boolean }> {
+    this.mustWrite();
+    const name = path
+      .split("/")
+      .filter((p) => p !== "" && p !== ".")
+      .at(-1);
+    if (!name) throw new FileSpaceError("the folder itself can't be written");
+    this.mustName(name, "file");
+    const abs = await this.resolve(path);
+    const dir = dirname(abs);
+    if (!(await stat(dir).catch(() => undefined))?.isDirectory())
+      throw new FileSpaceError("the folder it goes into is not there", 409);
+    const existing = await lstat(abs).catch(() => undefined);
+    if (existing?.isDirectory()) throw new FileSpaceError(`${name} is a folder`, 409);
+    if (existing && !options.overwrite) throw new FileSpaceError(`${name} exists already`, 412);
+    const limit = options.limit ?? Number.POSITIVE_INFINITY;
+    const tmp = join(dir, `.allod-${randomBytes(8).toString("hex")}.part`);
+    let written = 0;
+    const counter = async function* (source: AsyncIterable<Uint8Array>) {
+      for await (const chunk of source) {
+        written += chunk.length;
+        if (written > limit) throw new FileSpaceError("there is not enough room for this", 507);
+        yield chunk;
+      }
+    };
+    try {
+      await pipeline(data, counter, createWriteStream(tmp, { flags: "wx" }));
+      if (options.modified) await utimes(tmp, options.modified, options.modified);
+      if (options.overwrite) await rename(tmp, abs);
+      else {
+        // A link never overwrites: a file that appeared meanwhile stays.
+        await link(tmp, abs).catch((error: NodeJS.ErrnoException) => {
+          throw error.code === "EEXIST" ? new FileSpaceError(`${name} exists already`, 412) : error;
+        });
+        await rm(tmp, { force: true });
+      }
+    } catch (error) {
+      await rm(tmp, { force: true });
+      throw error;
+    }
+    await this.adopt(abs);
+    return { path: toPosix(relative(this.root, abs)), created: !existing };
+  }
+
+  /**
+   * Copies a file, or a folder with what is visible in it, to the folder `to` (default: where it
+   * is) as `name`. A taken name is refused (412), unless `overwrite`.
+   */
+  async copy(
+    path: string,
+    to: string | undefined,
+    name: string,
+    options: { overwrite?: boolean } = {},
+  ): Promise<string> {
+    this.mustWrite();
+    this.mustName(name, "file");
+    const from = await this.resolve(path);
+    if (from === this.root) throw new FileSpaceError("the folder itself can't be copied");
+    const info = await stat(from).catch(() => undefined);
+    if (!info || (!info.isFile() && !info.isDirectory()))
+      throw new FileSpaceError("no such file", 404);
+    const target = join(to === undefined ? dirname(from) : await this.resolve(to), name);
+    await this.resolve(toPosix(relative(this.root, target)));
+    if (target === from) throw new FileSpaceError("a file can't be copied onto itself", 403);
+    if (inside(from, target)) throw new FileSpaceError("a folder can't go into itself");
+    if (!(await stat(dirname(target)).catch(() => undefined))?.isDirectory())
+      throw new FileSpaceError("the folder it goes into is not there", 409);
+    if (await lstat(target).catch(() => undefined)) {
+      if (!options.overwrite) throw new FileSpaceError(`${name} exists already`, 412);
+      await rm(target, { recursive: true, force: true });
+    }
+    await cp(from, target, {
+      recursive: true,
+      errorOnExist: true,
+      force: false,
+      preserveTimestamps: true,
+      // Links are copied as links (they lead where they led; reading checks them again).
+      verbatimSymlinks: true,
+      filter: (source) => source === from || this.visible(basename(source)),
+    }).catch((error: NodeJS.ErrnoException) => {
+      throw error.code === "EEXIST"
+        ? new FileSpaceError(`${name} exists already`, 412)
+        : new FileSpaceError("it can't be copied there");
+    });
+    await this.adopt(target);
+    return toPosix(relative(this.root, target));
+  }
+
+  /** Sets when a file or folder was last changed (a client's own date for it). */
+  async touch(path: string, modified: Date): Promise<void> {
+    this.mustWrite();
+    const abs = await this.resolve(path);
+    if (abs === this.root) return;
+    await utimes(abs, modified, modified).catch(() => {
+      throw new FileSpaceError("no such file", 404);
+    });
   }
 
   /** Deletes a file, or a folder with everything in it. */

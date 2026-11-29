@@ -72,6 +72,13 @@ export interface Upload {
   createdAt: string;
 }
 
+export interface AppPassword {
+  id: number;
+  name: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
 const now = () => new Date().toISOString();
 
 const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
@@ -272,6 +279,14 @@ export class State {
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS app_passwords (
+        id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        hash TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT
       );
     `);
   }
@@ -615,6 +630,57 @@ export class State {
         value === null || typeof value === "string" ? value : JSON.stringify(value ?? null);
       this.db.prepare(`UPDATE jobs SET ${column} = ? WHERE id = ?`).run(stored, id);
     }
+  }
+
+  // ---------- app passwords (WebDAV and other apps that keep a password on the device) ----------
+
+  /** Stores an app password by its hash; the password itself is shown once and never kept. */
+  createAppPassword(userId: number, name: string, password: string): AppPassword {
+    const result = this.db
+      .prepare("INSERT INTO app_passwords (user_id, name, hash, created_at) VALUES (?, ?, ?, ?)")
+      .run(userId, name, sha256(password), now());
+    return this.appPasswords(userId).find(
+      (p) => p.id === Number(result.lastInsertRowid),
+    ) as AppPassword;
+  }
+
+  appPasswords(userId: number): AppPassword[] {
+    return (
+      this.db
+        .prepare(
+          "SELECT id, name, created_at, last_used_at FROM app_passwords WHERE user_id = ? ORDER BY id",
+        )
+        .all(userId) as { id: number; name: string; created_at: string; last_used_at: string }[]
+    ).map((r) => ({ id: r.id, name: r.name, createdAt: r.created_at, lastUsedAt: r.last_used_at }));
+  }
+
+  /** Revokes one of the user's app passwords; false if there is no such one. */
+  deleteAppPassword(userId: number, id: number): boolean {
+    return (
+      this.db.prepare("DELETE FROM app_passwords WHERE id = ? AND user_id = ?").run(id, userId)
+        .changes > 0
+    );
+  }
+
+  /** The user an app password belongs to (not a disabled one), noting when it was last used. */
+  appPasswordUser(username: string, password: string): User | undefined {
+    const r = this.db
+      .prepare(
+        `SELECT users.*, app_passwords.id AS password_id, app_passwords.last_used_at
+         FROM app_passwords JOIN users ON users.id = app_passwords.user_id
+         WHERE app_passwords.hash = ? AND users.username = ?`,
+      )
+      .get(sha256(password), username) as
+      | (UserRow & { password_id: number; last_used_at: string | null })
+      | undefined;
+    if (!r || r.disabled === 1) return undefined;
+    // Written at most once a minute: a backup sends many requests.
+    const at = now();
+    if (!r.last_used_at || Date.parse(at) - Date.parse(r.last_used_at) > 60_000)
+      this.db
+        .prepare("UPDATE app_passwords SET last_used_at = ? WHERE id = ?")
+        .run(at, r.password_id);
+    return user(r);
   }
 
   // ---------- settings ----------

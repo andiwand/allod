@@ -11,6 +11,13 @@ import {
 import { Context } from "../src/context.ts";
 import { serve } from "../src/serve.ts";
 
+/** A unit vector along one axis. */
+function oneHot(axis: number): Float32Array {
+  const v = new Float32Array(8);
+  v[axis] = 1;
+  return v;
+}
+
 let work: string;
 let base: string;
 let server: Awaited<ReturnType<typeof serve>>;
@@ -26,7 +33,15 @@ beforeAll(async () => {
     dataDir: join(work, "data"),
     importRoots: [join(work, "import")],
     // A stand-in for the CLIP model: every picture is a landscape, maybe with people.
-    tagger: { score: async () => ({ landscape: 0.72, people: 0.31, meme: 0.02 }) },
+    // Its vector points the way of "landscape" (search by text finds it, not cats).
+    vision: {
+      model: "fake",
+      look: async () => ({
+        scores: { landscape: 0.72, people: 0.31, meme: 0.02 },
+        vector: oneHot(0),
+      }),
+      text: async (q: string) => oneHot(q.includes("landscape") ? 0 : 1),
+    },
     webDir: join(work, "no-web"),
     log: (line) => logs.push(line),
   });
@@ -834,6 +849,15 @@ describe("tags and questions", () => {
     };
     expect(questions.tags.length).toBe(tagged.length);
     expect(questions.tags[0]?.asks).toEqual(["people"]);
+
+    // The same look gave every photo a vector: search by text finds landscapes, not cats.
+    const found = (await admin.call("GET", `/api/photos/${photos}/search?q=landscape`))
+      .data as unknown as { items: unknown[]; coverage: { vectors: number; photos: number } };
+    expect(found.coverage.vectors).toBe(found.coverage.photos);
+    expect(found.items.length).toBe(tagged.length);
+    const cats = (await admin.call("GET", `/api/photos/${photos}/search?q=cat`)).data
+      .items as unknown[];
+    expect(cats).toEqual([]);
     const path = questions.tags[0]?.item.path as string;
     const answer = await admin.call("POST", `/api/photos/${photos}/answer`, {
       path,

@@ -373,7 +373,13 @@ function again() {
 // ---------- jobs ----------
 
 const libName = (id: number) => libraries.find((l) => l.id === id)?.name ?? `#${id}`;
-const kindName = (id: string) => kindOf(id)?.label ?? id;
+/** Jobs the server runs on its own, which the import page doesn't offer. */
+const BACKGROUND: Record<string, string> = {
+  "tag-photos": "Looking at photos",
+  "scan-folder": "Reading a folder",
+  webdav: "Phone backup",
+};
+const kindName = (id: string) => kindOf(id)?.label ?? BACKGROUND[id] ?? id;
 const percent = (j: Job) =>
   j.progress?.total
     ? Math.min(100, Math.round(((j.progress.done ?? 0) / j.progress.total) * 100))
