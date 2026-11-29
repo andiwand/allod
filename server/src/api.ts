@@ -6,12 +6,13 @@
 
 import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, readdir, stat, truncate } from "node:fs/promises";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { mkdir, readdir, stat, truncate, utimes } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { Message } from "@allod/messages-server";
 import type { GalleryItem } from "@allod/photos-server";
 import { AccessError, type Context, QuotaError } from "./context.ts";
+import { detect, detectNames, type Finding } from "./detect.ts";
 import {
   HttpError,
   intParam,
@@ -521,20 +522,24 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   router.post("/api/uploads", async (req) => {
     const user = userOf(req);
-    const body = await readJson<{ name?: string; size?: number }>(req);
+    const body = await readJson<{ name?: string; size?: number; folder?: string }>(req);
     const name = basename(String(body.name ?? ""))
       .replace(/[\\/\0]/g, "_")
       .slice(0, 200);
+    // A file from a dropped folder keeps the folders it was in (for albums), made safe.
+    const folder = String(body.folder ?? "")
+      .split(/[\\/]/)
+      .map((s) => s.replace(/\0/g, "").trim().slice(0, 120))
+      .filter((s) => s && s !== "." && s !== "..")
+      .slice(0, 12);
     const size = Number(body.size);
     if (!name || name === "." || name === ".." || !Number.isSafeInteger(size) || size <= 0)
       throw new HttpError(400, "name and size, please");
     await ctx.checkQuota(user, size);
     const id = randomBytes(12).toString("base64url");
-    const dir = join(ctx.uploadDir(user), id);
-    await mkdir(dir, { recursive: true });
-    return {
-      upload: ctx.state.createUpload({ id, userId: user.id, name, size, path: join(dir, name) }),
-    };
+    const path = join(ctx.uploadDir(user), id, ...folder, name);
+    await mkdir(dirname(path), { recursive: true });
+    return { upload: ctx.state.createUpload({ id, userId: user.id, name, size, path }) };
   });
 
   router.put("/api/uploads/:upload", async (req) => {
@@ -574,6 +579,12 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       );
       if (written !== length) throw new HttpError(400, "the chunk was cut short; send it again");
       ctx.state.setUploadReceived(upload.id, end + 1);
+      // The file's own date from the browser: a hint for photos that carry none.
+      const modified = Number(req.raw.headers["x-allod-modified"]);
+      if (end + 1 === upload.size && Number.isFinite(modified) && modified > 0) {
+        const at = new Date(modified);
+        await utimes(upload.path, at, at).catch(() => {});
+      }
     } finally {
       writing.delete(upload.id);
       ctx.usage.invalidate(`user:${user.id}`);
@@ -600,6 +611,69 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
         .map(({ run: _run, ...k }) => k),
       canBrowse: auth.get(req)?.user?.isAdmin === true && ctx.importRoots().length > 0,
     };
+  });
+
+  // What was dropped in: which import each upload or server path is for.
+  router.post("/api/imports/detect", async (req) => {
+    const user = userOf(req);
+    const body = await readJson<{ uploads?: string[]; paths?: string[] }>(req);
+    const items: { upload?: string; path?: string; rel?: string; file: string; name: string }[] =
+      [];
+    for (const id of strings(body.uploads)) {
+      const upload = ctx.state.upload(id);
+      if (!upload || upload.userId !== user.id) throw new HttpError(404, "no such upload");
+      if (upload.received < upload.size)
+        throw new HttpError(409, `${upload.name} is still uploading`);
+      const rel = relative(ctx.uploadRoot(upload), upload.path).split(sep).join("/");
+      items.push({ upload: id, rel, file: upload.path, name: upload.name });
+    }
+    const paths = strings(body.paths);
+    if (paths.length > 0 && !user.isAdmin)
+      throw new HttpError(403, "only admins can import from the server");
+    for (const path of paths) {
+      const real = await ctx.serverPath(path).catch((e: Error) => {
+        throw new HttpError(403, e.message);
+      });
+      items.push({ path: real, file: real, name: basename(real) });
+    }
+    const groups = new Map<
+      string,
+      { kind: string; uploads: string[]; paths: string[]; names: string[]; media: number }
+    >();
+    const unknown: string[] = [];
+    const add = (finding: Finding, name: string, uploads: string[], path?: string) => {
+      if (!finding.kind) {
+        unknown.push(name);
+        return;
+      }
+      const group = groups.get(finding.kind) ?? {
+        kind: finding.kind,
+        uploads: [],
+        paths: [],
+        names: [],
+        media: 0,
+      };
+      group.uploads.push(...uploads);
+      if (path) group.paths.push(path);
+      if (group.names.length < 5) group.names.push(name);
+      group.media += finding.media;
+      groups.set(finding.kind, group);
+    };
+    // A dropped folder came as many uploads: it is told by all its names together.
+    const folders = new Map<string, { ids: string[]; rels: string[] }>();
+    for (const item of items) {
+      if (item.rel?.includes("/")) {
+        const root = item.rel.split("/")[0] as string;
+        const folder = folders.get(root) ?? { ids: [], rels: [] };
+        folder.ids.push(item.upload as string);
+        folder.rels.push(item.rel);
+        folders.set(root, folder);
+      } else {
+        add(await detect(item.file), item.name, item.upload ? [item.upload] : [], item.path);
+      }
+    }
+    for (const [root, folder] of folders) add(detectNames(folder.rels), root, folder.ids);
+    return { groups: [...groups.values()], unknown };
   });
 
   // Without the options: they may hold secrets (a backup's password).

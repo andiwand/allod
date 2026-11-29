@@ -1,7 +1,7 @@
 // What the running server holds: its folders, the state database, the open libraries (one
 // instance per library, shared by the web app and import jobs), usage, and the import queue.
 
-import { mkdir, realpath, rm, stat } from "node:fs/promises";
+import { copyFile, link, mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { MessageLibrary } from "@allod/messages-server";
 import { PhotoLibrary } from "@allod/photos-server";
@@ -186,8 +186,13 @@ export class Context {
     }
   }
 
-  uploadDir(user: User): string {
+  uploadDir(user: Pick<User, "id">): string {
     return join(this.dataDir, ".uploads", String(user.id));
+  }
+
+  /** An upload's own folder; the file may sit in folders below it (from a dropped folder). */
+  uploadRoot(upload: { id: string; userId: number }): string {
+    return join(this.uploadDir({ id: upload.userId }), upload.id);
   }
 
   /** Scratch space on the data folder's disk (unpacking zipped imports), not the system's tmp. */
@@ -263,13 +268,17 @@ export class Context {
       throw new StateError(`${kind.label} imports into a ${kind.app} library`);
     const owner = lib.ownerId === null ? undefined : this.state.userById(lib.ownerId);
     const paths: string[] = [];
+    // Files from a dropped folder, by where they were in it ("Trips/Italy/a.jpg").
+    const dropped: { path: string; rel: string }[] = [];
     let bytes = 0;
     for (const id of input.uploads ?? []) {
       const upload = this.state.upload(id);
       if (!upload || upload.userId !== user.id) throw new AccessError("no such upload");
       if (upload.received < upload.size)
         throw new StateError(`${upload.name} is not fully uploaded`);
-      paths.push(upload.path);
+      const rel = relative(this.uploadRoot(upload), upload.path).split(sep).join("/");
+      if (rel.includes("/")) dropped.push({ path: upload.path, rel });
+      else paths.push(upload.path);
       // Uploads count against the uploader's quota; into someone else's library, against theirs.
       if (owner && owner.id !== user.id) bytes += upload.size;
     }
@@ -282,14 +291,30 @@ export class Context {
       const info = await stat(real);
       bytes += info.isDirectory() ? await folderBytes([real]) : info.size;
     }
-    if (paths.length === 0) throw new StateError("choose something to import");
+    if (paths.length === 0 && dropped.length === 0)
+      throw new StateError("choose something to import");
     if (owner && bytes > 0) await this.checkQuota(owner, bytes);
+    // A dropped folder is put together again (hard links, no copies), so a source sees it whole.
+    let dropDir: string | undefined;
+    if (dropped.length > 0) {
+      await mkdir(this.tmpDir(), { recursive: true });
+      dropDir = await mkdtemp(join(this.tmpDir(), "drop-"));
+      const roots = new Set<string>();
+      for (const file of dropped) {
+        const target = join(dropDir, ...file.rel.split("/"));
+        await mkdir(dirname(target), { recursive: true });
+        await link(file.path, target).catch(() => copyFile(file.path, target));
+        roots.add(file.rel.split("/")[0] as string);
+      }
+      for (const root of roots) paths.push(join(dropDir, root));
+    }
     // Secret options stay in memory; the job only notes which ones it had.
     const options: Record<string, unknown> = { uploads: input.uploads ?? [], secrets: [] };
+    if (dropDir) options.dropDir = dropDir;
     const secrets: Record<string, unknown> = {};
     const secret = new Set(kind.options?.filter((o) => o.secret).map((o) => o.id));
     for (const [key, value] of Object.entries(input.options ?? {})) {
-      if (key === "uploads" || key === "secrets") continue;
+      if (key === "uploads" || key === "secrets" || key === "dropDir") continue;
       if (secret.has(key)) secrets[key] = value;
       else options[key] = value;
     }
@@ -376,6 +401,8 @@ export class Context {
       fail(message);
       this.log(`import #${jobId}: failed: ${message}`);
     } finally {
+      const dropDir = job.options.dropDir;
+      if (typeof dropDir === "string") await rm(dropDir, { recursive: true, force: true });
       this.progress.delete(jobId);
       this.usage.invalidate();
     }
@@ -384,7 +411,7 @@ export class Context {
   async deleteUpload(id: string): Promise<void> {
     const upload = this.state.upload(id);
     if (!upload) return;
-    await rm(dirname(upload.path), { recursive: true, force: true });
+    await rm(this.uploadRoot(upload), { recursive: true, force: true });
     this.state.deleteUpload(id);
     this.usage.invalidate(`user:${upload.userId}`);
   }

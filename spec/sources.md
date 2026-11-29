@@ -189,6 +189,42 @@ What the source must handle:
   or `.jpg` plus a `.mp4` or `.mov`.
 - Photos stored as "storage saver" are re-encoded; there is no original to get back.
 
+### `files` (import)
+
+Photos and videos as they are: loose files, folders, `.zip`, `.tgz`. Everything goes through
+the normal intake (dates from the files, copies, tags).
+
+- **Albums from folders:** a file's album is its nearest folder that isn't one every camera,
+  phone or computer makes (`DCIM`, `100APPLE`, `Camera`, `2024`, `2024-05`, `Downloads`,
+  `WhatsApp Images`, …). Files at the top of an archive go to the archive's album, its name
+  without what a download adds (`Summer-20240501T101010Z-001.zip` → "Summer").
+- **Pairs:** files with the same name in the same folder are one item (a Live Photo's picture
+  and video, RAW and JPEG).
+- **Skipped:** hidden files, `__MACOSX/`, NAS thumbnail folders (`@eaDir`), and files that are
+  no photo or video (counted as "ignored").
+- **Dates:** a file's modification time is only a hint (`dateGuess`); in the web app it is the
+  file's date on the uploader's computer.
+
+## What was dropped in
+
+The web app's import page takes anything and asks the server what it is
+(`POST /api/imports/detect`), by names only, never by reading files:
+
+| Found | Import |
+| ----- | ------ |
+| `Google Photos/`, `*.supplemental-metadata.json` | `google-takeout` |
+| `msgstore*.db.crypt15/14`, `ChatStorage.sqlite`, `Manifest.db` at the top | `whatsapp-backup` |
+| `_chat.txt`, `WhatsApp Chat …txt` | `whatsapp-export` |
+| `result.json` | `telegram-export` |
+| `sql/db.sqlite` | `signal-desktop` |
+| `message_*.csv` | `threema-backup` |
+| photos and videos | `files` |
+
+An archive is looked at for its first 5,000 names. A dropped folder comes as many uploads, one per
+file, each knowing where it was in the folder; the server tells it by all its names together and,
+for the import, puts it together again with hard links (no copies). The user then only says which
+library each part goes to (when there is a choice) and what the source needs (a key, a password).
+
 ### `google-drive-takeout` (pull, planned)
 
 A scheduled Takeout (every two months for a year) delivered to Google Drive. The source signs in

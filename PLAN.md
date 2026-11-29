@@ -422,7 +422,7 @@ apps/
   documents/
   mail/
   messages/
-sources/              ✓ one package per source: google-takeout, whatsapp, telegram, signal,
+sources/              ✓ one package per source: files, google-takeout, whatsapp, telegram, signal,
                       threema; later google-drive-takeout, google-photos-web, icloud-web, …
 browser-extension/    runs the web sources in the user's browser (TypeScript, Chrome and
                       Firefox); the adapters themselves live in sources/

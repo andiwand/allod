@@ -53,6 +53,8 @@ TypeScript is one pnpm workspace; native apps share no code with it and follow `
   formats `.svelte` but doesn't lint them; svelte-check does. In effects, call loaders inside
   `untrack` when they read state they also write.
 - pnpm installs only package versions that are a week old (`minimumReleaseAge`).
+- The Dockerfile lists every workspace package by hand (its `package.json`, then its `src/`): a
+  new package goes there too, or the image doesn't start. Check with `docker build` and a run.
 - Tests build their own fixtures (real JPEGs and MP4s, Takeouts as folder, `.zip`, `.tgz`);
   never commit personal photos or exports. `/data/` is ignored for local test data.
 

@@ -8,6 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { openPart } from "@allod/archive";
 import type { MessageLibrary } from "@allod/messages-server";
 import { dhash, type PhotoLibrary, SURE } from "@allod/photos-server";
+import { importFiles } from "@allod/source-files";
 import { importTakeout } from "@allod/source-google-takeout";
 import { importSignalDesktop } from "@allod/source-signal";
 import { importTelegramExport } from "@allod/source-telegram";
@@ -45,8 +46,14 @@ export interface ImportKind {
   hint: string;
   /** File types the upload picker offers. */
   accept: string;
-  /** Options the web app shows. */
-  options?: { id: string; label: string; placeholder?: string; secret?: boolean }[];
+  /** Options the web app shows; `more` ones only when asked for. */
+  options?: {
+    id: string;
+    label: string;
+    placeholder?: string;
+    secret?: boolean;
+    more?: boolean;
+  }[];
   run(run: ImportRun): Promise<Record<string, unknown>>;
 }
 
@@ -105,6 +112,22 @@ function messageSummary(
 
 export const importKinds: ImportKind[] = [
   {
+    id: "files",
+    app: "photos",
+    label: "Photos and videos",
+    hint: "Photos and videos as they are: files, folders or .zip archives. Folders become albums.",
+    accept: "image/*,video/*,.zip,.heic,.dng,.cr2,.cr3,.nef,.arw",
+    async run({ library, inputs, options, onProgress }) {
+      const folders = options.folders as Record<string, string> | undefined;
+      const summary = await importFiles(library as PhotoLibrary, inputs, {
+        ...(folders ? { folders } : {}),
+        onProgress: (done, total, name) =>
+          onProgress({ phase: "Importing", done, total, message: name }),
+      });
+      return summary as unknown as Record<string, unknown>;
+    },
+  },
+  {
     id: "google-takeout",
     app: "photos",
     label: "Google Photos Takeout",
@@ -139,7 +162,12 @@ export const importKinds: ImportKind[] = [
     accept: ".zip,.txt",
     options: [
       { id: "me", label: "Your name in the chats", placeholder: "as WhatsApp shows it" },
-      { id: "dateOrder", label: "Date order (if ambiguous)", placeholder: "dmy, mdy or ymd" },
+      {
+        id: "dateOrder",
+        label: "Date order (if ambiguous)",
+        placeholder: "dmy, mdy or ymd",
+        more: true,
+      },
     ],
     async run({ library, inputs, options, onProgress }) {
       const chats: Record<string, unknown>[] = [];

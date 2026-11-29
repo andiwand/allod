@@ -21,6 +21,7 @@ COPY apps/photos/server/package.json apps/photos/server/
 COPY apps/photos/web/package.json apps/photos/web/
 COPY apps/messages/server/package.json apps/messages/server/
 COPY apps/messages/web/package.json apps/messages/web/
+COPY sources/files/package.json sources/files/
 COPY sources/google-takeout/package.json sources/google-takeout/
 COPY sources/whatsapp/package.json sources/whatsapp/
 COPY sources/telegram/package.json sources/telegram/
@@ -49,6 +50,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
 COPY packages/archive/src packages/archive/src
 COPY apps/photos/server/src apps/photos/server/src
 COPY apps/messages/server/src apps/messages/server/src
+COPY sources/files/src sources/files/src
 COPY sources/google-takeout/src sources/google-takeout/src
 COPY sources/whatsapp/src sources/whatsapp/src
 COPY sources/telegram/src sources/telegram/src

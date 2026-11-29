@@ -162,7 +162,7 @@ $effect(() => {
           <p class="none">You have no Messages archive. Ask an admin to give you one.</p>
         {/if}
       {:else if section === "import"}
-        <Import {libraries} params={route.params} onImported={refreshMe} />
+        <Import {libraries} params={route.params} onImported={refreshMe} navigate={route.go} />
       {:else if section === "admin" && user.isAdmin}
         <div class="admin">
           <header>

@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -324,6 +325,7 @@ describe("uploads and imports", () => {
   it("lists every import, and imports a zipped Signal Desktop folder", async () => {
     const kinds = (await anna.call("GET", "/api/imports/kinds")).data.kinds as { id: string }[];
     expect(kinds.map((k) => k.id)).toEqual([
+      "files",
       "google-takeout",
       "whatsapp",
       "whatsapp-backup",
@@ -527,6 +529,54 @@ describe("uploads and imports", () => {
     });
     expect(write.status).toBe(404);
     expect(write.data.error).toMatch(/read-only/);
+  });
+});
+
+describe("dropping things in", () => {
+  it("tells what was dropped, and imports a dropped folder with its albums and file dates", async () => {
+    const { photos } = await libraries(admin);
+    const sharp = (await import("sharp")).default;
+    const picture = await sharp({
+      create: { width: 64, height: 48, channels: 3, background: { r: 30, g: 140, b: 90 } },
+    })
+      .jpeg()
+      .toBuffer();
+    const created = await admin.call("POST", "/api/uploads", {
+      name: "garden.jpg",
+      size: picture.length,
+      folder: "Holidays/../Garden",
+    });
+    expect(created.status).toBe(200);
+    const upload = created.data.upload as { id: string };
+    const taken = Date.parse("2019-06-01T10:00:00Z");
+    await admin.call("PUT", `/api/uploads/${upload.id}`, new Uint8Array(picture), {
+      "content-range": `bytes 0-${picture.length - 1}/${picture.length}`,
+      "x-allod-modified": String(taken),
+    });
+    const found = await admin.call("POST", "/api/imports/detect", { uploads: [upload.id] });
+    // The folder counts as one thing dropped in, named after itself.
+    expect(found.data).toEqual({
+      groups: [{ kind: "files", uploads: [upload.id], paths: [], names: ["Holidays"], media: 1 }],
+      unknown: [],
+    });
+    expect((await admin.call("POST", "/api/imports/detect", { paths: ["/etc"] })).status).toBe(403);
+
+    const started = await admin.call("POST", "/api/jobs", {
+      libraryId: photos,
+      kind: "files",
+      uploads: [upload.id],
+    });
+    const job = await waitForJob(admin, (started.data.job as { id: number }).id);
+    expect(job).toMatchObject({ status: "done" });
+    expect(job?.summary).toMatchObject({ added: 1, albums: 1 });
+    const summary = (await admin.call("GET", `/api/photos/${photos}/summary`)).data as unknown as {
+      albums: { name: string }[];
+    };
+    expect(summary.albums.map((a) => a.name)).toContain("Garden");
+    // The upload and the folders it made are gone.
+    expect((await admin.call("GET", "/api/uploads")).data.uploads).toEqual([]);
+    const me = (await admin.call("GET", "/api/me")).data.user as { id: number };
+    expect(existsSync(server.context.uploadRoot({ id: upload.id, userId: me.id }))).toBe(false);
   });
 });
 

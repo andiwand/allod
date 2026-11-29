@@ -12,10 +12,15 @@ export interface UploadInfo {
   received: number;
 }
 
-/** Announces an upload; the server checks the quota here. */
-export async function createUpload(file: File): Promise<UploadInfo> {
-  return (await post<{ upload: UploadInfo }>("/api/uploads", { name: file.name, size: file.size }))
-    .upload;
+/** Announces an upload; the server checks the quota here. `folder`: where it was in a dropped folder. */
+export async function createUpload(file: File, folder = ""): Promise<UploadInfo> {
+  return (
+    await post<{ upload: UploadInfo }>("/api/uploads", {
+      name: file.name,
+      size: file.size,
+      ...(folder ? { folder } : {}),
+    })
+  ).upload;
 }
 
 /** Sends the rest of `file` to the upload `info`, from where the server is. */
@@ -37,7 +42,11 @@ export async function upload(
         `/api/uploads/${encodeURIComponent(current.id)}`,
         undefined,
         {
-          headers: { "content-range": `bytes ${offset}-${end}/${file.size}` },
+          headers: {
+            "content-range": `bytes ${offset}-${end}/${file.size}`,
+            // The file's own date: a hint for photos that carry none.
+            "x-allod-modified": String(file.lastModified),
+          },
           body: file.slice(offset, end + 1),
           ...(signal ? { signal } : {}),
         },

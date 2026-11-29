@@ -1,4 +1,6 @@
 <script lang="ts">
+// Import in three steps: drop anything in (files, folders, archives, or pick from the server);
+// see what Allod found and answer only what it needs (where to, a key or password); watch it run.
 import {
   bytes,
   count,
@@ -20,7 +22,7 @@ interface Kind {
   label: string;
   hint: string;
   accept: string;
-  options?: { id: string; label: string; placeholder?: string; secret?: boolean }[];
+  options?: { id: string; label: string; placeholder?: string; secret?: boolean; more?: boolean }[];
 }
 interface Job {
   id: number;
@@ -43,6 +45,7 @@ interface Entry {
 interface Pending {
   key: string;
   file?: File;
+  folder: string;
   info?: UploadInfo;
   name: string;
   size: number;
@@ -50,50 +53,71 @@ interface Pending {
   error?: string;
   done: boolean;
 }
+interface Group {
+  kind: string;
+  uploads: string[];
+  paths: string[];
+  names: string[];
+  media: number;
+  libraryId: number;
+  options: Record<string, string>;
+}
 
 let {
   libraries,
   params,
   onImported,
-}: { libraries: Library[]; params: URLSearchParams; onImported: () => void } = $props();
+  navigate,
+}: {
+  libraries: Library[];
+  params: URLSearchParams;
+  onImported: () => void;
+  navigate: (path: string) => void;
+} = $props();
 
+let step: "drop" | "found" | "running" = $state("drop");
 let kinds: Kind[] = $state([]);
 let canBrowse = $state(false);
-let kindId = $state("");
-let libraryId = $state(0);
-let from: "upload" | "server" = $state("upload");
 let pending: Pending[] = $state([]);
-let options: Record<string, string> = $state({});
 let jobs: Job[] = $state([]);
+let started: number[] = $state([]);
+let groups: Group[] = $state([]);
+let unknown: string[] = $state([]);
 let error = $state("");
-let starting = $state(false);
-let dragging = $state(false);
+let busy = $state(false);
+let dragging = $state(0);
+let browsing = $state(false);
 let browsePath: string | null = $state(null);
 let roots: string[] = $state([]);
 let entries: Entry[] = $state([]);
 let picked: string[] = $state([]);
 
-const kind = $derived(kinds.find((k) => k.id === kindId));
-const targets = $derived(libraries.filter((l) => l.app === kind?.app && l.role !== "read"));
 const uploading = $derived(pending.some((p) => p.file && !p.done && !p.error));
 const uploaded = $derived(pending.filter((p) => p.done && p.info));
-const ready = $derived(
-  !!kind && !!libraryId && (from === "upload" ? uploaded.length > 0 : picked.length > 0),
-);
+const totalBytes = $derived(pending.reduce((n, p) => n + p.size, 0));
+const sentBytes = $derived(pending.reduce((n, p) => n + p.received, 0));
+const failed = $derived(pending.filter((p) => p.error));
+const waiting = $derived(pending.filter((p) => !p.done && !p.file && !p.error));
 const active = $derived(jobs.some((j) => j.status === "queued" || j.status === "running"));
+const mine = $derived(jobs.filter((j) => started.includes(j.id)));
+const earlier = $derived(jobs.filter((j) => !started.includes(j.id)));
+const allDone = $derived(
+  mine.length > 0 && mine.every((j) => j.status === "done" || j.status === "failed"),
+);
 /** Uploads in flight, so removing one (or leaving the page) stops it. */
 const controllers = new Map<string, AbortController>();
+/** A few files at a time: a dropped folder can hold thousands. */
+const PARALLEL = 3;
 
 async function init() {
   const res = await get<{ kinds: Kind[]; canBrowse: boolean }>("/api/imports/kinds");
   kinds = res.kinds;
   canBrowse = res.canBrowse;
-  const app = params.get("app");
-  kindId = kinds.find((k) => k.app === app)?.id ?? kinds[0]?.id ?? "";
   const existing = (await get<{ uploads: UploadInfo[] }>("/api/uploads")).uploads;
   pending = existing.map((u) => ({
     key: u.id,
     info: u,
+    folder: "",
     name: u.name,
     size: u.size,
     received: u.received,
@@ -102,14 +126,6 @@ async function init() {
   await refreshJobs();
 }
 init().catch((e) => (error = (e as Error).message));
-
-$effect(() => {
-  // Keep the chosen library while it fits the kind; else the one asked for, or the first.
-  const wanted = Number(params.get("library"));
-  const chosen = untrack(() => libraryId);
-  if (targets.some((l) => l.id === chosen)) return;
-  libraryId = targets.find((l) => l.id === wanted)?.id ?? targets[0]?.id ?? 0;
-});
 
 let seen = false;
 async function refreshJobs() {
@@ -131,25 +147,82 @@ $effect(() => () => {
   for (const c of controllers.values()) c.abort();
 });
 
-async function add(files: FileList | File[]) {
+// ---------- step 1: drop ----------
+
+/** Every file in what was dropped, with the folder it was in (folders are walked). */
+async function dropped(dt: DataTransfer): Promise<{ file: File; folder: string }[]> {
+  // Entries must be taken before the first await: the drop's data goes away after it.
+  const top = [...dt.items].map((i) => i.webkitGetAsEntry?.()).filter((e) => !!e);
+  if (top.length === 0) return [...dt.files].map((file) => ({ file, folder: "" }));
+  const out: { file: File; folder: string }[] = [];
+  async function walk(entry: FileSystemEntry, folder: string) {
+    if (entry.isFile) {
+      const file = await new Promise<File>((res, rej) =>
+        (entry as FileSystemFileEntry).file(res, rej),
+      );
+      out.push({ file, folder });
+    } else if (entry.isDirectory) {
+      const reader = (entry as FileSystemDirectoryEntry).createReader();
+      const inside = folder ? `${folder}/${entry.name}` : entry.name;
+      for (;;) {
+        const batch = await new Promise<FileSystemEntry[]>((res, rej) =>
+          reader.readEntries(res, rej),
+        );
+        if (batch.length === 0) break;
+        for (const e of batch) await walk(e, inside);
+      }
+    }
+  }
+  for (const entry of top) await walk(entry, "");
+  return out;
+}
+
+const fromInput = (files: FileList) =>
+  [...files].map((file) => ({
+    file,
+    folder: file.webkitRelativePath
+      ? file.webkitRelativePath.split("/").slice(0, -1).join("/")
+      : "",
+  }));
+
+function add(files: { file: File; folder: string }[]) {
   error = "";
-  for (const file of Array.from(files)) {
+  // Hidden files and macOS leftovers are never wanted.
+  const wanted = files.filter(
+    ({ file, folder }) => !file.name.startsWith(".") && !folder.includes("__MACOSX"),
+  );
+  for (const { file, folder } of wanted) {
     // The same file chosen again after a reload resumes its upload.
     const match = pending.find(
       (p) => !p.file && p.name === file.name && p.size === file.size && !p.done,
     );
-    const item: Pending = match ?? {
-      key: `${file.name}:${file.size}:${Math.random()}`,
-      name: file.name,
-      size: file.size,
-      received: 0,
-      done: false,
-    };
-    item.file = file;
-    item.error = undefined;
-    if (!match) pending = [...pending, item];
-    run(item);
+    if (match) {
+      pending = pending.map((p) =>
+        p.key === match.key ? { ...p, file, folder, error: undefined } : p,
+      );
+    } else {
+      pending = [
+        ...pending,
+        {
+          key: `${folder}/${file.name}:${file.size}:${Math.random()}`,
+          file,
+          folder,
+          name: file.name,
+          size: file.size,
+          received: 0,
+          done: false,
+        },
+      ];
+    }
   }
+  pump();
+}
+
+/** Starts uploads until PARALLEL run; each one that ends starts the next. */
+function pump() {
+  const running = pending.filter((p) => controllers.has(p.key)).length;
+  const next = pending.filter((p) => p.file && !p.done && !p.error && !controllers.has(p.key));
+  for (const item of next.slice(0, Math.max(0, PARALLEL - running))) run(item);
 }
 
 async function run(item: Pending) {
@@ -163,9 +236,9 @@ async function run(item: Pending) {
   update({ error: undefined });
   try {
     // Keep the upload's id as soon as it exists, so a retry goes on with it.
-    let info = item.info;
+    let info = pending.find((p) => p.key === item.key)?.info;
     if (!info) {
-      info = await createUpload(file);
+      info = await createUpload(file, item.folder);
       update({ info });
     }
     info = await upload(file, info, (received) => update({ received }), controller.signal);
@@ -174,13 +247,33 @@ async function run(item: Pending) {
     if ((e as Error).name !== "AbortError") update({ error: (e as Error).message });
   } finally {
     controllers.delete(item.key);
+    pump();
+    // All there: on to what it is, without another click.
+    if (
+      step === "drop" &&
+      !uploading &&
+      failed.length === 0 &&
+      uploaded.length > 0 &&
+      controllers.size === 0
+    ) {
+      look();
+    }
   }
+}
+
+function retry(item: Pending) {
+  pending = pending.map((p) => (p.key === item.key ? { ...p, error: undefined } : p));
+  pump();
 }
 
 async function remove(item: Pending) {
   controllers.get(item.key)?.abort();
   pending = pending.filter((p) => p.key !== item.key);
   if (item.info) await del(`/api/uploads/${encodeURIComponent(item.info.id)}`).catch(() => {});
+}
+
+async function clearAll() {
+  for (const p of [...pending]) await remove(p);
 }
 
 async function browse(path: string | null) {
@@ -197,145 +290,209 @@ async function browse(path: string | null) {
   }
 }
 
-let browsed = false;
-function fromServer() {
-  from = "server";
-  if (!browsed) {
-    browsed = true;
-    browse(null);
-  }
+function openBrowser() {
+  browsing = !browsing;
+  if (browsing && browsePath === null && roots.length === 0) browse(null);
 }
 
 function togglePick(path: string) {
   picked = picked.includes(path) ? picked.filter((p) => p !== path) : [...picked, path];
 }
 
-async function start() {
-  if (!kind) return;
-  starting = true;
+// ---------- step 2: what was found ----------
+
+const kindOf = (id: string) => kinds.find((k) => k.id === id);
+const targetsOf = (id: string) =>
+  libraries.filter((l) => l.app === kindOf(id)?.app && l.role !== "read");
+
+async function look() {
+  busy = true;
   error = "";
   try {
-    await post("/api/jobs", {
-      libraryId,
-      kind: kind.id,
-      ...(from === "upload"
-        ? { uploads: uploaded.flatMap((p) => (p.info ? [p.info.id] : [])) }
-        : { paths: picked }),
-      options,
+    const res = await post<{ groups: Omit<Group, "libraryId" | "options">[]; unknown: string[] }>(
+      "/api/imports/detect",
+      {
+        uploads: uploaded.flatMap((p) => (p.info ? [p.info.id] : [])),
+        paths: picked,
+      },
+    );
+    const wanted = Number(params.get("library"));
+    groups = res.groups.map((g) => {
+      const targets = targetsOf(g.kind);
+      return {
+        ...g,
+        libraryId: targets.find((l) => l.id === wanted)?.id ?? targets[0]?.id ?? 0,
+        options: {},
+      };
     });
-    // Unfinished uploads stay, to be resumed or removed.
-    if (from === "upload") pending = pending.filter((p) => !p.done);
-    else picked = [];
-    await refreshJobs();
+    unknown = res.unknown;
+    step = "found";
   } catch (e) {
     error = (e as Error).message;
   } finally {
-    starting = false;
+    busy = false;
   }
 }
 
+const ready = $derived(groups.some((g) => g.libraryId));
+
+async function start() {
+  busy = true;
+  error = "";
+  const ids: number[] = [];
+  try {
+    for (const g of groups.filter((g) => g.libraryId)) {
+      const res = await post<{ job: Job }>("/api/jobs", {
+        libraryId: g.libraryId,
+        kind: g.kind,
+        uploads: g.uploads,
+        paths: g.paths,
+        options: g.options,
+      });
+      ids.push(res.job.id);
+    }
+    started = ids;
+    // What was imported is gone from the uploads, and so is what Allod couldn't use.
+    const used = new Set(groups.flatMap((g) => g.uploads));
+    for (const p of pending.filter((p) => p.done && p.info && !used.has(p.info.id)))
+      await remove(p);
+    pending = pending.filter((p) => !p.info || !used.has(p.info.id));
+    picked = [];
+    step = "running";
+    await refreshJobs();
+  } catch (e) {
+    error = (e as Error).message;
+    if (ids.length) {
+      started = ids;
+      step = "running";
+    }
+  } finally {
+    busy = false;
+  }
+}
+
+function again() {
+  step = "drop";
+  started = [];
+  groups = [];
+  unknown = [];
+}
+
+// ---------- jobs ----------
+
 const libName = (id: number) => libraries.find((l) => l.id === id)?.name ?? `#${id}`;
-const kindName = (id: string) => kinds.find((k) => k.id === id)?.label ?? id;
+const kindName = (id: string) => kindOf(id)?.label ?? id;
 const percent = (j: Job) =>
   j.progress?.total
     ? Math.min(100, Math.round(((j.progress.done ?? 0) / j.progress.total) * 100))
     : null;
 const facts = (s: Record<string, unknown>) =>
   Object.entries(s)
-    .filter(([k, v]) => typeof v === "number" && v > 0 && !["parts", "mediaFiles"].includes(k))
-    .map(([k, v]) => `${count(v as number)} ${k.replace(/([A-Z])/g, " $1").toLowerCase()}`);
+    .filter(
+      ([k, v]) => typeof v === "number" && v > 0 && !["parts", "mediaFiles", "files"].includes(k),
+    )
+    .map(([k, v]) => {
+      const label = k.replace(/([A-Z])/g, " $1").toLowerCase();
+      return `${count(v as number)} ${v === 1 ? label.replace(/s$/, "") : label}`;
+    });
 const STATUS: Record<Job["status"], string> = {
   queued: "waiting",
   running: "running",
   done: "done",
   failed: "failed",
 };
+const appOf = (j: Job) => libraries.find((l) => l.id === j.libraryId)?.app;
+
+function onDrop(e: DragEvent) {
+  e.preventDefault();
+  dragging = 0;
+  if (step !== "drop" || !e.dataTransfer) return;
+  dropped(e.dataTransfer).then(add, (err: Error) => (error = err.message));
+}
 </script>
 
-<div class="page">
+<!-- The whole page takes a drop, not only the box. -->
+<div
+  class="page"
+  role="region"
+  aria-label="Import"
+  ondragenter={(e) => { if (step === "drop") { e.preventDefault(); dragging++; } }}
+  ondragover={(e) => { if (step === "drop") e.preventDefault(); }}
+  ondragleave={() => (dragging = Math.max(0, dragging - 1))}
+  ondrop={onDrop}
+>
   <header>
     <h1 class="title">Import</h1>
-    <p class="subtitle">Bring your data in. Imports never change or delete anything where it came from, and running one twice never makes two copies.</p>
+    <ol class="steps" aria-label="Steps">
+      <li class:on={step === "drop"} class:past={step !== "drop"}><span>1</span> Bring it in</li>
+      <li class:on={step === "found"} class:past={step === "running"}><span>2</span> Check</li>
+      <li class:on={step === "running"}><span>3</span> Import</li>
+    </ol>
   </header>
 
   {#if error}<p class="error-box">{error}</p>{/if}
 
-  <section class="step">
-    <h2><span>1</span> What</h2>
-    <div class="kinds">
-      {#each kinds as k (k.id)}
-        <button class="kind card" class:on={k.id === kindId} onclick={() => (kindId = k.id)} aria-pressed={k.id === kindId}>
-          <img src="/brand/apps/{k.app}.svg" alt="" width="40" height="40" />
-          <span><strong>{k.label}</strong><small>{k.hint}</small></span>
-        </button>
-      {/each}
-    </div>
-  </section>
-
-  {#if kind}
-    <section class="step">
-      <h2><span>2</span> Into</h2>
-      {#if targets.length === 0}
-        <p class="muted">You can't write to any {kind.app} library.</p>
-      {:else}
-        <select class="select narrow" bind:value={libraryId} aria-label="Library">
-          {#each targets as l (l.id)}<option value={l.id}>{l.name}{l.ownerId === null ? " (shared)" : ""}</option>{/each}
-        </select>
-        <small class="path">{targets.find((l) => l.id === libraryId)?.path ?? ""}</small>
-      {/if}
-      {#if kind.options?.length}
-        <div class="opts">
-          {#each kind.options as o (o.id)}
-            <label class="field"><span>{o.label}</span><input class="input" type={o.secret ? "password" : "text"} autocomplete="off" bind:value={options[o.id]} placeholder={o.placeholder ?? ""} /></label>
-          {/each}
-        </div>
-      {/if}
-    </section>
-
-    <section class="step">
-      <h2><span>3</span> Files</h2>
-      {#if canBrowse}
-        <div class="tabs" role="tablist">
-          <button role="tab" aria-selected={from === "upload"} onclick={() => (from = "upload")}><Icon name="upload" size={16} /> Upload</button>
-          <button role="tab" aria-selected={from === "server"} onclick={fromServer}><Icon name="server" size={16} /> From the server</button>
-        </div>
-      {/if}
-
-      {#if from === "upload"}
-        <label
-          class="drop"
-          class:dragging
-          ondragover={(e) => { e.preventDefault(); dragging = true; }}
-          ondragleave={() => (dragging = false)}
-          ondrop={(e) => { e.preventDefault(); dragging = false; if (e.dataTransfer?.files) add(e.dataTransfer.files); }}
-        >
-          <input class="sr-only" type="file" multiple accept={kind.accept} onchange={(e) => { const f = (e.currentTarget as HTMLInputElement).files; if (f) add(f); (e.currentTarget as HTMLInputElement).value = ""; }} />
-          <Icon name="upload" size={30} />
-          <strong>Drop files here, or choose them</strong>
-          <small>{kind.hint} Big files upload in pieces and resume if the connection drops.</small>
+  {#if step === "drop"}
+    <section class="stage">
+      <label class="drop" class:dragging={dragging > 0}>
+        <input class="sr-only" type="file" multiple onchange={(e) => { const i = e.currentTarget as HTMLInputElement; if (i.files) add(fromInput(i.files)); i.value = ""; }} />
+        <span class="mark"><Icon name="upload" size={34} /></span>
+        <strong>Drop anything here</strong>
+        <small>
+          Photos and videos, whole folders, a Google Takeout, chat exports or backups from WhatsApp, Telegram, Signal and
+          Threema. Allod works out what it is. Nothing is changed where it came from, and nothing is imported twice.
+        </small>
+        <span class="buttons">
+          <span class="btn">Choose files</span>
+        </span>
+      </label>
+      <div class="more">
+        <label class="btn ghost small">
+          <input class="sr-only" type="file" webkitdirectory onchange={(e) => { const i = e.currentTarget as HTMLInputElement; if (i.files) add(fromInput(i.files)); i.value = ""; }} />
+          <Icon name="folder" size={16} /> Choose a folder
         </label>
-        {#if pending.length}
-          <ul class="files">
-            {#each pending as p (p.key)}
-              <li>
-                <Icon name={p.done ? "check" : p.error ? "alert" : "file"} />
-                <span class="grow">
-                  <strong>{p.name}</strong>
-                  <small>
-                    {#if p.error}<span class="bad">{p.error}</span>
-                    {:else if p.done}{bytes(p.size)} · uploaded
-                    {:else if !p.file}{bytes(p.received)} of {bytes(p.size)} · choose the file again to resume
-                    {:else}{bytes(p.received)} of {bytes(p.size)}{/if}
-                  </small>
-                  {#if !p.done}<div class="bar"><i style:width="{p.size ? (p.received / p.size) * 100 : 0}%"></i></div>{/if}
-                </span>
-                {#if p.error && p.file}<button class="btn quiet small" onclick={() => run(p)}>Retry</button>{/if}
-                <button class="icon-btn" onclick={() => remove(p)} aria-label="Remove {p.name}"><Icon name="close" size={18} /></button>
-              </li>
-            {/each}
-          </ul>
+        {#if canBrowse}
+          <button class="btn ghost small" aria-expanded={browsing} onclick={openBrowser}><Icon name="server" size={16} /> From the server's folders</button>
         {/if}
-      {:else}
+      </div>
+
+      {#if pending.length}
+        <div class="card uploads">
+          <div class="uhead">
+            <Icon name={uploading ? "upload" : failed.length ? "alert" : "check"} />
+            <span class="grow">
+              <strong>{plural(pending.length, "file")} · {bytes(totalBytes)}</strong>
+              <small>
+                {#if uploading}Uploading, {bytes(sentBytes)} of {bytes(totalBytes)}. Big files go in pieces and resume if the connection drops.
+                {:else if failed.length}{plural(failed.length, "file")} didn't make it.
+                {:else if waiting.length}{plural(waiting.length, "upload")} from before, half done: choose the same files again to go on.
+                {:else}All uploaded.{/if}
+              </small>
+              <div class="bar"><i style:width="{totalBytes ? (sentBytes / totalBytes) * 100 : 0}%"></i></div>
+            </span>
+            <button class="btn quiet small" onclick={clearAll}>Clear</button>
+          </div>
+          <details open={pending.length <= 6 || failed.length > 0}>
+            <summary>Files</summary>
+            <ul class="files">
+              {#each pending as p (p.key)}
+                <li>
+                  <Icon name={p.done ? "check" : p.error ? "alert" : "file"} size={18} />
+                  <span class="grow">
+                    <span class="fname">{p.folder ? `${p.folder}/` : ""}{p.name}</span>
+                    {#if p.error}<small class="bad">{p.error}</small>{/if}
+                  </span>
+                  <small>{p.done ? bytes(p.size) : `${bytes(p.received)} of ${bytes(p.size)}`}</small>
+                  {#if p.error && p.file}<button class="btn quiet small" onclick={() => retry(p)}>Retry</button>{/if}
+                  <button class="icon-btn" onclick={() => remove(p)} aria-label="Remove {p.name}"><Icon name="close" size={16} /></button>
+                </li>
+              {/each}
+            </ul>
+          </details>
+        </div>
+      {/if}
+
+      {#if browsing}
         <div class="browser card">
           <div class="crumbs">
             <button class="btn quiet small" onclick={() => browse(null)}><Icon name="server" size={16} /> Import folders</button>
@@ -363,143 +520,263 @@ const STATUS: Record<Job["status"], string> = {
               {/each}
             {/if}
           </ul>
-          {#if picked.length}<p class="muted">{plural(picked.length, "item")} chosen</p>{/if}
         </div>
       {/if}
 
+      {#if (uploaded.length > 0 && !uploading) || picked.length > 0}
+        <div class="go">
+          <button class="btn big" disabled={busy || uploading} onclick={look}>
+            {busy ? "Looking…" : "Continue"} <Icon name="right" size={18} />
+          </button>
+          {#if picked.length}<small class="muted">{plural(picked.length, "item")} from the server</small>{/if}
+        </div>
+      {/if}
+    </section>
+  {:else if step === "found"}
+    <section class="stage">
+      <h2>{groups.length ? "Here's what Allod found" : "Nothing Allod can import"}</h2>
+      {#each groups as g, i (g.kind)}
+        {@const kind = kindOf(g.kind)}
+        {@const targets = targetsOf(g.kind)}
+        {#if kind}
+          <article class="card group">
+            <img src="/brand/apps/{kind.app}.svg" alt="" width="44" height="44" />
+            <div class="gbody">
+              <h3>{kind.label}</h3>
+              <p class="muted">
+                {#if g.kind === "files"}{plural(g.media, "photo or video", "photos and videos")}{#if g.names.length}&ensp;·&ensp;{/if}{/if}{g.names.join(", ")}{g.names.length >= 5 ? ", …" : ""}
+              </p>
+              {#if targets.length === 0}
+                <p class="bad">You can't add to any {kind.app} library; it is left out.</p>
+              {:else if targets.length > 1}
+                <label class="field"><span>Into</span>
+                  <select class="select" bind:value={groups[i].libraryId}>
+                    {#each targets as l (l.id)}<option value={l.id}>{l.name}{l.ownerId === null ? " (shared)" : ""}</option>{/each}
+                  </select>
+                </label>
+              {/if}
+              {#if kind.options?.some((o) => !o.more)}
+                <div class="opts">
+                  {#each kind.options.filter((o) => !o.more) as o (o.id)}
+                    <label class="field"><span>{o.label}</span><input class="input" type={o.secret ? "password" : "text"} autocomplete="off" bind:value={groups[i].options[o.id]} placeholder={o.placeholder ?? ""} /></label>
+                  {/each}
+                </div>
+              {/if}
+              {#if kind.options?.some((o) => o.more)}
+                <details class="moreopts">
+                  <summary>More options</summary>
+                  <div class="opts">
+                    {#each kind.options.filter((o) => o.more) as o (o.id)}
+                      <label class="field"><span>{o.label}</span><input class="input" type="text" autocomplete="off" bind:value={groups[i].options[o.id]} placeholder={o.placeholder ?? ""} /></label>
+                    {/each}
+                  </div>
+                </details>
+              {/if}
+              <small class="muted">{kind.hint}</small>
+            </div>
+          </article>
+        {/if}
+      {/each}
+      {#if unknown.length}
+        <div class="note">
+          <Icon name="alert" />
+          <p><strong>Allod can't tell what {unknown.length === 1 ? "this is" : "these are"}:</strong> {unknown.slice(0, 8).join(", ")}{unknown.length > 8 ? ", …" : ""}. {unknown.length === 1 ? "It is" : "They are"} left out.</p>
+        </div>
+      {/if}
       <div class="go">
-        <button class="btn big" disabled={!ready || starting || uploading} onclick={start}>
-          <Icon name="import" size={18} /> {uploading ? "Uploading…" : starting ? "Starting…" : "Start import"}
+        <button class="btn ghost" onclick={() => (step = "drop")}><Icon name="back" size={18} /> Back</button>
+        <button class="btn big" disabled={!ready || busy} onclick={start}>
+          <Icon name="import" size={18} /> {busy ? "Starting…" : "Import"}
         </button>
+      </div>
+    </section>
+  {:else}
+    <section class="stage">
+      <h2>{allDone ? "Done" : "Importing"}</h2>
+      {#if !allDone}<p class="muted">You can leave this page; imports go on on the server.</p>{/if}
+      <ul class="jobs">
+        {#each mine as j (j.id)}{@render job(j)}{/each}
+      </ul>
+      <div class="go">
+        {#if allDone}
+          {#each [...new Set(mine.filter((j) => j.status === "done").map((j) => j.libraryId))] as id (id)}
+            {@const app = libraries.find((l) => l.id === id)?.app}
+            {#if app}<button class="btn" onclick={() => navigate(`/${app}/${id}`)}>Open {libName(id)}</button>{/if}
+          {/each}
+        {/if}
+        <button class="btn ghost" onclick={again}><Icon name="import" size={18} /> Import something else</button>
       </div>
     </section>
   {/if}
 
-  {#if jobs.length}
-    <section class="step">
-      <h2>Imports</h2>
+  {#if earlier.length}
+    <details class="earlier">
+      <summary>Earlier imports <span class="muted">{count(earlier.length)}</span></summary>
       <ul class="jobs">
-        {#each jobs as j (j.id)}
-          {@const pc = percent(j)}
-          <li class="job card">
-            <div class="jhead">
-              <strong>{kindName(j.kind)}</strong>
-              <span class="chip" class:good={j.status === "done"} class:bad={j.status === "failed"} class:accent={j.status === "running"}>{STATUS[j.status] ?? j.status}</span>
-              <small>into {libName(j.libraryId)} · {formatDateTime(j.createdAt)}</small>
-            </div>
-            <small class="inputs">{j.inputs.join(", ")}</small>
-            {#if j.status === "running" || j.status === "queued"}
-              <div class="bar"><i style:width="{pc ?? 4}%"></i></div>
-              <small class="muted">{j.progress?.phase ?? "Waiting"}{pc !== null ? ` · ${pc}%` : ""}{j.progress?.message ? ` · ${j.progress.message}` : ""}</small>
-            {:else if j.status === "done" && j.summary}
-              <p class="facts">{facts(j.summary).join(" · ") || "Nothing new"}</p>
-            {:else if j.error}
-              <p class="bad">{j.error}</p>
-            {/if}
-          </li>
-        {/each}
+        {#each earlier.slice(0, 20) as j (j.id)}{@render job(j)}{/each}
       </ul>
-    </section>
+    </details>
   {/if}
 </div>
+
+{#snippet job(j: Job)}
+  {@const pc = percent(j)}
+  <li class="job card">
+    <div class="jhead">
+      <img src="/brand/apps/{appOf(j) ?? 'photos'}.svg" alt="" width="22" height="22" />
+      <strong>{kindName(j.kind)}</strong>
+      <span class="chip" class:good={j.status === "done"} class:bad={j.status === "failed"} class:accent={j.status === "running"}>{STATUS[j.status] ?? j.status}</span>
+      <small>into {libName(j.libraryId)} · {formatDateTime(j.createdAt)}</small>
+    </div>
+    <small class="inputs">{j.inputs.slice(0, 5).join(", ")}{j.inputs.length > 5 ? ` and ${count(j.inputs.length - 5)} more` : ""}</small>
+    {#if j.status === "running" || j.status === "queued"}
+      <div class="bar"><i style:width="{pc ?? 4}%"></i></div>
+      <small class="muted">{j.progress?.phase ?? "Waiting"}{pc !== null ? ` · ${pc}%` : ""}{j.progress?.message ? ` · ${j.progress.message}` : ""}</small>
+    {:else if j.status === "done" && j.summary}
+      <p class="facts">{facts(j.summary).join(" · ") || "Nothing new"}</p>
+    {:else if j.error}
+      <p class="bad">{j.error}</p>
+    {/if}
+  </li>
+{/snippet}
 
 <style>
   .page {
     padding: 28px clamp(16px, 3vw, 36px) 64px;
-    max-width: 980px;
+    max-width: 920px;
+    min-height: 100%;
   }
   header {
-    margin-bottom: 28px;
-  }
-  .subtitle {
-    max-width: 640px;
-  }
-  .step {
-    margin-bottom: 34px;
-    display: grid;
-    gap: 14px;
-    justify-items: start;
-  }
-  .step > * {
-    width: 100%;
-  }
-  .step > .tabs,
-  .step > .narrow {
-    width: auto;
-  }
-  h2 {
     display: flex;
-    align-items: center;
-    gap: 10px;
-    font: 500 22px var(--display);
-  }
-  h2 span {
-    display: grid;
-    place-items: center;
-    width: 26px;
-    height: 26px;
-    border-radius: 50%;
-    background: var(--accent);
-    color: var(--accent-ink);
-    font: 700 13px var(--body);
-  }
-  .kinds {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
     gap: 12px;
+    margin-bottom: 26px;
   }
-  .kind {
+  .steps {
     display: flex;
-    gap: 14px;
-    align-items: flex-start;
-    padding: 16px;
-    text-align: left;
-    cursor: pointer;
-    transition: border-color 0.15s, box-shadow 0.15s, transform 0.2s var(--ease);
-  }
-  .kind:hover {
-    transform: translateY(-2px);
-  }
-  .kind.on {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-  }
-  .kind span {
-    display: grid;
-    gap: 4px;
-  }
-  .kind small {
+    gap: 6px;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    font-size: 13px;
+    font-weight: 600;
     color: var(--muted);
   }
-  .opts {
+  .steps li {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 12px 5px 6px;
+    border-radius: 99px;
+  }
+  .steps li.on {
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 1px 0 var(--line);
+  }
+  .steps span {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-    gap: 12px;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--surface-2);
+    font-size: 11px;
+  }
+  .steps .on span {
+    background: var(--accent);
+    color: var(--accent-ink);
+  }
+  .steps .past span {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .stage {
+    display: grid;
+    gap: 16px;
+    animation: rise 0.35s var(--ease);
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+  }
+  h2 {
+    font: 500 26px var(--display);
   }
   .drop {
     display: grid;
     justify-items: center;
-    gap: 6px;
-    padding: 34px 20px;
+    gap: 10px;
+    padding: 56px 24px 44px;
     border: 1.5px dashed var(--line-strong);
-    border-radius: 16px;
+    border-radius: 22px;
     color: var(--muted);
     text-align: center;
     cursor: pointer;
-    transition: border-color 0.15s, background 0.15s;
+    background: var(--surface);
+    transition: border-color 0.15s, background 0.15s, transform 0.2s var(--ease);
   }
   .drop strong {
     color: var(--ink);
+    font: 500 24px var(--display);
+  }
+  .drop small {
+    max-width: 520px;
+  }
+  .mark {
+    display: grid;
+    place-items: center;
+    width: 66px;
+    height: 66px;
+    border-radius: 50%;
+    background: var(--accent-soft);
+    color: var(--accent);
+    margin-bottom: 4px;
+  }
+  .buttons {
+    margin-top: 8px;
   }
   .drop:hover,
   .drop.dragging {
     border-color: var(--accent);
-    background: var(--accent-soft);
+    background: color-mix(in srgb, var(--accent-soft) 60%, var(--surface));
+  }
+  .drop.dragging {
+    transform: scale(1.01);
   }
   .drop:focus-within {
-    border-color: var(--accent);
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+  .more {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+    margin-top: -4px;
+  }
+  .more label {
+    cursor: pointer;
+  }
+  .uploads {
+    padding: 14px 16px;
+    display: grid;
+    gap: 8px;
+  }
+  .uhead {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  details summary {
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
   }
   .files,
   .jobs,
@@ -508,16 +785,19 @@ const STATUS: Record<Job["status"], string> = {
     margin: 0;
     padding: 0;
     display: grid;
-    gap: 8px;
+    gap: 6px;
+  }
+  .files {
+    margin-top: 8px;
+    max-height: 320px;
+    overflow: auto;
   }
   .files li {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 10px 12px;
-    border-radius: 12px;
-    background: var(--surface);
-    border: 1px solid var(--line);
+    gap: 10px;
+    padding: 4px 2px;
+    font-size: 14px;
   }
   .grow {
     flex: 1;
@@ -525,7 +805,7 @@ const STATUS: Record<Job["status"], string> = {
     gap: 4px;
     min-width: 0;
   }
-  .grow strong {
+  .fname {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -536,6 +816,45 @@ const STATUS: Record<Job["status"], string> = {
   }
   .bad {
     color: var(--bad);
+    margin: 0;
+  }
+  .group {
+    display: flex;
+    gap: 16px;
+    align-items: flex-start;
+    padding: 18px;
+  }
+  .gbody {
+    flex: 1;
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+  }
+  .gbody h3 {
+    font: 600 17px var(--body);
+    margin: 0;
+  }
+  .gbody p {
+    margin: -6px 0 0;
+    overflow-wrap: anywhere;
+  }
+  .opts {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 12px;
+  }
+  .moreopts .opts {
+    margin-top: 10px;
+  }
+  .note {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--warn) 8%, var(--surface));
+  }
+  .note p {
     margin: 0;
   }
   .browser {
@@ -585,6 +904,10 @@ const STATUS: Record<Job["status"], string> = {
     margin-left: auto;
   }
   .go {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
     padding-top: 4px;
   }
   .big {
@@ -607,17 +930,15 @@ const STATUS: Record<Job["status"], string> = {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .path {
-    font-family: var(--mono);
-    font-size: 12px;
-    overflow-wrap: anywhere;
-    margin-top: -6px;
-  }
-  .narrow {
-    min-width: 260px;
-  }
   .facts {
     margin: 0;
     color: var(--ink-2);
+  }
+  .earlier {
+    margin-top: 40px;
+  }
+  .earlier summary {
+    font-size: 15px;
+    margin-bottom: 12px;
   }
 </style>

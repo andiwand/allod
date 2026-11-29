@@ -107,7 +107,8 @@ export of the same chat adds only what is new.
 `allod serve` runs the server with its web app: a timeline of your photos and videos, albums,
 a viewer that shows where each photo came from; your chats from every service, one
 conversation even when it spans WhatsApp and Signal; imports by upload or from the server's
-folders; users, quotas and shared libraries for admins. The first visit asks for a setup code
+folders — drop anything in (photos, folders, zips, a Takeout, chat exports and backups) and it
+works out what it is; users, quotas and shared libraries for admins. The first visit asks for a setup code
 the server prints in its log. The web app needs the server and an account, even on one
 computer; the files stay usable without either.
 

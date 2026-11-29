@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 — 2026-11-29
+
+- **Drop anything in.** The import page takes photos, videos, whole folders and archives, and
+  works out what they are: a Google Takeout, chat exports or backups from WhatsApp, Telegram,
+  Signal and Threema, or just photos and videos. You only say where it goes and what a source
+  needs (a key, a password).
+- **Photos and videos as they are.** A new import for plain files, folders and zips. Folders
+  become albums (not the ones every camera makes, like `DCIM` or `2024-05`), Live Photos and
+  RAW + JPEG stay together, and a file's own date is kept as a hint.
+- **Import in steps.** Bring it in, check what was found, import — instead of one long form.
+
 ## 0.2.0 — 2026-11-29
 
 - **Automatic tags.** Photos get tags: from their camera and origin (phone, camera, screenshot,

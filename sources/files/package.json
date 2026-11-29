@@ -1,0 +1,19 @@
+{
+  "name": "@allod/source-files",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Imports plain photos and videos (files, folders, .zip, .tgz) into an Allod Photos library",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@allod/archive": "workspace:*",
+    "@allod/photos-server": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/yazl": "^3.0.0",
+    "yazl": "^3.3.0",
+    "sharp": "^0.35.5"
+  }
+}
