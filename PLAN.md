@@ -247,22 +247,35 @@ server keeps the refresh token). A self-hosted server uses an OAuth client the u
 in Google Cloud Console; API keys can't read private data. Credentials live in the server's
 state, never in the data folder.
 
-## Technology (suggested)
+## Technology
 
-| Part              | Suggestion                                   | Why |
+Decided on 2026-11-29: **TypeScript** for the server and the website. With the server first,
+the phone is a thin uploader and all the logic (intake, naming, dating, sources) runs on the
+server, so there is no need yet for one core library shared by every platform. The heavy work
+is done by proven native tools; TypeScript wires them together. The specs, not the code,
+define the formats, so any part can be rewritten in another language later without moving a
+file.
+
+| Part              | Choice                                       | Why |
 | ----------------- | -------------------------------------------- | --- |
-| Core library      | **Rust**, with OpenDocument.core linked through its C interface | one core for every platform; safe, fast parsing of untrusted imports; good bindings (UniFFI) to Swift and Kotlin. C++ is the alternative, since OpenDocument.core already is C++ |
-| Search index      | Tantivy (Rust) or SQLite FTS5                | rebuildable, in `.allod/` |
+| Server            | **TypeScript on the current Node LTS**, Docker | one language with the website, shared types for sidecars, sources and the upload protocol; libraries exist for every source (Google APIs, IMAP, tus, tar/zip streams); fast to build. Immich shows it holds up for large photo libraries |
+| Web front end     | TypeScript with a light framework (Svelte or Solid) | the same language as the server |
+| Photo metadata    | exiftool                                     | the most complete EXIF/XMP/QuickTime reader and writer, in any language |
+| Thumbnails, video | libvips (through sharp), ffmpeg              | fast, native, widely used |
+| Hashing           | Node's built-in crypto (SHA-256)             | native speed |
 | Formats           | iCalendar, vCard 4, `.eml`/Maildir, Markdown, JSON Lines, XMP | open, long-lived, other tools read them |
-| Server            | Rust (axum), one binary, Docker              | shares the core, low CPU and memory on a home server |
-| Web front end     | TypeScript with a light framework (Svelte or Solid) | one UI for web and desktop |
-| Desktop           | Tauri                                        | the web UI with the Rust core, small installs |
-| Mobile            | Tauri mobile for the UI, native plugins where needed (photo backup, background sync); fully native Swift/Kotlin over the core if that falls short | Photos needs real native access on iOS |
-| CRDT (later)      | Automerge                                    | Rust core, local first |
+| Search index      | SQLite FTS5                                  | rebuildable, in `.allod/` |
+| Mobile            | native Swift and Kotlin, a thin push client  | reliable background upload on iOS needs native code anyway |
+| Desktop (later)   | the same server running locally, the web UI in a window | keeps "the server is optional" true without a second code base |
+| Documents (later) | OpenDocument.core (C++) through a Node binding, WebAssembly or its command-line tool | to be decided when Documents starts |
+| CRDT (later)      | Automerge                                    | local first, has a JavaScript implementation |
 | Photo ML (later)  | ONNX models (CLIP, faces) run locally        | no cloud AI |
 
-The language of the core is the first decision to make (see below). Everything else follows
-from it.
+**A shared core is decided later.** What is common between the apps (storage, index, sync,
+sharing, the source framework) will show once a second app exists. Until then, shared code is
+an ordinary TypeScript package in the monorepo, and a shared native core (for example in Rust,
+for offline phone or desktop apps) is only considered if an app needs the logic without a
+server.
 
 ## Repository layout
 
@@ -270,7 +283,7 @@ One monorepo. Planned, nothing exists yet:
 
 ```
 spec/         file formats per app, the sync protocol, the app isolation contract
-core/         shared library: storage, index, sync, sharing, importer framework, odr binding
+core/         shared code, once there is some (see "Technology")
 apps/
   calendar/   one folder per app: its logic (on top of core) and its UI
   contacts/
@@ -282,14 +295,15 @@ apps/
 server/       the Allod server: sync, sharing, CalDAV/CardDAV/WebDAV, web hosting
 shells/
   web/        hosts one or all apps in the browser
-  desktop/    Tauri
+  desktop/    later: the local server with the web UI in a window
   mobile/     iOS and Android
 sources/      google-takeout, google-drive-takeout, icloud-photos, gmail, imap, whatsapp, …
 website/
 ```
 
 Each app builds alone: `apps/calendar` plus `core` gives a calendar app with no trace of the
-others.
+others. Until a second app exists, Photos lives in `apps/photos/` and `server/`, and `core/`
+stays empty.
 
 ## Order of work
 
@@ -297,7 +311,8 @@ Photos comes first: getting photos and videos off Google is the most urgent need
 shell is **the server with its website**; desktop and mobile shells come later.
 
 1. **Specs.** [`spec/photos.md`](spec/photos.md) (layout, naming, sidecars, albums) and
-   [`spec/sources.md`](spec/sources.md) (import, pull, push). Decide the core language.
+   [`spec/sources.md`](spec/sources.md) (import, pull, push). Drafted; the language is
+   TypeScript (see "Technology").
 2. **Photos from Takeout.** A server command that turns a Google Photos Takeout into the
    configured layout. Useful alone: it gets the library off Google.
 3. **Photos on the web.** A read-only gallery (timeline, albums) served by the server, with
@@ -334,8 +349,8 @@ shell is **the server with its website**; desktop and mobile shells come later.
 
 ## Open questions
 
-- Core language: Rust with OpenDocument.core over FFI, or C++ throughout? With the server
-  first, Rust (axum) is the lean.
+- What becomes the shared core, and in which language? Decide when a second app exists or an
+  app needs the logic without a server.
 - Is the Google Data Portability API (EU/EEA users, recurring access) a way to sync Google
   Photos continuously? Not confirmed: its scopes list only Maps photos so far.
 - Licence: AGPL for the server and MPL or GPL for the apps? It must fit OpenDocument.core's licence.

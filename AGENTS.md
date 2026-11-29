@@ -10,6 +10,9 @@ Allod is a set of open-source, local-first apps that replace everyday Google ser
 works offline on one device with no account; a self-hosted server adds sync and sharing. The
 project is at the idea stage: there is no code yet. The name may change.
 
+The first app is Photos, the first shell the server with its website, both in TypeScript (see
+"Technology" in PLAN.md). Formats are defined in `spec/`, not by the code.
+
 ## Rules
 
 - **Files are the truth.** Data lives as plain files in open formats (iCalendar, vCard, `.eml`,
