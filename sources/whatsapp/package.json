@@ -1,0 +1,20 @@
+{
+  "name": "@allod/source-whatsapp",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Imports WhatsApp chat exports (iPhone and Android, any language) into the Messages archive",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@allod/archive": "workspace:*",
+    "@allod/messages-server": "workspace:*",
+    "luxon": "^3.7.0"
+  },
+  "devDependencies": {
+    "@types/luxon": "^3.7.0",
+    "@types/yazl": "^3.0.0",
+    "yazl": "^3.3.0"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "@allod/messages-server",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Messages archive on disk: chats as folders, messages as JSON Lines, media next to them",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "luxon": "^3.7.0",
+    "smol-toml": "^1.4.0"
+  },
+  "devDependencies": {
+    "@types/luxon": "^3.7.0"
+  }
+}

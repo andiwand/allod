@@ -231,13 +231,48 @@ with albums, pairs and edits.
 The camera roll of the phone: PhotoKit on iOS (the whole iCloud library, with albums), MediaStore
 on Android. Comes with the phone app; the hard part is background upload on iOS.
 
+## Message sources
+
+### `whatsapp-export` (import)
+
+WhatsApp's "Export chat" (with media), from iPhone or Android, in any language: a `.zip`, the
+unpacked folder, or the `.txt` with the media beside it. One export is one chat.
+
+- Lines start with a date and time: `[01.05.24, 14:30:12] Name: …` on iPhone,
+  `01/05/2024, 14:30 - Name: …` on Android, with 12- or 24-hour times. Day and month order is
+  read from all dates of the chat; when every date fits both, day/month is assumed and the
+  user told (`--date-order` overrides).
+- Lines without a date continue the previous message.
+- System lines: iPhone marks them with U+200E, Android writes them without "name: ".
+- Media: a line that names a file of the export ("<attached: NAME>", "NAME (file attached)"
+  in the phone's language), or a WhatsApp media name (`IMG-20240501-WA0003.jpg`) whose file the
+  export lacks; then the message is `omitted`, as with "<Media omitted>".
+- The chat's title comes from the export's name ("WhatsApp Chat with Anna", "WhatsApp Chat
+  mit Anna", "WhatsApp Chat - Anna") or `--title`.
+- Times are the phone's local time without a zone: read in the archive's `default_timezone`.
+  Ids use the time as written, so a change of zone doesn't duplicate messages.
+- Exports have limits (fewer messages with media) and carry no reactions, replies or edits.
+  The backup source below has all of it.
+
+### `whatsapp-backup` (import, planned)
+
+The full history from a phone backup, including reactions, replies, edits and media:
+
+- **Android:** `msgstore.db.crypt15` from the WhatsApp folder, decrypted with the 64-digit key
+  of the end-to-end encrypted backup (Settings → Chats → Chat backup); media from
+  `WhatsApp/Media/`. Older `crypt14` with the `key` file from a rooted phone.
+- **iPhone:** `ChatStorage.sqlite` and the `Message/Media` folder from an unencrypted (or
+  decrypted) iTunes/Finder backup.
+
+Both need real backups to build and test against; the formats change with WhatsApp versions.
+
 ## Later sources on the same model
 
 - Mail: `imap` (pull, IDLE for push-like updates), `gmail` (pull, Gmail push notifications),
   `mbox` (import, for Takeout).
 - Calendar and Contacts: `google-calendar`, `google-people` (pull), `caldav`, `carddav` (pull),
   Takeout `.ics` and `.vcf` (import).
-- Messages: Telegram export and API, WhatsApp chat export, Signal Desktop, iMessage `chat.db`.
+- Messages: Telegram export and API, Signal Desktop, iMessage `chat.db`.
 
 ## Open points
 

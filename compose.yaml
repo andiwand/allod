@@ -2,6 +2,8 @@
 #
 # Import a Google Photos Takeout: put the downloaded parts into ./import, then
 #   docker compose run --rm allod photos import google-takeout /import --library /data/photos
+# Import WhatsApp chat exports (.zip): put them into ./import/whatsapp, then
+#   docker compose run --rm allod messages import whatsapp /import/whatsapp --library /data/messages
 services:
   allod:
     image: ghcr.io/andiwand/allod:main

@@ -1,4 +1,5 @@
-// One way to read a Takeout part, whether it is a folder, a .zip or a .tgz, without unpacking it.
+// One way to read an export, whether it is a folder, a .zip or a .tgz, without unpacking it.
+// Used for Google Takeout parts, WhatsApp chat exports and other archives.
 
 import { createReadStream } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
@@ -21,14 +22,15 @@ export interface ArchiveEntry {
  */
 export type Visit = (entry: ArchiveEntry, open: () => Readable) => Promise<void>;
 
-export interface TakeoutPart {
+/** A folder or archive to read entry by entry. */
+export interface ArchivePart {
   /** File or folder name of the part, for messages and progress. */
   name: string;
   path: string;
   forEach(visit: Visit): Promise<void>;
 }
 
-export async function openPart(path: string): Promise<TakeoutPart> {
+export async function openPart(path: string): Promise<ArchivePart> {
   const info = await stat(path);
   if (info.isDirectory()) return folderPart(path);
   const lower = path.toLowerCase();
@@ -42,7 +44,7 @@ function toPosix(path: string): string {
   return sep === "/" ? path : path.split(sep).join("/");
 }
 
-function folderPart(root: string): TakeoutPart {
+function folderPart(root: string): ArchivePart {
   async function* walk(dir: string): AsyncGenerator<string> {
     const entries = await readdir(dir, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -67,7 +69,7 @@ function folderPart(root: string): TakeoutPart {
   };
 }
 
-function zipPart(path: string): TakeoutPart {
+function zipPart(path: string): ArchivePart {
   return {
     name: basename(path),
     path,
@@ -122,7 +124,7 @@ function zipPart(path: string): TakeoutPart {
   };
 }
 
-function tarPart(path: string, gzip: boolean): TakeoutPart {
+function tarPart(path: string, gzip: boolean): ArchivePart {
   return {
     name: basename(path),
     path,

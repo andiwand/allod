@@ -68,6 +68,19 @@ Photos/
 - Running the import again, or with more parts, is safe: nothing is imported twice.
 - Your backup must keep hard links (rsync `-H`, restic, Borg and Time Machine do).
 
+## Keep your WhatsApp chats
+
+In WhatsApp, open a chat → Export chat → Include media, and save the `.zip` (iPhone) or the
+`.txt` with its files (Android). Then:
+
+```sh
+corepack pnpm allod messages import whatsapp ~/Downloads/WhatsApp\ Chat*.zip --library ~/Messages --me "Your Name"
+```
+
+Each chat becomes a folder: `whatsapp/<chat>/messages.jsonl` (one message per line),
+`media/` with the photos, videos and voice messages, and `chat.toml`. Importing a newer
+export of the same chat adds only what is new.
+
 ## Run the server with Docker
 
 One image holds the server and the importers: `ghcr.io/andiwand/allod` (amd64 and arm64).

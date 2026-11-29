@@ -4,12 +4,14 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { MessageLibrary } from "@allod/messages-server";
 import { type LibraryWarning, PhotoLibrary } from "@allod/photos-server";
 import {
   importTakeout,
   type ProgressEvent,
   type TakeoutSummary,
 } from "@allod/source-google-takeout";
+import { type DateOrder, importWhatsAppExport } from "@allod/source-whatsapp";
 import pc from "picocolors";
 import { serve } from "./serve.ts";
 
@@ -19,6 +21,7 @@ ${pc.bold("Usage")}
   allod serve [--port 8080] [--host 0.0.0.0] [--photos <folder>]
   allod photos import google-takeout <part>... --library <folder>
   allod photos reindex --library <folder>
+  allod messages import whatsapp <export>... --library <folder>
 
 ${pc.bold("Serve")}
   Runs the Allod server: a status page, /api/status and /healthz for now.
@@ -34,6 +37,17 @@ ${pc.bold("Import a Google Photos Takeout")}
   --source-id <id>   Id of this source in the library (default: google-takeout).
 
   Running the same import again is safe: files already imported are skipped.
+
+${pc.bold("Import WhatsApp chats")}
+  <export>           Chat exports ("Export chat" in WhatsApp, with media): a .zip, an
+                     unpacked folder, or the .txt with its media beside it. A folder of
+                     .zip exports stands for all of them.
+  --library <folder> The Messages archive (created if it doesn't exist).
+  --me <name>        Your name as it appears in the chat, to mark your messages.
+  --title <name>     The chat's name, if the file name doesn't tell it.
+  --date-order <o>   dmy, mdy or ymd, if the dates are ambiguous (01/02/24).
+
+  Importing a newer export of the same chat adds only what is new.
 
 ${pc.bold("Rebuild the index")}
   allod photos reindex --library <folder>
@@ -266,6 +280,78 @@ async function serveCommand(args: string[]): Promise<void> {
   process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
+/** A folder of chat exports (.zip) stands for each of them; an unpacked export stays as it is. */
+function expandChatExports(paths: string[]): string[] {
+  return paths.flatMap((path) => {
+    if (!existsSync(path) || !statSync(path).isDirectory()) return [path];
+    const entries = readdirSync(path);
+    if (entries.some((n) => n === "_chat.txt" || /^whatsapp.*\.txt$/i.test(n))) return [path];
+    const zips = entries.filter((n) => /\.zip$/i.test(n)).sort();
+    return zips.length > 0 ? zips.map((n) => join(path, n)) : [path];
+  });
+}
+
+async function importWhatsApp(args: string[]): Promise<void> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      library: { type: "string" },
+      me: { type: "string" },
+      title: { type: "string" },
+      "date-order": { type: "string" },
+    },
+  });
+  if (!values.library) fail("--library <folder> is missing");
+  if (positionals.length === 0) fail("give the chat exports to import (.zip, folder or .txt)");
+  const order = values["date-order"];
+  if (order && order !== "dmy" && order !== "mdy" && order !== "ymd") {
+    fail("--date-order: dmy, mdy or ymd");
+  }
+  const exports = expandChatExports(positionals.map(fromCwd));
+  if (values.title && exports.length > 1) fail("--title works with one export at a time");
+
+  const root = fromCwd(values.library);
+  const library = await MessageLibrary.open(root);
+  process.stdout.write(`${pc.bold("Importing WhatsApp chats")} into ${pc.cyan(root)}\n\n`);
+  let failed = 0;
+  let added = 0;
+  for (const path of exports) {
+    const options: Parameters<typeof importWhatsAppExport>[2] = {};
+    if (values.me) options.me = values.me;
+    if (values.title) options.title = values.title;
+    if (order) options.dateOrder = order as DateOrder;
+    try {
+      const r = await importWhatsAppExport(library, path, options);
+      added += r.added;
+      const media = r.media > 0 ? `, ${plural(r.media, "file")}` : "";
+      const before = r.existing > 0 ? pc.dim(` (${number(r.existing)} known)`) : "";
+      process.stdout.write(
+        `${pc.green("✔")} ${pc.bold(r.title)}  ${plural(r.added, "new message")}${media}${before}\n`,
+      );
+      if (r.omitted > 0) {
+        process.stdout.write(
+          pc.dim(
+            `  ${plural(r.omitted, "message")} without their media (left out of the export)\n`,
+          ),
+        );
+      }
+      if (r.dateOrderGuessed) {
+        process.stdout.write(
+          `  ${pc.yellow("note")} dates could be day/month or month/day; read as ${r.dateOrder}. Use --date-order if wrong.\n`,
+        );
+      }
+    } catch (error) {
+      failed++;
+      process.stdout.write(`${pc.red("✘")} ${path}: ${(error as Error).message}\n`);
+    }
+  }
+  process.stdout.write(
+    `\n${pc.green("✔")} ${pc.bold("Done.")} ${plural(added, "message")} from ${plural(exports.length - failed, "chat")} ${added === 1 ? "is" : "are"} now yours.\n`,
+  );
+  if (failed > 0) process.exitCode = 1;
+}
+
 async function reindex(args: string[]): Promise<void> {
   const { values } = parseArgs({ args, options: { library: { type: "string" } } });
   if (!values.library) fail("--library <folder> is missing");
@@ -289,6 +375,9 @@ async function main(argv: string[]): Promise<void> {
   }
   if (app === "photos" && command === "reindex") return reindex(rest);
   if (app === "serve") return serveCommand(argv.slice(1));
+  if (app === "messages" && command === "import" && rest[0] === "whatsapp") {
+    return importWhatsApp(rest.slice(1));
+  }
   process.stderr.write(HELP);
   fail(`unknown command: ${argv.join(" ")}`);
 }

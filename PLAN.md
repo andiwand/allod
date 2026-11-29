@@ -196,7 +196,9 @@ Getting the data out of each service is the hard part:
 | Telegram       | the official JSON export, or the API                                | yes         |
 | iMessage / SMS | `chat.db` on a Mac; SMS export on Android                           | Mac: yes    |
 
-- Storage: one folder per chat, messages as JSON Lines, media next to them.
+- Storage: one folder per chat, messages as JSON Lines, media next to them. Details in
+  [`spec/messages.md`](spec/messages.md). *Started 2026-11-29:* WhatsApp chat exports
+  (`allod messages import whatsapp`); the full Android/iPhone backups come next.
 - Search across all chats and services, with attachments.
 - Export to readable formats (HTML, JSON, text) always. Restoring into the original messenger
   only where the service allows it (best effort, per service; their backup formats change).

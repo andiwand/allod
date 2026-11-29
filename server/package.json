@@ -8,8 +8,10 @@
     "allod": "./src/cli.ts"
   },
   "dependencies": {
+    "@allod/messages-server": "workspace:*",
     "@allod/photos-server": "workspace:*",
     "@allod/source-google-takeout": "workspace:*",
+    "@allod/source-whatsapp": "workspace:*",
     "picocolors": "^1.1.0"
   }
 }

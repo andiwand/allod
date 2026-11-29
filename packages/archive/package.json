@@ -1,0 +1,18 @@
+{
+  "name": "@allod/archive",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Reads folders, .zip and .tgz archives entry by entry, without unpacking them",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "tar-stream": "^3.1.0",
+    "yauzl": "^3.2.0"
+  },
+  "devDependencies": {
+    "@types/tar-stream": "^3.1.0",
+    "@types/yauzl": "^3.0.0"
+  }
+}

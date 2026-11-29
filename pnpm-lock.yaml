@@ -188,6 +188,19 @@ importers:
         specifier: ^5.1.1
         version: 5.1.1(@types/node@24.19.2)(vite@8.3.8(@types/node@24.19.2))
 
+  apps/messages/server:
+    dependencies:
+      luxon:
+        specifier: ^3.7.0
+        version: 3.7.2
+      smol-toml:
+        specifier: ^1.4.0
+        version: 1.9.1
+    devDependencies:
+      '@types/luxon':
+        specifier: ^3.7.0
+        version: 3.7.6
+
   apps/photos/server:
     dependencies:
       exiftool-vendored:
@@ -207,23 +220,8 @@ importers:
         specifier: ^3.7.0
         version: 3.7.6
 
-  server:
+  packages/archive:
     dependencies:
-      '@allod/photos-server':
-        specifier: workspace:*
-        version: link:../apps/photos/server
-      '@allod/source-google-takeout':
-        specifier: workspace:*
-        version: link:../sources/google-takeout
-      picocolors:
-        specifier: ^1.1.0
-        version: 1.1.1
-
-  sources/google-takeout:
-    dependencies:
-      '@allod/photos-server':
-        specifier: workspace:*
-        version: link:../../apps/photos/server
       tar-stream:
         specifier: ^3.1.0
         version: 3.2.2(bare-buffer@3.7.3)
@@ -237,12 +235,68 @@ importers:
       '@types/yauzl':
         specifier: ^3.0.0
         version: 3.4.0
+
+  server:
+    dependencies:
+      '@allod/messages-server':
+        specifier: workspace:*
+        version: link:../apps/messages/server
+      '@allod/photos-server':
+        specifier: workspace:*
+        version: link:../apps/photos/server
+      '@allod/source-google-takeout':
+        specifier: workspace:*
+        version: link:../sources/google-takeout
+      '@allod/source-whatsapp':
+        specifier: workspace:*
+        version: link:../sources/whatsapp
+      picocolors:
+        specifier: ^1.1.0
+        version: 1.1.1
+
+  sources/google-takeout:
+    dependencies:
+      '@allod/archive':
+        specifier: workspace:*
+        version: link:../../packages/archive
+      '@allod/photos-server':
+        specifier: workspace:*
+        version: link:../../apps/photos/server
+    devDependencies:
+      '@types/tar-stream':
+        specifier: ^3.1.0
+        version: 3.1.5
       '@types/yazl':
         specifier: ^3.0.0
         version: 3.3.1
       exiftool-vendored:
         specifier: ^39.4.0
         version: 39.4.0
+      tar-stream:
+        specifier: ^3.1.0
+        version: 3.2.2(bare-buffer@3.7.3)
+      yazl:
+        specifier: ^3.3.0
+        version: 3.3.1
+
+  sources/whatsapp:
+    dependencies:
+      '@allod/archive':
+        specifier: workspace:*
+        version: link:../../packages/archive
+      '@allod/messages-server':
+        specifier: workspace:*
+        version: link:../../apps/messages/server
+      luxon:
+        specifier: ^3.7.0
+        version: 3.7.2
+    devDependencies:
+      '@types/luxon':
+        specifier: ^3.7.0
+        version: 3.7.6
+      '@types/yazl':
+        specifier: ^3.0.0
+        version: 3.3.1
       yazl:
         specifier: ^3.3.0
         version: 3.3.1

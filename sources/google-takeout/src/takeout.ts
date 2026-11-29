@@ -7,6 +7,7 @@
 import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
+import { type ArchiveEntry, type ArchivePart, openPart } from "@allod/archive";
 import {
   type AlbumRef,
   type IngestResult,
@@ -21,7 +22,6 @@ import {
   type SourceTime,
   type StagedFile,
 } from "@allod/photos-server";
-import { type ArchiveEntry, openPart, type TakeoutPart } from "./archive.ts";
 import { matchSidecars, parseMediaName } from "./matching.ts";
 
 export const SOURCE_TYPE = "google-takeout";
@@ -176,7 +176,7 @@ function minuteKey(ms: number): number {
 }
 
 /** Reads the parts and works out which files belong together and what Google knows of them. */
-async function scan(parts: TakeoutPart[], options: TakeoutOptions) {
+async function scan(parts: ArchivePart[], options: TakeoutOptions) {
   const folders = new Map<string, Folder>();
   const folderFor = (path: string): Folder => {
     let folder = folders.get(path);
