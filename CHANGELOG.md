@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 — 2026-11-29
 
 - **Calendar: week and day views, and tasks.** Besides the month, a week and a day with the
   hours (events at the same time side by side, the time now; double-click an hour for a new
