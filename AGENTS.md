@@ -34,7 +34,8 @@ Kotlin (see "Technology" in PLAN.md). Formats are defined in `spec/`, not by the
 
 One monorepo, see "Repository layout" in PLAN.md: `spec/` (with `spec/api/`), `packages/`,
 `apps/<app>/{server,web,ios,android}/`, `sources/`, `browser-extension/`, `server/`,
-`desktop/`, `website/`. All
+`desktop/`, `website/` (GitHub Pages), `brand/` (logos, colours, type). `Dockerfile` and
+`compose.yaml` build and run the server; CI in `.github/workflows/` (ci, image, pages). All
 TypeScript is one pnpm workspace; native apps share no code with it and follow `spec/api/`.
 
 ## Development

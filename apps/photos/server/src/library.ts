@@ -106,6 +106,11 @@ export class PhotoLibrary {
     return library;
   }
 
+  /** How many files the library holds, by area (library, undated, received). */
+  stats(): { files: number; areas: Record<string, number> } {
+    return { files: this.index.count(), areas: this.index.countByArea() };
+  }
+
   async close(): Promise<void> {
     this.index.close();
     await this.metadata.close();

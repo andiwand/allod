@@ -28,6 +28,26 @@ export class PhotoIndex {
     return new PhotoIndex(new DatabaseSync(path));
   }
 
+  count(): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS n FROM files").get() as { n: number };
+    return row.n;
+  }
+
+  /** Files per top folder: library, received/<origin>. */
+  countByArea(): Record<string, number> {
+    const rows = this.db
+      .prepare(
+        `SELECT CASE
+           WHEN path LIKE 'library/undated/%' THEN 'undated'
+           WHEN path LIKE 'library/%' THEN 'library'
+           WHEN path LIKE 'received/%' THEN 'received'
+           ELSE 'other' END AS area, COUNT(*) AS n
+         FROM files GROUP BY area`,
+      )
+      .all() as { area: string; n: number }[];
+    return Object.fromEntries(rows.map((r) => [r.area, r.n]));
+  }
+
   isEmpty(): boolean {
     const row = this.db.prepare("SELECT COUNT(*) AS n FROM files").get() as { n: number };
     return row.n === 0;

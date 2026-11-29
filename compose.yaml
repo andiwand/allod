@@ -1,0 +1,20 @@
+# Allod on a home server: `docker compose up -d`, then open http://<server>:8080.
+#
+# Import a Google Photos Takeout: put the downloaded parts into ./import, then
+#   docker compose run --rm allod photos import google-takeout /import --library /data/photos
+services:
+  allod:
+    image: ghcr.io/andiwand/allod:main
+    # build: .   # to build the image from this checkout instead
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      # Your data: plain files you can back up with any tool (it must keep hard links).
+      - ./data:/data
+      # Takeouts and other exports to import; read-only.
+      - ./import:/import:ro
+    environment:
+      ALLOD_PHOTOS: /data/photos
+      # Your time zone: a new library reads photo times without a zone in it (see allod.toml).
+      TZ: Etc/UTC

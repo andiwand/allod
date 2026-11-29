@@ -1,0 +1,11 @@
+# Only the workspace manifests and sources go into the image (see Dockerfile).
+**/node_modules
+**/test
+**/*.md
+.git
+.github
+.allod
+data
+website
+brand
+spec

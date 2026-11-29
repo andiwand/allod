@@ -68,6 +68,22 @@ Photos/
 - Running the import again, or with more parts, is safe: nothing is imported twice.
 - Your backup must keep hard links (rsync `-H`, restic, Borg and Time Machine do).
 
+## Run the server with Docker
+
+One image holds the server and the importers: `ghcr.io/andiwand/allod` (amd64 and arm64).
+With [`compose.yaml`](compose.yaml):
+
+```sh
+mkdir -p data import && sudo chown 1000:1000 data   # the container runs as uid 1000
+docker compose up -d                                 # status page on http://<server>:8080
+cp ~/Downloads/takeout-*.zip import/
+docker compose run --rm allod photos import google-takeout /import --library /data/photos
+```
+
+Everything Allod keeps is in `data/`, as plain files. Set `TZ` in `compose.yaml` to your time
+zone before the first import: a new library reads photo times without a zone in it. The server
+answers `/healthz` and `/api/status`; the web apps come next.
+
 ## Development
 
 Node 24+, pnpm via corepack. `corepack pnpm test`, `corepack pnpm check`. See

@@ -1,7 +1,7 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 // The Allod command line. For now: importing a Google Photos Takeout into a Photos library.
 
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { type LibraryWarning, PhotoLibrary } from "@allod/photos-server";
@@ -11,16 +11,24 @@ import {
   type TakeoutSummary,
 } from "@allod/source-google-takeout";
 import pc from "picocolors";
+import { serve } from "./serve.ts";
 
 const HELP = `${pc.bold("allod")} – your data, owned outright
 
 ${pc.bold("Usage")}
+  allod serve [--port 8080] [--host 0.0.0.0] [--photos <folder>]
   allod photos import google-takeout <part>... --library <folder>
   allod photos reindex --library <folder>
 
+${pc.bold("Serve")}
+  Runs the Allod server: a status page, /api/status and /healthz for now.
+  --photos <folder>  The Photos library to host (or ALLOD_PHOTOS).
+  --port, --host     Where to listen (or PORT and HOST; default 8080 on 0.0.0.0).
+
 ${pc.bold("Import a Google Photos Takeout")}
   <part>             Takeout parts: .zip, .tgz or unpacked folders. Give all parts of one
-                     export together; a folder can be split across parts.
+                     export together; a folder can be split across parts. A folder that
+                     holds .zip or .tgz files stands for all of them.
   --library <folder> The Photos library (created if it doesn't exist).
   --album-prefix <p> Put Google's albums in a folder below albums/, e.g. "Google".
   --source-id <id>   Id of this source in the library (default: google-takeout).
@@ -171,7 +179,7 @@ async function importGoogleTakeout(args: string[]): Promise<void> {
     const options: Parameters<typeof importTakeout>[2] = { onProgress };
     if (values["album-prefix"]) options.albumPrefix = values["album-prefix"];
     if (values["source-id"]) options.sourceId = values["source-id"];
-    summary = await importTakeout(library, positionals.map(fromCwd), options);
+    summary = await importTakeout(library, expandParts(positionals.map(fromCwd)), options);
   } finally {
     status.clear();
     await library.close();
@@ -208,6 +216,56 @@ function printSummary(s: TakeoutSummary, ms: number): void {
   if (s.errors.length > 0) process.exitCode = 1;
 }
 
+/**
+ * A folder of downloaded parts (takeout-…-001.zip, -002.zip) stands for its archives, so one
+ * argument is enough, also where no shell expands a glob (docker run). An unpacked Takeout
+ * folder stays as it is.
+ */
+function expandParts(paths: string[]): string[] {
+  return paths.flatMap((path) => {
+    if (!existsSync(path) || !statSync(path).isDirectory()) return [path];
+    const entries = readdirSync(path);
+    if (entries.includes("Takeout")) return [path];
+    const archives = entries
+      .filter((name) => /\.(zip|tgz|tar\.gz|tar)$/i.test(name))
+      .sort()
+      .map((name) => join(path, name));
+    return archives.length > 0 ? archives : [path];
+  });
+}
+
+async function serveCommand(args: string[]): Promise<void> {
+  const { values } = parseArgs({
+    args,
+    options: {
+      port: { type: "string" },
+      host: { type: "string" },
+      photos: { type: "string" },
+    },
+  });
+  const port = Number(values.port ?? process.env.PORT ?? 8080);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) fail(`not a port: ${values.port}`);
+  const photos = values.photos ?? process.env.ALLOD_PHOTOS;
+  const options: Parameters<typeof serve>[0] = {
+    port,
+    host: values.host ?? process.env.HOST ?? "0.0.0.0",
+  };
+  if (photos) options.photos = fromCwd(photos);
+  const stop = await serve(options);
+  let stopping = false;
+  const shutdown = (signal: string) => {
+    if (stopping) return;
+    stopping = true;
+    process.stdout.write(`${signal}: stopping\n`);
+    stop().then(
+      () => process.exit(0),
+      () => process.exit(1),
+    );
+  };
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  process.on("SIGINT", () => shutdown("SIGINT"));
+}
+
 async function reindex(args: string[]): Promise<void> {
   const { values } = parseArgs({ args, options: { library: { type: "string" } } });
   if (!values.library) fail("--library <folder> is missing");
@@ -230,6 +288,7 @@ async function main(argv: string[]): Promise<void> {
     return importGoogleTakeout(rest.slice(1));
   }
   if (app === "photos" && command === "reindex") return reindex(rest);
+  if (app === "serve") return serveCommand(argv.slice(1));
   process.stderr.write(HELP);
   fail(`unknown command: ${argv.join(" ")}`);
 }
