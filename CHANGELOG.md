@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Review and fixes:** a share link's password can't be guessed quickly (after 5 wrong ones, a
+  wait); opening Mail and the search across apps do less work when nothing is encrypted; an
+  import from the command line into a Messages archive that encrypts says to use the server.
+- README, plan and website shorter, and up to date.
+
 ## 0.10.0 — 2026-11-29
 
 - **Calendar: week and day views, and tasks.** Besides the month, a week and a day with the

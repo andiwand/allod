@@ -7,6 +7,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { basename, join, posix } from "node:path";
 import { encryptionRule } from "@allod/seal/node";
+import { clientAddressOf } from "./api.ts";
 import type { Context } from "./context.ts";
 import {
   HttpError,
@@ -35,6 +36,26 @@ const view = (s: Share) => ({
 });
 
 const COOKIE = "allod-share";
+
+/** Wrong passwords per link and address: after 5, a wait that doubles (at most 15 minutes). */
+const tries = new Map<string, { count: number; until: number; at: number }>();
+function guessing(key: string): void {
+  const t = tries.get(key);
+  if (t && t.until > Date.now())
+    throw new HttpError(
+      429,
+      `too many attempts; try again in ${Math.ceil((t.until - Date.now()) / 1000)} s`,
+    );
+}
+function wrongGuess(key: string): void {
+  const now = Date.now();
+  for (const [k, t] of tries) if (now - t.at > 15 * 60_000 && t.until < now) tries.delete(k);
+  const t = tries.get(key) ?? { count: 0, until: 0, at: now };
+  t.count++;
+  t.at = now;
+  if (t.count >= 5) t.until = now + Math.min(15 * 60_000, 2 ** (t.count - 5) * 30_000);
+  tries.set(key, t);
+}
 
 /** The request came over HTTPS (directly, or through a proxy that says so). */
 const secure = (req: Request) =>
@@ -213,11 +234,16 @@ export function shareRoutes(router: Router, ctx: Context, userOf: (req: Request)
   router.post("/api/public/:token/unlock", async (req) => {
     const { share, token } = await opened(req, false);
     const body = await readJson<{ password?: string }>(req);
+    const key = `${share.id}\0${clientAddressOf(req, ctx.trustProxy)}`;
+    guessing(key);
     if (
       !share.passwordHash ||
       !(await verifyPassword(String(body.password ?? ""), share.passwordHash))
-    )
+    ) {
+      wrongGuess(key);
       throw new HttpError(403, "that isn't the password");
+    }
+    tries.delete(key);
     req.res.setHeader(
       "set-cookie",
       `${COOKIE}=${pass(share, token)}; Path=/api/public/${token}; HttpOnly; SameSite=Strict; Max-Age=86400${secure(req) ? "; Secure" : ""}`,

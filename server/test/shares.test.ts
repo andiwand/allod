@@ -125,6 +125,17 @@ it("shares a folder and a file by link, read only, and takes it back", async () 
   });
   expect((await other("GET", `/api/public/${t2}/file`)).status).toBe(401);
   expect((await other("POST", `/api/public/${t2}/unlock`, { password: "wrong" })).status).toBe(403);
+  // Guessing is slowed down, per link: after 5 wrong ones, a wait.
+  const t4 = (
+    (await anna("POST", "/api/shares", { libraryId: lib, path: "Trip", password: "guessme" })).data
+      .url as string
+  ).slice(3);
+  const statuses: number[] = [];
+  for (let i = 0; i < 6; i++)
+    statuses.push(
+      (await other("POST", `/api/public/${t4}/unlock`, { password: `nope${i}` })).status,
+    );
+  expect(statuses).toEqual([403, 403, 403, 403, 403, 429]);
   expect((await other("POST", `/api/public/${t2}/unlock`, { password: "lake2024" })).status).toBe(
     200,
   );

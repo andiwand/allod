@@ -35,7 +35,7 @@ Kotlin (see "Technology" in PLAN.md). Formats are defined in `spec/`, not by the
 
 ## Layout
 
-One monorepo, see "Repository layout" in PLAN.md: `spec/` (with `spec/api/`), `packages/`,
+One monorepo: `spec/` (with `spec/api/`), `packages/`,
 `apps/<app>/{server,web,ios,android}/`, `sources/`, `browser-extension/` (planned), `server/`,
 `desktop/` (planned), `website/` (GitHub Pages), `brand/` (logos, colours, type; `website/img/`
 and `server/web/public/brand/` hold copies to keep in sync). `Dockerfile` and

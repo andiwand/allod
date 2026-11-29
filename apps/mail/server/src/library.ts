@@ -828,6 +828,11 @@ export class MailLibrary {
     return (await readRecipients(this.root)).map((r) => r.recipient);
   }
 
+  /** Whether any message is encrypted (cheap: for every request). */
+  hasSealed(): boolean {
+    return !!this.db.prepare("SELECT 1 FROM messages WHERE sealed = 1 LIMIT 1").get();
+  }
+
   /** How many messages are encrypted, and how many not. */
   sealedCount(): { encrypted: number; plain: number } {
     const r = this.db
@@ -859,7 +864,9 @@ export class MailLibrary {
   async unlock(identity: string): Promise<MailView | undefined> {
     const who = createHash("sha256").update(identity).digest("hex");
     if (this.view?.allowed.has(who) && !this.view.stale) return { identity };
+    if (!this.encrypts && !this.hasSealed()) return undefined;
     const recipients = await this.recipients();
+    if (!recipients.length) return undefined;
     const mine = await recipientOf(identity).catch(() => undefined);
     if (!mine || !recipients.includes(mine)) return undefined;
     if (this.view && !this.view.stale) {

@@ -1,6 +1,6 @@
 // One search across the apps: photos (by what is in them, and album names), mail, messages, and
 // files (names and the text of documents). Each app answers a few of its best; the web app shows
-// them together and leads into each app's own search for more. See "Search" in PLAN.md.
+// them together and leads into each app's own search for more. See "Search and AI" in PLAN.md.
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";

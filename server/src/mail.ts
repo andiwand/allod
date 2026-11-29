@@ -71,7 +71,7 @@ export function mailRoutes(
     if (lib.app !== "mail") throw new HttpError(404, "no such mail archive");
     const mail = await ctx.mailLibrary(lib);
     let view: MailView | undefined;
-    if (mail.encrypts || mail.sealedCount().encrypted > 0) {
+    if (mail.encrypts || mail.hasSealed()) {
       const identity = ctx.keys.sessionIdentity(user, sessionOf(req));
       if (identity) view = await mail.unlock(identity);
     }

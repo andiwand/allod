@@ -1137,7 +1137,10 @@ export class MessageLibrary {
     const sealed = this.sealedDir(chat);
     if (sealed && (this.encrypts || (await isSealedChat(sealed))))
       return this.mergeSealed(sealed, chat, wanted, deleted, sourceId, moved);
-    if (this.encrypts) throw new Error("no key to name encrypted chats with");
+    if (this.encrypts)
+      throw new Error(
+        "this archive keeps its chats encrypted: import through the server (the web app), which names them",
+      );
     const folder = await this.chatFolder(chat);
     if (wanted.length === 0) {
       const exists = await stat(folder).then(
