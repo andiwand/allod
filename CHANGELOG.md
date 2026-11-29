@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 — 2026-11-29
 
 - **Calendars and contacts from iCloud** (and Fastmail, Nextcloud, any CalDAV or CardDAV
   server): Calendar or Contacts → Accounts, with an app password. They are copied in and kept
