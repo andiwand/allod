@@ -9,8 +9,13 @@ import { join } from "node:path";
 export interface Vision {
   /** Which model made the vectors: vectors of different models can't be compared. */
   readonly model: string;
-  /** A picture (a file path): its score per tag (0 to 1) and its vector (unit length). */
-  look(image: string): Promise<{ scores: Record<string, number>; vector: Float32Array }>;
+  /**
+   * A picture (a file path, or its bytes: a decrypted thumbnail, held in memory only): its score
+   * per tag (0 to 1) and its vector (unit length).
+   */
+  look(
+    image: string | Uint8Array,
+  ): Promise<{ scores: Record<string, number>; vector: Float32Array }>;
   /** A search phrase's vector (unit length), comparable with pictures' vectors. */
   text(query: string): Promise<Float32Array>;
 }
@@ -72,7 +77,7 @@ export function clipVision(configDir: string): Vision {
     | Promise<{
         model: Model;
         tokens: (texts: string[]) => Record<string, unknown>;
-        pixels: (path: string) => Promise<Record<string, unknown>>;
+        pixels: (image: string | Uint8Array) => Promise<Record<string, unknown>>;
         blank: Record<string, unknown>;
       }>
     | undefined;
@@ -85,8 +90,12 @@ export function clipVision(configDir: string): Vision {
         t.AutoTokenizer.from_pretrained(MODEL),
         t.AutoProcessor.from_pretrained(MODEL),
       ]);
-      const pixels = async (path: string) =>
-        (await processor(await t.RawImage.read(path))) as Record<string, unknown>;
+      const pixels = async (image: string | Uint8Array) =>
+        (await processor(
+          typeof image === "string"
+            ? await t.RawImage.read(image)
+            : await t.RawImage.fromBlob(new Blob([image as Uint8Array<ArrayBuffer>])),
+        )) as Record<string, unknown>;
       const blank = (await processor(
         new t.RawImage(new Uint8ClampedArray(224 * 224 * 3), 224, 224, 3),
       )) as Record<string, unknown>;

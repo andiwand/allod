@@ -37,8 +37,9 @@ beforeAll(async () => {
     dataDir: join(work, "data"),
     vision: {
       model: "fake",
-      look: async () => ({ scores: {}, vector: new Float32Array(8) }),
-      text: async () => new Float32Array(8),
+      // Sees people in every picture; every phrase means the same.
+      look: async () => ({ scores: { people: 0.9 }, vector: new Float32Array([1, 0, 0, 0]) }),
+      text: async () => new Float32Array([1, 0, 0, 0]),
     },
     webDir: join(work, "no-web"),
     log: (line) => logs.push(line),
@@ -363,6 +364,52 @@ describe("encryption in Photos", () => {
       expect(d.record.albums).not.toContain("Summer trip");
     }
     expect(found).toBe(1);
+  });
+
+  it("looks at encrypted photos while the server holds the key: tags and search vectors, encrypted", async () => {
+    expect((await call("POST", `/api/photos/${lib}/encrypted-look`)).status).toBe(423);
+    await call("POST", "/api/keys/session", { identity: pair.identity });
+    expect((await call("POST", `/api/photos/${lib}/encrypted-look`)).data.started).toBe(true);
+    const listed = (await call("GET", `/api/photos/${lib}/encrypted`)).data.items as {
+      id: string;
+    }[];
+    const details = async (id: string) =>
+      JSON.parse(
+        new TextDecoder().decode(
+          await decryptBytes(
+            pair.identity,
+            (await call("GET", `/api/photos/${lib}/encrypted/${id}/json`)).bytes,
+          ),
+        ),
+      );
+    let looked:
+      | { record: { tags: string[] }; look?: { model: string; vector: string } }
+      | undefined;
+    for (let i = 0; i < 100 && !looked?.look; i++) {
+      for (const { id } of listed) {
+        const d = await details(id);
+        if (d.look) looked = d;
+      }
+      if (!looked?.look) await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(looked?.record.tags).toContain("people");
+    expect(looked?.look?.model).toBe("fake");
+    expect(Buffer.from(looked?.look?.vector ?? "", "base64")[0]).toBe(127);
+    // Searching sends the words' vector for the browser to compare.
+    const search = await call("GET", `/api/photos/${lib}/search?q=people`);
+    expect((search.data.query as { model: string }).model).toBe("fake");
+    await call("DELETE", "/api/keys/session");
+  });
+
+  it("opens a library's encrypted photos without the app, under the names they came with", async () => {
+    const { openSealedTree } = await import("../src/seal-open.ts");
+    const out = join(work, "opened");
+    const summary = await openSealedTree(join(root, "encrypted"), out, pair.identity);
+    const names = await readdir(out);
+    expect(names).toContain("beach.jpg");
+    expect(names).toContain("lake.jpg");
+    expect(names.some((n) => n.endsWith(".age"))).toBe(false);
+    expect(summary.decrypted).toBe(names.length);
   });
 
   it("keeps the browser's index, album names, and deletes an encrypted photo", async () => {

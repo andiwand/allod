@@ -52,6 +52,7 @@ import { keyRoutes, sessionIdOf } from "./keys.ts";
 import { mailRoutes } from "./mail.ts";
 import { photosEncryptionRoutes } from "./photos-encryption.ts";
 import { searchRoutes } from "./search.ts";
+import { sharingRoutes } from "./sharing.ts";
 import { type App, type Role, StateError, type User, verifyPassword } from "./state.ts";
 import { BROWSER_IMAGE, previewTools, thumbnail } from "./thumbs.ts";
 import { diskSpace } from "./usage.ts";
@@ -257,6 +258,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   mailRoutes(router, ctx, userOf);
   zipRoutes(router, userOf);
   searchRoutes(router, ctx, userOf);
+  sharingRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
   filesEncryptionRoutes(router, ctx, userOf);
   photosEncryptionRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
 
@@ -481,10 +483,27 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const { photos: library } = await photos(req);
     const q = (req.query.get("q") ?? "").trim().slice(0, 200);
     const coverage = library.searchable(ctx.vision.model);
-    if (!q || coverage.vectors === 0) return { items: [], coverage };
+    if (!q) return { items: [], coverage };
+    // Encrypted photos that were looked at carry their vector in their encrypted details: the
+    // browser compares them with the words' vector, which is sent along (it says only the words).
+    const encrypted = (await library.encrypted.count()) > 0;
+    if (coverage.vectors === 0 && !encrypted) return { items: [], coverage };
     const query = await ctx.vision.text(q);
-    const hits = library.search(query, ctx.vision.model);
-    return { items: hits.map((h) => h.item), coverage };
+    const hits = coverage.vectors ? library.search(query, ctx.vision.model) : [];
+    return {
+      items: hits.map((h) => h.item),
+      coverage,
+      ...(encrypted
+        ? {
+            query: {
+              model: ctx.vision.model,
+              vector: Buffer.from(query.buffer, query.byteOffset, query.byteLength).toString(
+                "base64",
+              ),
+            },
+          }
+        : {}),
+    };
   });
 
   /** The date the user knows for photos ("2016-07-12" or "2016-07-12T14:30", local time). */

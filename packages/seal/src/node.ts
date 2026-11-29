@@ -3,13 +3,13 @@
 // here: encrypted files are written as they are encrypted (a part file, then renamed), names
 // lines are sealed before they are written.
 
-import { constants, createWriteStream } from "node:fs";
+import { constants, createReadStream, createWriteStream } from "node:fs";
 import { mkdir, open, readdir, readFile, rename, rm, stat } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { SealError } from "./errors.ts";
-import { encryptStream } from "./files.ts";
+import { decryptStream, encryptStream } from "./files.ts";
 import {
   type EntryKey,
   formatNameLine,
@@ -478,4 +478,67 @@ export class ArrivalSealer {
       throw new SealError("place", "That folder isn't in this place.");
     return dir;
   }
+}
+
+// ---------- sharing: who a place is encrypted for ----------
+
+export interface ResealSummary {
+  /** Encrypted files written again for the new recipients. */
+  resealed: number;
+  /** Encrypted files this identity can't open (someone else's): left as they are. */
+  skipped: number;
+}
+
+/**
+ * Encrypts every encrypted file of a place again, for `recipients` (someone added, or someone
+ * taken out): the files themselves, entry keys (so names follow), thumbnails, indexes, the bin.
+ * Each is decrypted and encrypted as a stream, written beside it and put in its place. Then the
+ * place's recipients.txt names them. Stops between files when `stop()` says so.
+ */
+export async function resealPlace(
+  place: string,
+  identity: string,
+  recipients: readonly RecipientEntry[],
+  options: { stop?: () => boolean; onProgress?: (done: number) => void } = {},
+): Promise<ResealSummary> {
+  const list = recipients.map((r) => r.recipient);
+  if (!list.length) throw new SealError("recipients", "There is nobody to encrypt for.");
+  // New arrivals are encrypted for the new list from now on.
+  await writeRecipients(place, recipients);
+  const summary: ResealSummary = { resealed: 0, skipped: 0 };
+  const walk = async (dir: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const e of entries) {
+      if (options.stop?.()) return;
+      const abs = join(dir, e.name);
+      if (e.isDirectory()) {
+        await walk(abs);
+        continue;
+      }
+      // Only what Allod encrypted (an id for a name, an entry key, a photo's parts, the index):
+      // an age file of the user's own in the folder stays as it is.
+      const allods =
+        /^[a-z2-7]{26}(\.(json|s|l))?\.age$/.test(e.name) ||
+        (basename(dir) === KEYS_DIR && e.name.endsWith(".age")) ||
+        (e.name === "index.age" && basename(dir) === "encrypted");
+      if (!e.isFile() || !allods) continue;
+      const tmp = join(dir, `.${e.name}.${process.pid}.reseal`);
+      try {
+        const plain = await decryptStream(
+          identity,
+          Readable.toWeb(createReadStream(abs)) as ReadableStream<Uint8Array>,
+        );
+        const sealed = await encryptStream(list, plain);
+        await pipeline(Readable.fromWeb(sealed as never), createWriteStream(tmp, { flags: "wx" }));
+        await rename(tmp, abs);
+        summary.resealed++;
+        options.onProgress?.(summary.resealed);
+      } catch {
+        await rm(tmp, { force: true });
+        summary.skipped++;
+      }
+    }
+  };
+  await walk(resolve(place));
+  return summary;
 }

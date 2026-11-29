@@ -8,9 +8,10 @@ import {
   type EncryptedPart,
   encryptsEverything,
   type PhotoLibrary,
+  SURE,
   saveConfig,
 } from "@allod/photos-server";
-import { isId } from "@allod/seal";
+import { encryptBytes, isId } from "@allod/seal";
 import { appendName, readEntryKey, readNames, writeAtomic, writeEntryKey } from "@allod/seal/node";
 import type { Context } from "./context.ts";
 import { decryptToMemory, sendDecrypted, serverKey } from "./decrypt.ts";
@@ -22,6 +23,74 @@ const looksLikeAge = (bytes: Uint8Array) =>
   new TextDecoder().decode(bytes.subarray(0, 22)) === "age-encryption.org/v1\n";
 const fromB64 = (value: unknown): Uint8Array | undefined =>
   typeof value === "string" && value ? new Uint8Array(Buffer.from(value, "base64")) : undefined;
+
+/** Libraries whose encrypted photos are being looked at now (one run each). */
+const looking = new Set<string>();
+
+/**
+ * Looks at encrypted photos with the model while the session's key is on the server: each one's
+ * large thumbnail is decrypted in memory, looked at, and its tags and search vector written into
+ * its encrypted details. Stops when the session's key is forgotten (lock, sign-out, 30 minutes).
+ */
+async function lookAtEncrypted(
+  ctx: Context,
+  library: PhotoLibrary,
+  key: () => string | undefined,
+): Promise<number> {
+  if (looking.has(library.root)) return 0;
+  looking.add(library.root);
+  let looked = 0;
+  try {
+    const recipients = await library.encrypted.recipients();
+    for (const { id } of await library.encrypted.list()) {
+      const identity = key();
+      if (!identity) break;
+      try {
+        const details = JSON.parse(
+          new TextDecoder().decode(
+            await decryptToMemory(library.encrypted.path(id, "json"), identity, 4 << 20),
+          ),
+        ) as {
+          kind?: string;
+          look?: { model: string };
+          record?: { tags?: string[]; tagScores?: Record<string, number>; tagsRejected?: string[] };
+        };
+        if (!details.record || details.kind === "video" || details.look?.model === ctx.vision.model)
+          continue;
+        const thumb = await decryptToMemory(
+          library.encrypted.path(id, "l"),
+          identity,
+          32 << 20,
+        ).catch(() => decryptToMemory(library.encrypted.path(id, "s"), identity, 32 << 20));
+        const { scores, vector } = await ctx.vision.look(thumb);
+        const rejected = new Set(details.record.tagsRejected ?? []);
+        const sure = Object.entries(scores)
+          .filter(([tag, score]) => score >= SURE && !rejected.has(tag))
+          .map(([tag]) => tag);
+        details.record.tagScores = scores;
+        details.record.tags = [...new Set([...(details.record.tags ?? []), ...sure])];
+        // As plain photos keep theirs: int8, 127 for 1.
+        const q = new Int8Array(vector.length);
+        for (let i = 0; i < vector.length; i++)
+          q[i] = Math.max(-127, Math.min(127, Math.round((vector[i] as number) * 127)));
+        details.look = {
+          model: ctx.vision.model,
+          vector: Buffer.from(q.buffer).toString("base64"),
+        } as never;
+        await library.encrypted.putDetails(
+          id,
+          await encryptBytes(recipients, JSON.stringify(details)),
+        );
+        looked++;
+      } catch {
+        // A photo that can't be looked at (damaged, no thumbnail) is left as it is.
+      }
+    }
+  } finally {
+    looking.delete(library.root);
+  }
+  return looked;
+}
 
 export function photosEncryptionRoutes(
   router: Router,
@@ -129,6 +198,22 @@ export function photosEncryptionRoutes(
       options,
     );
     return { job };
+  });
+
+  /**
+   * Looks at encrypted photos (tags, search by text) while the server holds the session's key;
+   * in the background. Answers at once.
+   */
+  router.post("/api/photos/:id/encrypted-look", async (req) => {
+    const { user, library } = await open(req, true);
+    const session = sessionOf(req);
+    serverKey(ctx, user, session);
+    const running = looking.has(library.root);
+    if (!running)
+      void lookAtEncrypted(ctx, library, () => ctx.keys.sessionIdentity(user, session)).catch(
+        () => {},
+      );
+    return { started: !running };
   });
 
   /** The encrypted photos there are, and when the browser's index of them last changed. */

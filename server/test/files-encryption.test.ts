@@ -478,6 +478,103 @@ describe("encryption in Files", () => {
     expect(await readFile(join(files, "plain.txt"), "utf8")).toBe("plain");
   });
 
+  it("opens the folder without the app: a plain copy with the names", async () => {
+    const { openSealedTree } = await import("../src/seal-open.ts");
+    const out = join(work, "opened");
+    const summary = await openSealedTree(files, out, pair.identity);
+    expect(summary.failed).toEqual([]);
+    expect(summary.decrypted).toBeGreaterThanOrEqual(2);
+    expect(await readFile(join(out, "Private", "notes.txt"), "utf8")).toBe("plain notes");
+    expect(await readFile(join(out, "Private", "Camera", "IMG_1.jpg"), "utf8")).toBe(
+      "camera bytes",
+    );
+    expect(await readFile(join(out, "open.txt"), "utf8")).toBe("open");
+    // Hidden files (keys, names, the bin) stay behind.
+    expect((await readdir(out)).filter((n) => n.startsWith("."))).toEqual([]);
+    // Another key opens nothing, and says so.
+    const stranger = await keyPairFromWords(newRecoveryWords());
+    const other = await openSealedTree(files, join(work, "opened-2"), stranger.identity);
+    expect(other.decrypted).toBe(0);
+    expect(other.failed.length).toBeGreaterThan(0);
+  });
+
+  it("shares what is encrypted with another person, and takes it back", async () => {
+    // Ben may see Anna's folder, and has keys of his own.
+    await admin.call("POST", "/api/admin/users", {
+      username: "ben",
+      password: "ben password",
+      displayName: "Ben",
+    });
+    const users = (await admin.call("GET", "/api/admin/users")).data.users as {
+      id: number;
+      username: string;
+    }[];
+    const benId = users.find((u) => u.username === "ben")?.id;
+    await admin.call("PUT", `/api/admin/libraries/${place}/members`, {
+      userId: benId,
+      role: "read",
+    });
+    const ben = new Browser();
+    await ben.call("POST", "/api/login", { username: "ben", password: "ben password" });
+    const benKeys = await keyPairFromWords(newRecoveryWords());
+    const locked = await lockIdentity(benKeys.identity, "ben passphrase!", { workFactor: 10 });
+    await ben.call("PUT", "/api/keys", {
+      recipient: benKeys.recipient,
+      identity: Buffer.from(locked).toString("base64"),
+    });
+
+    const before = (await anna.call("GET", `/api/sharing/${place}`)).data;
+    expect(before.canChange).toBe(true);
+    expect(before.people).toContainEqual(
+      expect.objectContaining({ username: "ben", hasKeys: true, included: false }),
+    );
+    expect((await ben.call("POST", `/api/sharing/${place}`, { usernames: ["ben"] })).status).toBe(
+      403,
+    );
+    // Needs the key on the server: everything is encrypted again.
+    expect((await anna.call("POST", `/api/sharing/${place}`, { usernames: ["ben"] })).status).toBe(
+      423,
+    );
+    await anna.call("POST", "/api/keys/session", { identity: pair.identity });
+    expect((await anna.call("POST", `/api/sharing/${place}`, { usernames: ["ben"] })).status).toBe(
+      200,
+    );
+    const settled = async () => {
+      for (let i = 0; i < 200; i++) {
+        const s = (await anna.call("GET", `/api/sharing/${place}`)).data;
+        if (!s.busy) return s;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error("still busy");
+    };
+    const after = await settled();
+    expect(after.people).toContainEqual(
+      expect.objectContaining({ username: "ben", included: true }),
+    );
+    // Ben opens a file and its name, with his own key.
+    const e = (await list("Private")).entries.find((x) => x.encrypted && !x.dir) as {
+      path: string;
+      encrypted: NameLine;
+    };
+    const raw = await ben.raw("GET", `/api/files/${place}/file?path=${encodeURIComponent(e.path)}`);
+    const plain = await decryptBytes(benKeys.identity, new Uint8Array(await raw.arrayBuffer()));
+    expect(plain.length).toBeGreaterThan(0);
+    const keyFile = await ben.raw("GET", `/api/files/${place}/key/${e.encrypted.k}`);
+    const key = await openEntryKey(benKeys.identity, new Uint8Array(await keyFile.arrayBuffer()));
+    expect(openName(key, e.encrypted).name.length).toBeGreaterThan(0);
+    // Taken out again: what is there is encrypted without him.
+    await anna.call("POST", `/api/sharing/${place}`, { usernames: [] });
+    await settled();
+    const again = await ben.raw(
+      "GET",
+      `/api/files/${place}/file?path=${encodeURIComponent(e.path)}`,
+    );
+    await expect(
+      decryptBytes(benKeys.identity, new Uint8Array(await again.arrayBuffer())),
+    ).rejects.toThrow();
+    await anna.call("DELETE", "/api/keys/session");
+  });
+
   it("turns the rule off: what is encrypted stays so, what comes now stays plain", async () => {
     const off = await anna.call("POST", `/api/files/${place}/encryption`, {
       path: "Private",

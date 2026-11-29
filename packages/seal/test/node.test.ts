@@ -235,3 +235,45 @@ describe("encrypting on arrival", () => {
     expect(left).toEqual([]);
   });
 });
+
+describe("sharing a place", () => {
+  it("encrypts what Allod encrypted again for a new list, and leaves other age files alone", async () => {
+    const { resealPlace, readRecipients } = await import("../src/node.ts");
+    const { decryptBytes, encryptBytes, keyPairFromWords, newRecoveryWords } = await import(
+      "../src/index.ts"
+    );
+    const { mkdtemp, mkdir, readFile, writeFile, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const anna = await keyPairFromWords(newRecoveryWords());
+    const ben = await keyPairFromWords(newRecoveryWords());
+    const place = await mkdtemp(join(tmpdir(), "allod-reseal-"));
+    try {
+      await mkdir(join(place, ".allod-keys"));
+      const id = "abcdefghijklmnopqrstuvwxyz";
+      await writeFile(join(place, `${id}.age`), await encryptBytes([anna.recipient], "trip"));
+      await writeFile(
+        join(place, ".allod-keys", "k.age"),
+        await encryptBytes([anna.recipient], "key"),
+      );
+      await writeFile(join(place, "mine.age"), await encryptBytes([anna.recipient], "own"));
+      const r = await resealPlace(place, anna.identity, [
+        { recipient: anna.recipient, comment: "anna" },
+        { recipient: ben.recipient, comment: "ben" },
+      ]);
+      expect(r).toEqual({ resealed: 2, skipped: 0 });
+      const text = async (p: string, who: string) =>
+        new TextDecoder().decode(await decryptBytes(who, new Uint8Array(await readFile(p))));
+      expect(await text(join(place, `${id}.age`), ben.identity)).toBe("trip");
+      expect(await text(join(place, ".allod-keys", "k.age"), ben.identity)).toBe("key");
+      await expect(text(join(place, "mine.age"), ben.identity)).rejects.toThrow();
+      expect((await readRecipients(place)).map((x) => x.comment)).toEqual(["anna", "ben"]);
+      // Taken out again: only anna.
+      await resealPlace(place, anna.identity, [{ recipient: anna.recipient, comment: "anna" }]);
+      await expect(text(join(place, `${id}.age`), ben.identity)).rejects.toThrow();
+      expect(await text(join(place, `${id}.age`), anna.identity)).toBe("trip");
+    } finally {
+      await rm(place, { recursive: true, force: true });
+    }
+  });
+});

@@ -103,7 +103,10 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 - Files: folder rules, encrypting in the browser while uploading, WebDAV and plain uploads
   encrypted on arrival, names encrypted, Encrypt/Decrypt, the bin keeps them encrypted.
 - Photos: library rule (imports encrypted on arrival with thumbnails), encrypting chosen
-  photos, albums or everything as a job, encrypted albums, timeline merged while unlocked.
+  photos, albums or everything as a job, encrypted albums, timeline merged while unlocked;
+  photos added encrypted in the browser; tags and search by text while the server holds the
+  key; copies found on the device.
+- Sharing with a library's people (everything encrypted again for them); `allod seal open`.
 
 **Server and web app**
 - Accounts with quotas, own and shared libraries with read/write members, admin pages.
@@ -127,17 +130,16 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 
 Next, in this order:
 
-1. **Encryption, further:** the open items under "Privacy from the server's admin".
-2. **Documents, further:** the text of documents for search; light editing and saving.
-3. **Mail, further:** flags pushed back and IMAP IDLE; Gmail over OAuth; deletes mirrored by
+1. **Documents, further:** the text of documents for search; light editing and saving.
+2. **Mail, further:** flags pushed back and IMAP IDLE; Gmail over OAuth; deletes mirrored by
    choice; restore with IMAP `APPEND`; `.eml` and `.pst` imports. Then asking questions (LLM
    slot) and the MCP server.
-4. **Calendar + Contacts:** `.ics` per item, vCard 4 per contact; CalDAV/CardDAV so phones and
+3. **Calendar + Contacts:** `.ics` per item, vCard 4 per contact; CalDAV/CardDAV so phones and
    Thunderbird work as clients; import from Google APIs or Takeout.
-5. **Notes:** Markdown with front matter, attachments next to the note, Keep import. One writer
+4. **Notes:** Markdown with front matter, attachments next to the note, Keep import. One writer
    at a time first; CRDT later.
-6. **More messengers:** voice-message transcripts, Signal Android backup, iMessage (`chat.db`).
-7. **Native phone app** (Swift, Kotlin): camera-roll backup as a push source.
+5. **More messengers:** voice-message transcripts, Signal Android backup, iMessage (`chat.db`).
+6. **Native phone app** (Swift, Kotlin): camera-roll backup as a push source.
 
 Parked, to think about again: Google Photos and iCloud kept in sync continuously (beyond
 Takeout), push sources and the browser extension (see "Sources" under Architecture and
@@ -199,16 +201,11 @@ Search is part of every app; models make it better.
 
 Built; see "Encryption" under Done and [spec/encryption.md](spec/encryption.md). Open:
 
-- Tags and search by text for encrypted photos, made while the server holds the session's key
-  (in memory, never in a job stored on disk).
-- Copies among encrypted photos: found by the sha256 in their details, in the browser.
-- Encrypting photo uploads in the browser (now encrypted on arrival by the server).
-- `allod seal open`: a plain copy of an encrypted tree, without the app.
-- Sharing encrypted items with other users (their recipients; new keys when someone leaves).
+- Mail and Messages: encrypted archives, accounts and chats; their search needs an index made
+  on the devices, or in the server's memory only while it holds the key.
 - Phone and desktop apps, which close the web app's weak spot (its code comes from the server).
 - WebDAV backup apps that compare names may upload again after the hour the server answers for
   an encrypted arrival.
-- Mail and Messages: encrypted archives, accounts and chats; search for them in the browser.
 
 ## Technology
 

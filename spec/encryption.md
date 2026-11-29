@@ -85,6 +85,16 @@ Planned parts are marked as such.
 - **Reading without Allod:** `allod seal open <folder> --identity key.txt` writes a plain copy
   of an encrypted tree (planned: also a short script in `spec/` for anyone without Allod).
 
+## Sharing
+
+- Who a library's encrypted things are encrypted for is its `recipients.txt`. The owner (or an
+  admin, for a library nobody owns) chooses among its people who have keys ("Who can open
+  them"; `GET/POST /api/sharing/:id`). A change encrypts everything Allod encrypted there again
+  (entry keys too, so names follow; photos' details, thumbnails and the index; the bin), as
+  streams, on the server while it holds the session's key; it stops if the key is forgotten.
+  Age files of the user's own in a folder are left alone.
+- Someone taken out may have kept what they opened before; the app says so.
+
 ## Recipients
 
 - A place (a user's own folder, a Photos library, a Mail or Messages archive, a Files library)
@@ -208,14 +218,19 @@ Chosen when unlocking, remembered per device; the browser is the default.
   An encrypted photo in a plain album is shown in it only while unlocked.
 - **The rule for what comes in** is library-wide (`[encryption] everything = true` in
   `allod.toml`): an album rule would need the server to find an encrypted album by its name.
-- **Tags and search by text** don't look at encrypted photos yet (planned: while the server
-  holds the key, see "Decrypting in the browser or on the server").
+- **Tags and search by text:** while the server holds the session's key, it looks at the
+  encrypted photos not looked at yet (`POST /api/photos/:id/encrypted-look`, in the background,
+  in memory; it stops when the key is forgotten): each one's large thumbnail is decrypted and
+  looked at, and its tags and search vector (int8, as plain photos keep theirs) go into its
+  encrypted details as `look: {model, vector}`. A search sends the words' vector along; the
+  browser compares it with the encrypted photos' vectors from its index.
 - **Copies:** an import into a library that encrypts can't see encrypted photos, so a second
-  import of the same photo is encrypted again (planned: the browser finds such copies by the
-  sha256 in their details and removes them).
-- **Not yet:** encrypting photos in the browser as they are uploaded (they are encrypted by
-  the server as they arrive; to keep a file from ever reaching the server plain, use an
-  encrypted folder in Files); dates fixed or stacks changed on encrypted photos.
+  import of the same photo is encrypted again; the browser finds such copies by the sha256 in
+  their details and keeps the first, with the albums of all.
+- **Added in the browser:** photos can be added encrypted on the device: the browser reads the
+  capture time (a JPEG's EXIF; others wait in undated), the size, makes the thumbnails on a
+  canvas and the hash, and sends only encrypted files (`POST /api/photos/:id/encrypted`).
+- **Not yet:** dates fixed or stacks changed on encrypted photos.
 
 ## Imports
 
@@ -239,13 +254,9 @@ Chosen when unlocking, remembered per device; the browser is the default.
 
 ## Open points
 
-- Tags and search by text for encrypted photos, made while the server holds the session's key
-  (in memory, never in a job stored on disk), written into their encrypted details.
-- Copies among encrypted photos: found by the sha256 in their details, in the browser.
-- Encrypting photo uploads in the browser (they are encrypted on arrival by the server now).
-- `allod seal open`: a plain copy of an encrypted tree, without the app.
-- Sharing encrypted items with other users.
 - Phone and desktop apps, which close the web app's weak spot.
 - A WebDAV backup app that compares names sees encrypted names it doesn't know and may upload
   again after the hour the server answers for them (it costs traffic and a copy).
-- Mail and Messages: encrypted archives, accounts and chats; search for them in the browser.
+- Mail and Messages: their search indexes are made on the server from what the messages say;
+  encrypting them needs an index made and kept on the devices (or in the server's memory only
+  while it holds the key). A design of its own.

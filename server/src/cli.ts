@@ -1,7 +1,7 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 // The Allod command line: the server, its users, and imports into Photos, Messages and Mail.
 
-import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { accountFolder, MailLibrary } from "@allod/mail-server";
@@ -44,6 +44,15 @@ ${pc.bold("Usage")}
   allod mail import mbox <file or folder>... --library <folder> [--account <name>]
   allod mail sync --library <folder> --account <name> [--host … --user …]
   allod mail reindex --library <folder>
+  allod seal open <folder> --out <new folder> [--identity <key file> | --locked <identity.age>]
+
+${pc.bold("Seal")}
+  open: a plain copy of a folder with encrypted things in it (a place of Files, a Photos
+  library), without the app: encrypted files and folders under their own names, encrypted
+  photos under the names they came with. The folder itself is not changed. The key comes from
+  --identity (a file with AGE-SECRET-KEY-PQ-1…), from --locked (users/<name>/.allod-keys/
+  identity.age, with the passphrase from ALLOD_PASSPHRASE or a prompt), or else from your 24
+  recovery words (ALLOD_RECOVERY_WORDS or a prompt).
 
 ${pc.bold("Serve")}
   Runs the Allod server with its web app: photos, messages, imports, users.
@@ -454,6 +463,53 @@ async function prompt(question: string): Promise<string> {
   }
 }
 
+/** `allod seal open`: a plain copy of a folder with encrypted things in it. */
+async function sealOpen(args: string[]): Promise<void> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      out: { type: "string" },
+      identity: { type: "string" },
+      locked: { type: "string" },
+    },
+  });
+  const from = positionals[0];
+  if (!from || !values.out) fail("allod seal open <folder> --out <new folder>");
+  if (existsSync(values.out) && readdirSync(values.out).length)
+    fail(`${values.out} isn't empty; give a new folder`);
+  const { keyPairFromWords, unlockIdentity } = await import("@allod/seal");
+  let identity: string;
+  try {
+    if (values.identity) {
+      identity =
+        /AGE-SECRET-KEY-PQ-1[0-9A-Z]+/.exec(readFileSync(values.identity, "utf8"))?.[0] ??
+        fail(`no AGE-SECRET-KEY-PQ-1… in ${values.identity}`);
+    } else if (values.locked) {
+      const passphrase = process.env.ALLOD_PASSPHRASE ?? (await prompt("Passphrase: "));
+      identity = await unlockIdentity(new Uint8Array(readFileSync(values.locked)), passphrase);
+    } else {
+      const words = process.env.ALLOD_RECOVERY_WORDS ?? (await prompt("Your 24 recovery words: "));
+      identity = (await keyPairFromWords(words)).identity;
+    }
+  } catch (error) {
+    fail((error as Error).message);
+  }
+  const { openSealedTree } = await import("./seal-open.ts");
+  const started = Date.now();
+  const summary = await openSealedTree(from, values.out, identity);
+  process.stdout.write(
+    `${pc.green("✓")} ${plural(summary.decrypted, "file")} decrypted, ${plural(summary.copied, "plain file")} copied into ${pc.cyan(values.out)} in ${duration(Date.now() - started)}\n`,
+  );
+  if (summary.failed.length) {
+    process.stdout.write(
+      `${pc.yellow("!")} ${plural(summary.failed.length, "thing")} didn't open with this key:\n`,
+    );
+    for (const f of summary.failed.slice(0, 20)) process.stdout.write(`  ${f}\n`);
+    process.exitCode = 1;
+  }
+}
+
 /** A folder of chat exports (.zip) stands for each of them; an unpacked export stays as it is. */
 function expandChatExports(paths: string[]): string[] {
   return paths.flatMap((path) => {
@@ -817,6 +873,7 @@ async function main(argv: string[]): Promise<void> {
     return importPlainFiles(rest.slice(1));
   }
   if (app === "serve") return serveCommand(argv.slice(1));
+  if (app === "seal" && command === "open") return sealOpen(rest);
   if (app === "mail") return mailCommand(command, rest);
   if (app === "users") return usersCommand(argv.slice(1));
   if (app === "messages" && command === "import" && rest[0] === "whatsapp") {

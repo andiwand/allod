@@ -9,6 +9,7 @@ export { default as EncryptionSection } from "./seal/EncryptionSection.svelte";
 export type { KeyringState, SealMode } from "./seal/keyring.ts";
 export { default as LockButton } from "./seal/LockButton.svelte";
 export { default as SetUpEncryption } from "./seal/SetUp.svelte";
+export { default as Sharing } from "./seal/Sharing.svelte";
 export {
   changePassphrase,
   decryptsOnServer,

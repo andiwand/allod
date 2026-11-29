@@ -22,6 +22,7 @@ import {
   post,
   qs,
   requireUnlock,
+  Sharing,
   saveBlob,
   seal,
   type UploadInfo,
@@ -153,6 +154,9 @@ async function removeChosen() {
   choosing = false;
   chosen = [];
 }
+
+/** The dialog of who can open encrypted things here. */
+let sharing = $state(false);
 
 /** On a phone: the row whose other actions are shown. */
 let acting: Entry | undefined = $state();
@@ -893,6 +897,7 @@ const daysLeft = (i: BinItem, days: number) =>
             {#if encryption.rule !== null}
               <span class="chip locked"><Icon name="lock" size={14} /> {encryption.rule === path ? "Encrypts what comes in" : "Encrypted, like the folder above"}</span>
               {#if writable && encryption.rule === path}<button class="link" onclick={() => setRule(false)}>Stop encrypting</button>{/if}
+              {#if place?.shared || encryption.recipients.length > 1}<button class="link" onclick={() => (sharing = true)}>Who can open them</button>{/if}
             {:else if writable}
               <button class="link" onclick={() => (ruling = { also: true })}><Icon name="lock" size={14} /> Encrypt what comes into this folder</button>
             {/if}
@@ -1106,6 +1111,8 @@ const daysLeft = (i: BinItem, days: number) =>
     </div>
   {/if}
 </Dialog>
+
+{#if place}<Sharing library={place.id} bind:open={sharing} />{/if}
 
 <Dialog bind:open={making} title="New folder" width={400}>
   <form id="mk" onsubmit={(e) => { e.preventDefault(); makeFolder(); }}>

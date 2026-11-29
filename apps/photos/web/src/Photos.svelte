@@ -13,6 +13,7 @@ import {
   post,
   put,
   requireUnlock,
+  Sharing,
   saveBlob,
   seal,
   sealIdentity,
@@ -21,15 +22,18 @@ import {
   zipBlob,
 } from "@allod/web-ui";
 import { untrack } from "svelte";
+import { addEncrypted } from "./add-encrypted.ts";
 import {
   encrypted,
   encryptedAlbumName,
+  encryptedHashes,
   encryptedPhoto,
   forgetEncrypted,
   isEncryptedPath,
   loadEncrypted,
   moveIntoAlbum,
   sealAlbumName,
+  unlooked,
 } from "./encrypted.svelte.ts";
 import Gallery from "./Gallery.svelte";
 import Review from "./Review.svelte";
@@ -143,6 +147,18 @@ $effect(() => {
   });
 });
 
+// While the server holds the key, it looks at encrypted photos not looked at yet (tags, search
+// by text), once per library and page.
+let askedToLook = 0;
+$effect(() => {
+  void encrypted.version;
+  const id = library.id;
+  if (!canWrite || askedToLook === id || !decryptsOnServer()) return;
+  if (untrack(() => unlooked()) === 0) return;
+  askedToLook = id;
+  post(`/api/photos/${id}/encrypted-look`).catch(() => {});
+});
+
 interface Encryption {
   everything: boolean;
   recipients: string[];
@@ -154,6 +170,7 @@ let encryption: Encryption | undefined = $state();
 let encrypting = $state("");
 let encryptError = $state("");
 let confirmAll = $state(false);
+let sharing = $state(false);
 
 async function openEncryption() {
   encryptionOpen = true;
@@ -198,6 +215,29 @@ async function encryptOnServer(body: Record<string, unknown>, what: string): Pro
     encryptError = (e as Error).message;
     error = encryptError;
     return false;
+  } finally {
+    encrypting = "";
+  }
+}
+
+/** Photos added encrypted on this device: nothing of them reaches the server plain. */
+let added = $state("");
+async function addHere(files: File[]) {
+  if (!files.length || !(await requireUnlock())) return;
+  encryptError = "";
+  added = "";
+  await loadEncrypted(library.id);
+  encrypting = `Encrypting ${plural(files.length, "photo")} here…`;
+  try {
+    const r = await addEncrypted(library.id, files, encryptedHashes(), (done, name) => {
+      encrypting = name ? `Encrypting ${done + 1} of ${files.length}: ${name}` : "";
+    });
+    added = `${plural(r.added, "photo")} added, encrypted${r.copies ? `; ${plural(r.copies, "copy", "copies")} of photos here left out` : ""}.`;
+    if (r.failed.length) encryptError = r.failed.slice(0, 3).join("; ");
+    await loadEncrypted(library.id);
+    await refresh();
+  } catch (e) {
+    encryptError = (e as Error).message;
   } finally {
     encrypting = "";
   }
@@ -549,10 +589,23 @@ async function rename() {
       {#if encryption.count}<strong>{plural(encryption.count, "photo")}</strong> {encryption.count === 1 ? "is" : "are"} encrypted here: only your key opens {encryption.count === 1 ? "it" : "them"}, on your device.{:else}Nothing is encrypted here yet.{/if}
       Encrypted photos show with a small lock, only while this device is unlocked.
     </p>
+    <p class="muted">Automatic tags and search by text look at encrypted photos only while you decrypt on the server (choose it when unlocking): the server looks at each one once, in its memory, and keeps what it saw encrypted with the photo.</p>
+    {#if library.ownerId === null || encryption.recipients.length > 1}
+      <button class="btn quiet small" onclick={() => { encryptionOpen = false; sharing = true; }}><Icon name="users" size={15} /> Who can open them</button>
+    {/if}
     <label class="check">
       <input type="checkbox" checked={encryption.everything} onchange={(e) => setEverything((e.currentTarget as HTMLInputElement).checked)} />
       <span><strong>Encrypt what comes in.</strong> Imports and phone backups into this library are encrypted as they arrive: the server sees each photo while it takes it in, and keeps only the encrypted copy and its encrypted thumbnails.</span>
     </label>
+    <div class="here">
+      <label class="btn ghost small">
+        <input class="sr-only" type="file" multiple accept="image/*,video/*" disabled={!!encrypting} onchange={(e) => { const i = e.currentTarget as HTMLInputElement; const f = [...(i.files ?? [])]; i.value = ""; addHere(f); }} />
+        <Icon name="upload" size={15} /> Add photos encrypted on this device…
+      </label>
+      <small class="muted">They never reach the server plain: their date, size and thumbnails are made here. A date is read from JPEGs; others wait in Undated until you give theirs.</small>
+      {#if encrypting}<small>{encrypting}</small>{/if}
+      {#if added}<small class="ok">{added}</small>{/if}
+    </div>
     {#if total > 0}
       {#if confirmAll}
         <div class="confirm">
@@ -575,6 +628,8 @@ async function rename() {
     <button class="btn" onclick={() => (encryptionOpen = false)}>Done</button>
   {/snippet}
 </Dialog>
+
+<Sharing library={library.id} bind:open={sharing} />
 
 <Dialog bind:open={confirmAlbum} title="Encrypt this album?" width={460}>
   <p>{album ? albumTitle(album) : ""} and its photos get encrypted: its name too. Only your key opens them, on your device. A photo that is in other albums too leaves those.</p>
@@ -816,5 +871,11 @@ async function rename() {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
+  }
+  .here {
+    display: grid;
+    gap: 6px;
+    justify-items: start;
+    margin: 0 0 16px;
   }
 </style>

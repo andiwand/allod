@@ -28,6 +28,8 @@ export interface EncryptedPhoto {
   type: string;
   size: number;
   record: PhotoRecord & { pair?: string; dateConfidence?: string; origin?: string; role?: string };
+  /** What the model saw (made while the server held the key): its search vector, int8. */
+  look?: { model: string; vector: string };
 }
 
 interface Listing {
@@ -169,6 +171,10 @@ async function load(library: number, gen: number): Promise<void> {
       } catch {}
     }
     if (stale()) return;
+    // The same photo encrypted twice (an import the server couldn't check against encrypted
+    // ones): the first one stays, with the albums of all; the others go.
+    if (await dropCopies(library, index)) changed = true;
+    if (stale()) return;
     photos.clear();
     for (const [id, { photo }] of Object.entries(index.photos)) photos.set(id, photo);
     encrypted.items = [...photos.values()].map(itemOf);
@@ -180,6 +186,55 @@ async function load(library: number, gen: number): Promise<void> {
   } finally {
     if (!stale()) encrypted.loading = false;
   }
+}
+
+/** Removes copies among encrypted photos (same content); answers whether any went. */
+async function dropCopies(library: number, index: IndexFile): Promise<boolean> {
+  const first = new Map<string, string>();
+  const copies: [keep: string, drop: string][] = [];
+  const order = Object.entries(index.photos).sort((a, b) =>
+    a[1].modified.localeCompare(b[1].modified),
+  );
+  for (const [id, { photo }] of order) {
+    const sha = photo.record.sha256;
+    if (!sha) continue;
+    const keep = first.get(sha);
+    if (keep) copies.push([keep, id]);
+    else first.set(sha, id);
+  }
+  if (!copies.length) return false;
+  let dropped = false;
+  for (const [keep, drop] of copies) {
+    const kept = index.photos[keep];
+    const gone = index.photos[drop];
+    if (!kept || !gone) continue;
+    const albums = [
+      ...new Set([...(kept.photo.record.albums ?? []), ...(gone.photo.record.albums ?? [])]),
+    ];
+    try {
+      if (albums.length !== (kept.photo.record.albums ?? []).length) {
+        const next = { ...kept.photo, record: { ...kept.photo.record, albums } };
+        const bytes = await encryptBytes(await encryptFor(library), JSON.stringify(next));
+        await put(`/api/photos/${library}/encrypted/${keep}/json`, { json: b64(bytes) });
+        kept.photo = next;
+      }
+      const res = await fetch(
+        `/api/photos/${library}/item?path=${encodeURIComponent(`encrypted/${drop}`)}`,
+        {
+          method: "DELETE",
+          headers: { "x-allod": "1" },
+          credentials: "same-origin",
+        },
+      );
+      if (!res.ok) continue;
+      delete index.photos[drop];
+      encrypted.count = Math.max(0, encrypted.count - 1);
+      dropped = true;
+    } catch {
+      // Someone who may only look: the copies stay until the owner unlocks.
+    }
+  }
+  return dropped;
 }
 
 let recipients: Promise<string[]> | undefined;
@@ -306,6 +361,45 @@ export function encryptedFor(query: {
       (!query.album || i.albums.includes(query.album)) &&
       (!query.tag || (i.tags ?? []).includes(query.tag)),
   );
+}
+
+const SEARCH_FLOOR = 0.24;
+const SEARCH_SPREAD = 0.06;
+
+/**
+ * Encrypted photos that look like a search's words: their vectors (in their details) against
+ * the words' vector the server sent, as the server ranks plain photos.
+ */
+export function encryptedMatches(query: { model: string; vector: string }): GalleryItem[] {
+  const q = Uint8Array.from(atob(query.vector), (c) => c.charCodeAt(0));
+  const words = new Float32Array(q.buffer, q.byteOffset, q.byteLength / 4);
+  const scored: { item: GalleryItem; score: number }[] = [];
+  for (const item of encryptedFor({})) {
+    const look = photos.get(idOf(item.path))?.look;
+    if (!look || look.model !== query.model) continue;
+    const bytes = Uint8Array.from(atob(look.vector), (c) => c.charCodeAt(0));
+    const v = new Int8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let dot = 0;
+    for (let i = 0; i < Math.min(v.length, words.length); i++)
+      dot += (v[i] as number) * (words[i] as number);
+    const score = dot / 127;
+    if (score >= SEARCH_FLOOR) scored.push({ item, score });
+  }
+  const best = Math.max(0, ...scored.map((s) => s.score));
+  return scored.filter((s) => s.score >= best - SEARCH_SPREAD).map((s) => s.item);
+}
+
+/** The hashes of the encrypted photos opened (to skip copies when adding more). */
+export function encryptedHashes(): Set<string> {
+  return new Set([...photos.values()].map((p) => p.record.sha256).filter(Boolean));
+}
+
+/** Encrypted photos the model hasn't looked at yet (to ask the server while it holds the key). */
+export function unlooked(model?: string): number {
+  let n = 0;
+  for (const p of photos.values())
+    if (p.kind === "photo" && (!p.look || (model && p.look.model !== model))) n++;
+  return n;
 }
 
 /** Forgets what was opened (on lock). */

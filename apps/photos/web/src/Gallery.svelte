@@ -2,7 +2,7 @@
 // A timeline of photos and videos: grouped by day, justified rows, more as you scroll.
 import { formatDateTime, formatDay, get, Icon, plural, qs } from "@allod/web-ui";
 import { untrack } from "svelte";
-import { encrypted, encryptedFor } from "./encrypted.svelte.ts";
+import { encrypted, encryptedFor, encryptedMatches } from "./encrypted.svelte.ts";
 import { justify, type Row } from "./layout.ts";
 import { type GalleryItem, thumbUrl } from "./types.ts";
 import Viewer from "./Viewer.svelte";
@@ -88,9 +88,14 @@ async function load(reset = false, before?: number) {
       const res = await get<{
         items: GalleryItem[];
         coverage: { vectors: number; photos: number };
+        query?: { model: string; vector: string };
       }>(`/api/photos/${library}/search${qs({ q: search })}`);
       if (gen !== generation) return;
-      items = res.items.sort((a, b) => b.sortMs - a.sortMs || (a.path < b.path ? 1 : -1));
+      // Encrypted photos are compared here, with the vectors in their encrypted details.
+      const sealed = res.query ? encryptedMatches(res.query) : [];
+      items = [...res.items, ...sealed].sort(
+        (a, b) => b.sortMs - a.sortMs || (a.path < b.path ? 1 : -1),
+      );
       done = true;
       onCoverage?.(res.coverage);
       return;
