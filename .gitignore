@@ -5,3 +5,8 @@
 
 # Local test data
 /data/
+
+# Dependencies and build output
+node_modules/
+dist/
+*.tsbuildinfo

@@ -1,0 +1,239 @@
+#!/usr/bin/env -S node --disable-warning=ExperimentalWarning
+// The Allod command line. For now: importing a Google Photos Takeout into a Photos library.
+
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { type LibraryWarning, PhotoLibrary } from "@allod/photos-server";
+import {
+  importTakeout,
+  type ProgressEvent,
+  type TakeoutSummary,
+} from "@allod/source-google-takeout";
+import pc from "picocolors";
+
+const HELP = `${pc.bold("allod")} – your data, owned outright
+
+${pc.bold("Usage")}
+  allod photos import google-takeout <part>... --library <folder>
+  allod photos reindex --library <folder>
+
+${pc.bold("Import a Google Photos Takeout")}
+  <part>             Takeout parts: .zip, .tgz or unpacked folders. Give all parts of one
+                     export together; a folder can be split across parts.
+  --library <folder> The Photos library (created if it doesn't exist).
+  --album-prefix <p> Put Google's albums in a folder below albums/, e.g. "Google".
+  --source-id <id>   Id of this source in the library (default: google-takeout).
+
+  Running the same import again is safe: files already imported are skipped.
+
+${pc.bold("Rebuild the index")}
+  allod photos reindex --library <folder>
+                     Rebuilds .allod/index.sqlite from the sidecars.
+`;
+
+const isTTY = process.stdout.isTTY === true;
+
+/** pnpm runs scripts in the workspace root; paths are meant relative to where the user is. */
+const cwd = process.env.INIT_CWD ?? process.cwd();
+const fromCwd = (path: string) => resolve(cwd, path);
+
+function fail(message: string): never {
+  process.stderr.write(`${pc.red("error")} ${message}\n`);
+  process.exit(1);
+}
+
+function number(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
+function plural(n: number, one: string, many = `${one}s`): string {
+  return `${number(n)} ${n === 1 ? one : many}`;
+}
+
+function duration(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+function bar(fraction: number, width = 24): string {
+  const filled = Math.round(Math.max(0, Math.min(1, fraction)) * width);
+  return pc.green("█".repeat(filled)) + pc.dim("░".repeat(width - filled));
+}
+
+class Status {
+  private last = 0;
+  private visible = false;
+
+  update(line: string, force = false): void {
+    if (!isTTY) return;
+    const now = Date.now();
+    if (!force && now - this.last < 100) return;
+    this.last = now;
+    const width = process.stdout.columns ?? 100;
+    process.stdout.write(`\r\x1b[2K${truncate(line, width - 1)}`);
+    this.visible = true;
+  }
+
+  print(line: string): void {
+    this.clear();
+    process.stdout.write(`${line}\n`);
+  }
+
+  clear(): void {
+    if (this.visible) process.stdout.write("\r\x1b[2K");
+    this.visible = false;
+  }
+}
+
+function truncate(text: string, width: number): string {
+  // Count visible characters only (colour codes take no space).
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching ANSI colour codes
+  const plain = text.replace(/\x1b\[[0-9;]*m/g, "");
+  return plain.length <= width ? text : `${plain.slice(0, Math.max(0, width - 1))}…`;
+}
+
+async function importGoogleTakeout(args: string[]): Promise<void> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      library: { type: "string" },
+      "album-prefix": { type: "string" },
+      "source-id": { type: "string" },
+    },
+  });
+  if (!values.library) fail("--library <folder> is missing");
+  if (positionals.length === 0) fail("give the Takeout parts to import (.zip, .tgz or folders)");
+
+  const root = fromCwd(values.library);
+  const status = new Status();
+  const warned = new Set<string>();
+  const onWarning = (w: LibraryWarning) => {
+    if (warned.has(w.message)) return;
+    warned.add(w.message);
+    status.print(`${pc.yellow("warning")} ${w.message}${w.path ? pc.dim(` (${w.path})`) : ""}`);
+  };
+
+  const isNew = !existsSync(join(root, "allod.toml"));
+  const library = await PhotoLibrary.open(root, { onWarning });
+  const started = Date.now();
+  process.stdout.write(`${pc.bold("Importing Google Photos Takeout")} into ${pc.cyan(root)}\n`);
+  if (isNew) {
+    process.stdout.write(
+      pc.dim(
+        `New library: settings in allod.toml. Times without a zone are read as ${library.config.layout.defaultTimezone}.\n`,
+      ),
+    );
+  }
+  process.stdout.write("\n");
+
+  const onProgress = (event: ProgressEvent) => {
+    switch (event.phase) {
+      case "scan":
+        status.update(
+          `${pc.dim("Reading")} ${event.part} ${pc.dim(`(${event.partIndex + 1}/${event.parts})`)}  ${number(event.files)} files`,
+        );
+        if (!isTTY && event.files > 0) {
+          process.stdout.write(`Read ${event.part}: ${number(event.files)} files\n`);
+        }
+        break;
+      case "plan":
+        status.print(
+          `Found ${pc.bold(number(event.mediaFiles))} photos and videos, ${plural(event.albums, "album")}` +
+            (event.alreadyDone > 0
+              ? pc.dim(` (${number(event.alreadyDone)} imported before)`)
+              : ""),
+        );
+        break;
+      case "import": {
+        const fraction = event.total === 0 ? 1 : event.done / event.total;
+        const name = event.path.split("/").at(-1) ?? "";
+        status.update(
+          `${bar(fraction)} ${String(Math.floor(fraction * 100)).padStart(3)}%  ${number(event.done)}/${number(event.total)}  ${pc.dim(name)}`,
+        );
+        if (!isTTY && event.done % 1000 === 0) {
+          process.stdout.write(`${number(event.done)}/${number(event.total)}\n`);
+        }
+        break;
+      }
+      case "error":
+        status.print(`${pc.red("error")} ${event.path}: ${event.message}`);
+        break;
+    }
+  };
+
+  let summary: TakeoutSummary;
+  try {
+    const options: Parameters<typeof importTakeout>[2] = { onProgress };
+    if (values["album-prefix"]) options.albumPrefix = values["album-prefix"];
+    if (values["source-id"]) options.sourceId = values["source-id"];
+    summary = await importTakeout(library, positionals.map(fromCwd), options);
+  } finally {
+    status.clear();
+    await library.close();
+  }
+  printSummary(summary, Date.now() - started);
+}
+
+function printSummary(s: TakeoutSummary, ms: number): void {
+  const row = (label: string, value: number, note: string, highlight?: (t: string) => string) => {
+    const v = number(value).padStart(9);
+    return `  ${label.padEnd(12)}${highlight && value > 0 ? highlight(v) : v}  ${pc.dim(note)}`;
+  };
+  const lines = [
+    "",
+    `${pc.green("✔")} ${pc.bold("Done")} in ${duration(ms)}.` +
+      (s.added > 0
+        ? ` ${plural(s.added, "photo and video", "photos and videos")} ${s.added === 1 ? "is" : "are"} now yours.`
+        : ""),
+    "",
+    row("Added", s.added, "photos and videos in library/ and received/", pc.green),
+    row("Duplicates", s.duplicates, "already there; albums linked, details merged"),
+    row("Undated", s.undated, "no trustworthy date: library/undated/, to fix later", pc.yellow),
+    row("Received", s.received, "messenger media and downloads: received/, outside the timeline"),
+    row("Albums", s.albums.length, "folders of hard links in albums/"),
+  ];
+  if (s.skipped > 0) lines.push(row("Skipped", s.skipped, "by the origin rules in allod.toml"));
+  if (s.trashed > 0) lines.push(row("Trash", s.trashed, "in Google's trash, not imported"));
+  if (s.alreadyDone > 0) lines.push(row("Before", s.alreadyDone, "imported in an earlier run"));
+  if (s.withoutSidecar > 0) {
+    lines.push(row("No sidecar", s.withoutSidecar, "Google's JSON not found; file metadata used"));
+  }
+  lines.push(row("Errors", s.errors.length, s.errors.length > 0 ? "see above" : "", pc.red), "");
+  process.stdout.write(`${lines.join("\n")}\n`);
+  if (s.errors.length > 0) process.exitCode = 1;
+}
+
+async function reindex(args: string[]): Promise<void> {
+  const { values } = parseArgs({ args, options: { library: { type: "string" } } });
+  if (!values.library) fail("--library <folder> is missing");
+  const library = await PhotoLibrary.open(fromCwd(values.library));
+  try {
+    const count = await library.rebuildIndex();
+    process.stdout.write(`${pc.green("✔")} Indexed ${number(count)} files\n`);
+  } finally {
+    await library.close();
+  }
+}
+
+async function main(argv: string[]): Promise<void> {
+  const [app, command, ...rest] = argv;
+  if (!app || app === "help" || app === "--help" || app === "-h") {
+    process.stdout.write(HELP);
+    return;
+  }
+  if (app === "photos" && command === "import" && rest[0] === "google-takeout") {
+    return importGoogleTakeout(rest.slice(1));
+  }
+  if (app === "photos" && command === "reindex") return reindex(rest);
+  process.stderr.write(HELP);
+  fail(`unknown command: ${argv.join(" ")}`);
+}
+
+main(process.argv.slice(2)).catch((error: unknown) => {
+  fail(error instanceof Error ? error.message : String(error));
+});

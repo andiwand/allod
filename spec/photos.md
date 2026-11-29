@@ -47,11 +47,13 @@ photos/                          the library root (any folder the user picks)
 [layout]
 # Path of every file in library/, without the extension.
 library = "{taken:%Y}/{taken:%Y-%m}/{taken:%Y-%m-%d_%H%M%S}"
-# Name of the link inside an album folder, without the extension. Default: the library name.
-album = "{taken:%Y-%m-%d_%H%M%S}"
-# Time zone for photos whose capture time has no offset.
+# Time zone for photos whose capture time has no offset. Default: the computer's zone when the
+# library is created.
 default_timezone = "Europe/Vienna"
 ```
+
+Links in album folders have the same file name as the library file. A separate template for
+them (`album = "…"`) is a later option.
 
 ### Template tokens
 
@@ -183,8 +185,10 @@ name) for the rest:
 | -------------------- | ------- |
 | `allod:sha256`       | hash of the file, the identity of the photo |
 | `allod:originalName` | file name at the source |
-| `allod:dateSource`   | `exif`, `quicktime`, `source`, `filename`, `takeout`, `mtime` or `user` |
+| `allod:dateSource`   | `exif`, `quicktime`, `source`, `filename`, `takeout`, `upload`, `mtime` or `user` |
 | `allod:dateConfidence` | `high`, `medium`, `low`, `none` or `user` |
+| `allod:dateGuess`, `allod:dateGuessSource` | for `none`: a time known not to be the capture time (upload, copy), to help fixing the date |
+| `allod:device`       | camera make and model |
 | `allod:origin`       | `camera`, `messenger`, `screenshot`, `download` or `unknown` |
 | `allod:albums`       | the albums the photo is in (paths below `albums/`) |
 | `allod:pair`         | base name shared with its Live Photo video, RAW or edit |
@@ -193,7 +197,11 @@ name) for the rest:
 | `allod:archived`, `allod:hidden` | Google's archive and iCloud's hidden flags |
 
 The sidecar is written by Allod. If another tool edits the standard fields, Allod keeps those
-edits.
+edits. (Today Allod keeps the fields it knows; keeping other tools' fields it doesn't know when
+it rewrites a sidecar is still to do.)
+
+The library also sets each file's modification time to its capture time, so file managers sort
+it right. Only the time changes, never the bytes.
 
 ## Albums
 
@@ -247,3 +255,5 @@ result does not depend on when files were imported.
 - Default templates: is `YYYY/YYYY-MM/YYYY-MM-DD_HHMMSS` right, or should `{device}` be in it?
 - Do we also write a `.album.toml` member list, so album order survives tools that drop links?
 - Trash: a `trash/` folder with a 30-day expiry, or the operating system's trash?
+- A duplicate that comes in later with a better date (for example from the phone, after a
+  Takeout without EXIF) does not move the file yet. Should it, with the move shown to the user?

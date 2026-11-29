@@ -1,0 +1,15 @@
+{
+  "name": "@allod/server",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Allod server and command line",
+  "type": "module",
+  "bin": {
+    "allod": "./src/cli.ts"
+  },
+  "dependencies": {
+    "@allod/photos-server": "workspace:*",
+    "@allod/source-google-takeout": "workspace:*",
+    "picocolors": "^1.1.0"
+  }
+}

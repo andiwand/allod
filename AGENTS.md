@@ -8,7 +8,8 @@ Orientation for agents: what this is, the rules, and the conventions. The plan i
 Allod is a set of open-source, local-first apps that replace everyday Google services: Calendar
 (with tasks), Contacts, Photos, Notes, Documents, and two archives, Mail and Messages. Every app
 works offline on one device with no account; a self-hosted server adds sync and sharing. The
-project is at the idea stage: there is no code yet. The name may change.
+project is early: the first code is the Photos library and the Google Takeout import. The name
+may change.
 
 The first app is Photos: its server part and web UI in TypeScript, phone apps in Swift and
 Kotlin (see "Technology" in PLAN.md). Formats are defined in `spec/`, not by the code.
@@ -35,6 +36,16 @@ One monorepo, see "Repository layout" in PLAN.md: `spec/` (with `spec/api/`), `p
 `apps/<app>/{server,web,ios,android}/`, `sources/`, `browser-extension/`, `server/`,
 `desktop/`, `website/`. All
 TypeScript is one pnpm workspace; native apps share no code with it and follow `spec/api/`.
+
+## Development
+
+- Node 24 or later; pnpm through corepack (`corepack pnpm install`). Node runs the TypeScript
+  directly (type stripping), so there is no build step: only erasable syntax (no enums, no
+  parameter properties), and imports end in `.ts`.
+- `pnpm test` (Vitest), `pnpm check` (Biome and `tsc`), `pnpm format`. Keep all three clean.
+- pnpm installs only package versions that are a week old (`minimumReleaseAge`).
+- Tests build their own fixtures (real JPEGs and MP4s, Takeouts as folder, `.zip`, `.tgz`);
+  never commit personal photos or exports. `/data/` is ignored for local test data.
 
 ## Conventions
 

@@ -1,0 +1,22 @@
+{
+  "name": "@allod/source-google-takeout",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Imports a Google Photos Takeout (folders, .zip, .tgz) into an Allod Photos library",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@allod/photos-server": "workspace:*",
+    "tar-stream": "^3.1.0",
+    "yauzl": "^3.2.0"
+  },
+  "devDependencies": {
+    "@types/tar-stream": "^3.1.0",
+    "@types/yauzl": "^3.0.0",
+    "@types/yazl": "^3.0.0",
+    "exiftool-vendored": "^39.4.0",
+    "yazl": "^3.3.0"
+  }
+}

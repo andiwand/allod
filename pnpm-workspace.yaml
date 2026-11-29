@@ -1,0 +1,9 @@
+packages:
+  - apps/*/server
+  - apps/*/web
+  - packages/*
+  - sources/*
+  - server
+
+# Only install package versions that have been public for a week (supply-chain safety).
+minimumReleaseAge: 10080

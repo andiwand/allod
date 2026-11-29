@@ -6,7 +6,8 @@ for sync and sharing.</p>
 
 ---
 
-> Allod is at the idea stage. Nothing works yet; see [PLAN.md](PLAN.md). The name may change.
+> Allod is early. The first thing that works is importing a Google Photos Takeout into a
+> clean, open photo library (see below). The plan is in [PLAN.md](PLAN.md). The name may change.
 
 An *allod* (allodium) was land held outright, owned by no lord. Allod applies that idea to your
 data. It gives you the everyday services Google offers, but:
@@ -31,3 +32,41 @@ data. It gives you the everyday services Google offers, but:
 | Documents | Office documents, built on [OpenDocument.core](https://github.com/opendocument-app/OpenDocument.core) |
 | Mail      | An archive of your mailboxes: searchable and restorable. Not a mail server |
 | Messages  | An archive of your chats (WhatsApp, Signal, Telegram, …). Not a messenger |
+
+## Get your photos out of Google
+
+1. Request a Takeout at [takeout.google.com](https://takeout.google.com): "Deselect all", then
+   only **Google Photos**, `.zip` or `.tgz`, 50 GB parts. Download all parts when Google's email
+   arrives.
+2. Import them into a library (any folder; it is created if needed):
+
+   ```sh
+   corepack pnpm install
+   corepack pnpm allod photos import google-takeout ~/Downloads/takeout-*.zip --library ~/Photos
+   ```
+
+What you get:
+
+```
+Photos/
+  allod.toml                         layout and rules, yours to change
+  library/2024/2024-05/2024-05-01_143012.jpg      every photo once, named by its capture time
+  library/2024/2024-05/2024-05-01_143012.jpg.xmp  its sidecar: dates, places, people, albums, origin
+  library/2024/2024-05/2024-05-01_143012.mp4      the Live Photo video, same name
+  library/undated/                   photos with no trustworthy date, to fix later
+  albums/Italy 2024/                 albums as folders of hard links: no extra space
+  received/messenger/                WhatsApp and other received media, kept out of the timeline
+```
+
+- Your photos are never changed; only their names are. Google's descriptions, places, people
+  and favourites go into the sidecars (XMP, which darktable, digiKam, Lightroom and exiftool
+  read).
+- Upload or copy times are never taken for capture times; such photos land in
+  `library/undated/` instead of piling up on one day.
+- Running the import again, or with more parts, is safe: nothing is imported twice.
+- Your backup must keep hard links (rsync `-H`, restic, Borg and Time Machine do).
+
+## Development
+
+Node 24+, pnpm via corepack. `corepack pnpm test`, `corepack pnpm check`. See
+[AGENTS.md](AGENTS.md) for the conventions and [spec/](spec/) for the formats.

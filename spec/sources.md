@@ -166,9 +166,18 @@ Takes the `.zip` or `.tgz` parts of a Google Photos Takeout, without unpacking t
 
 What the source must handle:
 
-- Year folders (`Photos from 2019/`) are not albums. Other folders are albums, with a
-  `metadata.json`; their files are copies of files in the year folders, so the hash check makes
-  them links.
+- Year folders (`Photos from 2019/`, `Fotos von 2019/`, in the account's language) are not
+  albums. Other folders are albums, with a `metadata.json` holding the title; their files are
+  copies of files in the year folders, so the hash check makes them links. A folder that looks
+  like a year but has an album `metadata.json` ("Italy 2024") is an album.
+- The trash folder and items with `trashed: true` are not imported; the archive folder and
+  `archived: true` set `allod:archived`.
+- Google's time (`photoTakenTime`) is `medium`, except when it is within a minute of the upload
+  time (`creationTime`), or when more than 25 files share it to the minute: then it is only a
+  guess (see "Capture time" in `photos.md`). The device folder
+  (`googlePhotosOrigin.mobileUpload.deviceFolder`) feeds the origin.
+- The source remembers what it imported (`.allod/sources/<id>/done.txt`, by path and size),
+  so running it again on the same parts skips them without hashing.
 - Each file has a JSON sidecar with `photoTakenTime` (UTC seconds), `geoData`, `description`,
   `favorited`, `archived`, `people`. Its name is not reliable: it is cut to about 46 characters,
   may be called `.supplemental-metadata.json` (also cut), and for `IMG(1).jpg` it is

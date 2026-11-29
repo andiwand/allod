@@ -56,6 +56,27 @@ Start with share links, read-only first and then with contributions (for example
 a shared album). Federation between servers (ActivityPub-style) is a later direction, not the
 first step.
 
+### Design: a joy to use, easy to trust
+
+Allod asks people to trust it with their memories and their history. The interface has to earn
+that: modern, calm, fast and beautiful, as good as the services it replaces or better. Design
+is part of every feature, not a coat of paint at the end.
+
+- **Trust you can see.** Show where the files are, where each one came from (its provenance),
+  and what an action will change before it runs (a re-layout, an import, a delete). Nothing is
+  deleted without a trash. Errors say what happened and what to do, in plain words.
+- **Fast and calm.** Instant scrolling through years of photos, thumbnails from the cache,
+  optimistic actions, no spinners where a skeleton or a progress bar can say more. Few
+  settings, good defaults; the rest one level down.
+- **Joy in the details.** Smooth transitions, good typography, a timeline that feels like
+  flipping through an album, moments of delight (an import that ends with "38,210 photos are
+  now yours") without getting in the way.
+- **For everyone.** Light and dark, keyboard and touch, screen readers, right-to-left, works
+  on a phone screen and a 4K monitor.
+- **The command line too.** Clear progress, a readable summary, safe to run again.
+- A small design system (tokens, components, motion) shared by the web UIs, and native
+  components on iOS and Android where they feel better.
+
 ## Borders: what Allod does not do
 
 - **No mail server.** Mail is an archive, and later possibly a front end over existing providers
@@ -405,7 +426,8 @@ with its web UI comes first, the phone apps with Photos (step 5), desktop later.
    [`spec/sources.md`](spec/sources.md) (import, pull, push). Drafted; the language is
    TypeScript (see "Technology").
 2. **Photos from Takeout.** A server command that turns a Google Photos Takeout into the
-   configured layout. Useful alone: it gets the library off Google.
+   configured layout. Useful alone: it gets the library off Google. *Started 2026-11-29:*
+   `allod photos import google-takeout` (see README).
 3. **Photos on the web.** A read-only gallery (timeline, albums) served by the server, with
    thumbnails in the cache.
 4. **Push and more sources.** The upload API for push sources, Takeout via Google Drive, the
