@@ -1,5 +1,5 @@
 <script lang="ts">
-import { count, Empty, get, Icon, type Library, plural } from "@allod/web-ui";
+import { count, Empty, get, Icon, type Library, plural, post, put } from "@allod/web-ui";
 import { untrack } from "svelte";
 import Gallery from "./Gallery.svelte";
 import Review from "./Review.svelte";
@@ -52,6 +52,51 @@ const total = $derived(
     : 0,
 );
 const canWrite = $derived(library.role !== "read");
+const inPlace = $derived(summary?.inPlace);
+/** In a folder read in place Allod may not change, deleting only hides. */
+const hides = (path: string) =>
+  !!inPlace &&
+  path.startsWith("folder/") &&
+  !inPlace.write &&
+  !path.startsWith(`folder/${inPlace.imports}/`);
+const albumTitle = (name: string) =>
+  summary?.albums.find((a) => a.name === name)?.title ?? name.split("/").at(-1) ?? name;
+
+let scanning = $state(false);
+async function scan() {
+  scanning = true;
+  error = "";
+  try {
+    await post(`/api/photos/${library.id}/scan`);
+    // The scan runs on the server; look again for a while.
+    for (let i = 0; i < 40 && scanning; i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const jobs = (
+        await get<{ jobs: { kind: string; status: string; libraryId: number }[] }>("/api/jobs")
+      ).jobs;
+      const mine = jobs.find((j) => j.kind === "scan-folder" && j.libraryId === library.id);
+      if (!mine || mine.status === "done" || mine.status === "failed") break;
+    }
+    await refresh();
+  } catch (e) {
+    error = (e as Error).message;
+  } finally {
+    scanning = false;
+  }
+}
+
+let renaming = $state(false);
+let draftName = $state("");
+async function rename() {
+  if (!album) return;
+  try {
+    await put(`/api/photos/${library.id}/album-name`, { path: album, name: draftName });
+    renaming = false;
+    await refresh();
+  } catch (e) {
+    error = (e as Error).message;
+  }
+}
 </script>
 
 <div class="page">
@@ -61,8 +106,20 @@ const canWrite = $derived(library.role !== "read");
         <button class="btn quiet small back" onclick={() => navigate(`${base}/albums`)}>
           <Icon name="back" size={16} /> Albums
         </button>
-        <h1 class="title">{album.split("/").at(-1)}</h1>
-        {#if album.includes("/")}<p class="subtitle">{album}</p>{/if}
+        {#if renaming}
+          <form class="rename" onsubmit={(e) => { e.preventDefault(); rename(); }}>
+            <input class="input" bind:value={draftName} aria-label="Album name" />
+            <button class="btn small">Save</button>
+            <button type="button" class="btn quiet small" onclick={() => (renaming = false)}>Cancel</button>
+          </form>
+          <p class="subtitle">Only the name in Allod changes; the folder keeps its own.</p>
+        {:else}
+          <h1 class="title">
+            {albumTitle(album)}
+            {#if canWrite}<button class="icon-btn" aria-label="Rename the album" title="Rename" onclick={() => { draftName = albumTitle(album); renaming = true; }}><Icon name="edit" size={18} /></button>{/if}
+          </h1>
+          {#if album.includes("/") || albumTitle(album) !== album.split("/").at(-1)}<p class="subtitle">{inPlace ? "Folder" : "In"} {album}</p>{/if}
+        {/if}
       {:else if view === "tag" && tag}
         <button class="btn quiet small back" onclick={() => navigate(base)}>
           <Icon name="back" size={16} /> Timeline
@@ -73,6 +130,14 @@ const canWrite = $derived(library.role !== "read");
         <h1 class="title">Photos</h1>
         <p class="subtitle">
           {#if summary}{plural(total, "photo and video", "photos and videos")}{:else}&nbsp;{/if}
+          {#if inPlace}
+            <span class="inplace" title="Nothing in it is renamed or moved; imports go to {inPlace.imports}/">
+              · read in place from <code>{inPlace.folder}</code>
+            </span>
+            {#if canWrite}
+              <button class="btn quiet small" disabled={scanning} onclick={scan}><Icon name="refresh" size={14} /> {scanning ? "Looking…" : "Look for new files"}</button>
+            {/if}
+          {/if}
         </p>
       {/if}
     </div>
@@ -120,7 +185,15 @@ const canWrite = $derived(library.role !== "read");
     </nav>
   {/if}
 
-  {#if summary && total === 0}
+  {#if summary && total === 0 && inPlace}
+    <Empty mark="/brand/apps/photos.svg" title="Reading your folder">
+      Allod reads <code>{inPlace.folder}</code> as it is: nothing in it is renamed or moved. A big folder takes a
+      while the first time; photos show up here once it is done.
+      {#snippet actions()}
+        {#if canWrite}<button class="btn" disabled={scanning} onclick={scan}><Icon name="refresh" size={18} /> {scanning ? "Looking…" : "Look again"}</button>{/if}
+      {/snippet}
+    </Empty>
+  {:else if summary && total === 0}
     <Empty mark="/brand/apps/photos.svg" title="Your photos will live here">
       Bring them in from a Google Photos Takeout, or upload a folder of exports. Every photo keeps its
       details, and nothing is changed but its name.
@@ -132,7 +205,9 @@ const canWrite = $derived(library.role !== "read");
     <Review library={library.id} {canWrite} undated={summary?.areas.undated ?? 0} onChange={refresh} {navigate} />
   {:else if view === "albums"}
     {#if summary && summary.albums.length === 0}
-      <Empty title="No albums yet">Albums from your imports show up here, as folders of links in <code>albums/</code>.</Empty>
+      <Empty title="No albums yet">
+        {#if inPlace}Your folders become albums, except ones every camera makes (like DCIM or 2024-05).{:else}Albums from your imports show up here, as folders of links in <code>albums/</code>.{/if}
+      </Empty>
     {/if}
     <div class="albums">
       {#each summary?.albums ?? [] as a (a.name)}
@@ -140,7 +215,7 @@ const canWrite = $derived(library.role !== "read");
           <span class="cover">
             {#if a.cover}<img src={thumbUrl(library.id, a.cover)} alt="" loading="lazy" />{/if}
           </span>
-          <strong>{a.name.split("/").at(-1)}</strong>
+          <strong title={a.title ?? a.name}>{a.title ?? a.name.split("/").at(-1)}</strong>
           <small>{plural(a.count, "item")}</small>
         </button>
       {/each}
@@ -170,12 +245,30 @@ const canWrite = $derived(library.role !== "read");
       tag={view === "tag" ? tag : undefined}
       years={view === "timeline" ? summary.years : []}
       {canWrite}
+      {hides}
       onChange={refresh}
     />
   {/if}
 </div>
 
 <style>
+  .inplace code {
+    font-size: 12px;
+  }
+  .subtitle .btn {
+    margin-left: 6px;
+    vertical-align: middle;
+  }
+  .rename {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin: 4px 0;
+  }
+  .rename .input {
+    font: 500 22px var(--display);
+    max-width: 360px;
+  }
   .tagbar {
     display: flex;
     gap: 6px;
@@ -251,12 +344,16 @@ const canWrite = $derived(library.role !== "read");
   }
   .albums {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr));
     gap: 22px 18px;
     padding-top: 10px;
   }
   .album {
     display: grid;
+    /* A long name must not widen the card past its column (it would overlap the next). */
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    min-width: 0;
     gap: 4px;
     text-align: left;
     padding: 0;
@@ -283,6 +380,14 @@ const canWrite = $derived(library.role !== "read");
   .album:hover .cover {
     transform: translateY(-3px) rotate(-0.6deg);
     box-shadow: var(--shadow-lg);
+  }
+  .album strong {
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
   .album small {
     color: var(--muted);

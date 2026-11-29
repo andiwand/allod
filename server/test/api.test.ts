@@ -144,6 +144,7 @@ describe("setup and sign-in", () => {
     expect(
       (me.data.libraries as { app: string; role: string }[]).map((l) => [l.app, l.role]),
     ).toEqual([
+      ["files", "owner"],
       ["messages", "owner"],
       ["photos", "owner"],
     ]);
@@ -577,6 +578,162 @@ describe("dropping things in", () => {
     expect((await admin.call("GET", "/api/uploads")).data.uploads).toEqual([]);
     const me = (await admin.call("GET", "/api/me")).data.user as { id: number };
     expect(existsSync(server.context.uploadRoot({ id: upload.id, userId: me.id }))).toBe(false);
+  });
+});
+
+describe("a folder read in place", () => {
+  it("lets an admin point a library at a folder, reads it, and keeps the folder as it is", async () => {
+    const sharp = (await import("sharp")).default;
+    const pictures = join(work, "pictures");
+    await mkdir(join(pictures, "Summer"), { recursive: true });
+    await sharp({ create: { width: 50, height: 40, channels: 3, background: "#7a5" } })
+      .jpeg()
+      .toFile(join(pictures, "Summer", "lake.jpg"));
+    // Not inside the library's own folder, and only a real folder.
+    const bad = await admin.call("POST", "/api/admin/libraries", {
+      app: "photos",
+      name: "Nope",
+      path: join(work, "data", "nope"),
+      inPlace: { folder: join(work, "missing") },
+    });
+    expect(bad.status).toBe(400);
+
+    const created = await admin.call("POST", "/api/admin/libraries", {
+      app: "photos",
+      name: "Pictures",
+      path: join(work, "data", "pictures-lib"),
+      inPlace: { folder: pictures },
+    });
+    expect(created.status).toBe(200);
+    const id = (created.data.library as { id: number }).id;
+    await server.context.idle();
+    const listed = (await admin.call("GET", "/api/admin/libraries")).data.libraries as {
+      id: number;
+      inPlace: unknown;
+    }[];
+    expect(listed.find((l) => l.id === id)?.inPlace).toEqual({
+      folder: pictures,
+      imports: "Imports",
+      write: false,
+    });
+    const me = (await admin.call("GET", "/api/me")).data.user as { id: number };
+    await admin.call("PUT", `/api/admin/libraries/${id}/members`, { userId: me.id, role: "write" });
+
+    const summary = (await admin.call("GET", `/api/photos/${id}/summary`)).data as unknown as {
+      albums: { name: string; title?: string }[];
+      inPlace: { folder: string };
+    };
+    expect(summary.albums.map((a) => a.name)).toEqual(["Summer"]);
+    expect(summary.inPlace.folder).toBe(pictures);
+    const named = await admin.call("PUT", `/api/photos/${id}/album-name`, {
+      path: "Summer",
+      name: "Lake days",
+    });
+    expect(named.status).toBe(200);
+    const again = (await admin.call("GET", `/api/photos/${id}/summary`)).data as unknown as {
+      albums: { title?: string }[];
+    };
+    expect(again.albums[0]?.title).toBe("Lake days");
+
+    // Deleting hides; the file stays where it is.
+    const del = await admin.call(
+      "DELETE",
+      `/api/photos/${id}/item?path=${encodeURIComponent("folder/Summer/lake.jpg")}`,
+    );
+    expect(del.status).toBe(200);
+    expect(existsSync(join(pictures, "Summer", "lake.jpg"))).toBe(true);
+    const scan = await admin.call("POST", `/api/photos/${id}/scan`);
+    const job = await waitForJob(admin, (scan.data.job as { id: number }).id);
+    expect(job?.summary).toMatchObject({ hidden: 1, added: 0 });
+  });
+});
+
+describe("files", () => {
+  it("gives everyone their own folder, and folders an admin maps to them", async () => {
+    const places = (await anna.call("GET", "/api/files")).data.places as {
+      id: number;
+      name: string;
+      kind: string;
+      writable: boolean;
+    }[];
+    const mine = places.find((p) => p.kind === "files" && p.name === "My files");
+    expect(mine?.writable).toBe(true);
+    // Her Photos library shows too, to look at (Allod lays it out).
+    expect(places.find((p) => p.kind === "photos")?.writable).toBe(false);
+
+    const id = mine?.id as number;
+    expect(
+      (await anna.call("POST", `/api/files/${id}/folder`, { path: "", name: "Taxes" })).data.path,
+    ).toBe("Taxes");
+    const bytes = Buffer.from("%PDF-1.4 hello");
+    const up = (
+      await anna.call("POST", "/api/uploads", {
+        name: "2024.pdf",
+        size: bytes.length,
+        folder: "Receipts",
+      })
+    ).data.upload as { id: string };
+    await anna.call("PUT", `/api/uploads/${up.id}`, new Uint8Array(bytes), {
+      "content-range": `bytes 0-${bytes.length - 1}/${bytes.length}`,
+    });
+    const put = await anna.call("POST", `/api/files/${id}/upload`, {
+      path: "Taxes",
+      uploads: [up.id],
+    });
+    expect(put.data.paths).toEqual(["Taxes/Receipts/2024.pdf"]);
+    const list = (await anna.call("GET", `/api/files/${id}/list?path=Taxes/Receipts`)).data
+      .entries as {
+      name: string;
+      size: number;
+    }[];
+    expect(list).toMatchObject([{ name: "2024.pdf", size: bytes.length }]);
+    const file = await anna.call("GET", `/api/files/${id}/file?path=Taxes/Receipts/2024.pdf`);
+    expect(file.headers.get("content-security-policy")).toContain("sandbox");
+    expect(
+      (await anna.call("POST", `/api/files/${id}/move`, { path: "Taxes", name: "Tax" })).data.path,
+    ).toBe("Tax");
+    expect((await anna.call("GET", `/api/files/${id}/list?path=../..`)).status).toBe(400);
+    expect((await anna.call("DELETE", `/api/files/${id}/item?path=Tax`)).status).toBe(200);
+
+    // An admin maps a folder on the server to her, to look at.
+    const shared = join(work, "family-docs");
+    await mkdir(shared, { recursive: true });
+    await writeFile(join(shared, "recipes.txt"), "soup");
+    const lib = (
+      await admin.call("POST", "/api/admin/libraries", {
+        app: "files",
+        name: "Family documents",
+        path: shared,
+      })
+    ).data.library as { id: number };
+    const users = (await admin.call("GET", "/api/admin/users")).data.users as {
+      id: number;
+      username: string;
+    }[];
+    const annaId = users.find((u) => u.username === "anna")?.id;
+    await admin.call("PUT", `/api/admin/libraries/${lib.id}/members`, {
+      userId: annaId,
+      role: "read",
+    });
+    const family = (
+      (await anna.call("GET", "/api/files")).data.places as { id: number; writable: boolean }[]
+    ).find((p) => p.id === lib.id);
+    expect(family?.writable).toBe(false);
+    expect(
+      (
+        (await anna.call("GET", `/api/files/${lib.id}/list`)).data.entries as { name: string }[]
+      ).map((e) => e.name),
+    ).toEqual(["recipes.txt"]);
+    expect((await anna.call("DELETE", `/api/files/${lib.id}/item?path=recipes.txt`)).status).toBe(
+      403,
+    );
+    // And someone else's folder isn't hers to see.
+    const adminPlaces = (await admin.call("GET", "/api/files")).data.places as {
+      id: number;
+      name: string;
+    }[];
+    const adminOwn = adminPlaces.find((p) => p.name === "My files")?.id;
+    expect((await anna.call("GET", `/api/files/${adminOwn}/list`)).status).toBe(404);
   });
 });
 

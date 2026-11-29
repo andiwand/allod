@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.0 — 2026-11-29
+
+- **Photo folders you already have, read in place.** Point a library at an existing folder:
+  Allod shows it as it is — nothing renamed, moved or written into it — with its folders as
+  albums. Imports go to its `Imports/` subfolder. Allod's notes about each photo stay in the
+  library's own folder. Deleting only hides, unless you allow Allod to change files there.
+  Reads again on start, on request, or with `allod photos scan`.
+- **Album names in the app.** Rename an album without renaming its folder.
+- **Running the container your way:** as uid 1000 (default), as your user (`PUID`/`PGID`), as
+  root (files added to a folder take its owner), or as a service account sharing a group
+  (`group_add`, `UMASK`).
+- `allod photos import files` imports plain photos, folders and zips from the command line.
+- **Files.** Folders on the server as they are: everyone's own folder, folders an admin maps to
+  people (to look at or to change), and the folders of their Photos libraries. Drop files or
+  whole folders on the page to add them; new folders, renaming, deleting, downloads and
+  previews.
+- **Stacks.** Versions of one picture stay together, one of them in the gallery and the
+  others a click away. A black and white version and its colour photo are stacked on their own;
+  for other copies, "Needs you" now also offers "Keep both as versions".
+- Long album names no longer push album cards into each other.
+- The years next to the timeline no longer cover the photos.
+
 ## 0.3.0 — 2026-11-29
 
 - **Drop anything in.** The import page takes photos, videos, whole folders and archives, and

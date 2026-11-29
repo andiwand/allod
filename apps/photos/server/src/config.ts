@@ -13,8 +13,19 @@ export interface LayoutConfig {
   defaultTimezone: string;
 }
 
+/** A folder of the user's that is read as it is: nothing renamed or moved. See spec/photos.md. */
+export interface InPlaceConfig {
+  /** The folder (absolute, or relative to the library root). */
+  folder: string;
+  /** The subfolder of it that imports go into ("Imports" → Imports/2024/IMG_1234.jpg). */
+  imports: string;
+  /** Allod may delete and replace files there; without it, deleting only hides them. */
+  write: boolean;
+}
+
 export interface LibraryConfig {
   layout: LayoutConfig;
+  inPlace?: InPlaceConfig;
   origins: Record<Origin, Destination>;
   /** The raw TOML, so that sections we don't know (sources, later options) are kept. */
   raw: Record<string, unknown>;
@@ -72,6 +83,23 @@ export function parseConfig(text: string): LibraryConfig {
     }
   }
 
+  const inPlace = raw.in_place;
+  if (inPlace !== undefined) {
+    if (!isRecord(inPlace)) throw new ConfigError("[in_place] must be a table");
+    if (typeof inPlace.folder !== "string" || !inPlace.folder.trim())
+      throw new ConfigError("in_place.folder: the folder to read");
+    const imports = inPlace.imports ?? "Imports";
+    if (typeof imports !== "string" || !imports.trim() || imports.split(/[\\/]/).includes(".."))
+      throw new ConfigError('in_place.imports: a subfolder, like "Imports"');
+    if (inPlace.write !== undefined && typeof inPlace.write !== "boolean")
+      throw new ConfigError("in_place.write: true or false");
+    config.inPlace = {
+      folder: inPlace.folder,
+      imports: imports.replace(/^[\\/]+|[\\/]+$/g, ""),
+      write: inPlace.write === true,
+    };
+  }
+
   const origins = raw.origins;
   if (origins !== undefined) {
     if (!isRecord(origins)) throw new ConfigError("[origins] must be a table");
@@ -105,6 +133,13 @@ export function formatConfig(config: LibraryConfig): string {
     default_timezone: config.layout.defaultTimezone,
   };
   raw.origins = { ...config.origins };
+  if (config.inPlace) {
+    raw.in_place = {
+      folder: config.inPlace.folder,
+      imports: config.inPlace.imports,
+      write: config.inPlace.write,
+    };
+  } else delete raw.in_place;
   return `# Allod Photos library. See spec/photos.md for every option.\n\n${stringify(raw)}\n`;
 }
 
@@ -125,4 +160,9 @@ export async function loadOrCreateConfig(root: string): Promise<LibraryConfig> {
   } catch (error) {
     throw new ConfigError(`${path}: ${(error as Error).message}`);
   }
+}
+
+/** Writes allod.toml (keeping sections Allod doesn't know). */
+export async function saveConfig(root: string, config: LibraryConfig): Promise<void> {
+  await writeFile(join(root, CONFIG_FILE), formatConfig(config));
 }

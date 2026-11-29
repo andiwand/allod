@@ -1,7 +1,7 @@
 // Uploads in chunks, resuming where the server says it is (after a dropped connection or a
 // reload with the same file chosen again).
 
-import { ApiError, api, post } from "@allod/web-ui";
+import { ApiError, api, post } from "./api.ts";
 
 const CHUNK = 8 * 1024 * 1024;
 

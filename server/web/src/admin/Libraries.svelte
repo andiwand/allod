@@ -3,11 +3,12 @@ import { Dialog, del, get, Icon, patch, post, put, type User } from "@allod/web-
 
 interface Lib {
   id: number;
-  app: "photos" | "messages";
+  app: "photos" | "messages" | "files";
   name: string;
   path: string;
   ownerId: number | null;
   members: { userId: number; role: "read" | "write" }[];
+  inPlace: { folder: string; imports: string; write: boolean } | null;
 }
 
 let { onChange }: { onChange: () => void } = $props();
@@ -18,7 +19,23 @@ let error = $state("");
 let creating = $state(false);
 let editing: Lib | null = $state(null);
 let removing: Lib | null = $state(null);
-let form = $state({ app: "photos" as "photos" | "messages", name: "", path: "" });
+let form = $state({
+  app: "photos" as "photos" | "messages" | "files",
+  name: "",
+  path: "",
+  folder: "",
+  write: false,
+});
+const blank = () => ({ app: "photos" as const, name: "", path: "", folder: "", write: false });
+/** What to send about a folder read in place: set it, end it, or leave it. */
+const inPlaceOf = (was: Lib["inPlace"] | undefined) =>
+  form.app !== "photos"
+    ? {}
+    : form.folder.trim()
+      ? { inPlace: { folder: form.folder.trim(), write: form.write } }
+      : was
+        ? { inPlace: null }
+        : {};
 let formError = $state("");
 let addUser = $state("");
 let addRole = $state<"read" | "write">("read");
@@ -40,7 +57,12 @@ const userName = (id: number) => users.find((u) => u.id === id)?.displayName ?? 
 async function create() {
   formError = "";
   try {
-    await post("/api/admin/libraries", form);
+    await post("/api/admin/libraries", {
+      app: form.app,
+      name: form.name,
+      path: form.path,
+      ...inPlaceOf(undefined),
+    });
     creating = false;
     await load();
     onChange();
@@ -53,7 +75,11 @@ async function save() {
   if (!editing) return;
   formError = "";
   try {
-    await patch(`/api/admin/libraries/${editing.id}`, { name: form.name, path: form.path });
+    await patch(`/api/admin/libraries/${editing.id}`, {
+      name: form.name,
+      path: form.path,
+      ...inPlaceOf(editing.inPlace),
+    });
     await load();
     onChange();
   } catch (e) {
@@ -87,9 +113,30 @@ async function remove() {
 }
 </script>
 
+{#snippet inPlaceFields()}
+  <fieldset class="inplace">
+    <legend>An existing photo folder</legend>
+    <label class="field">
+      <span>Read in place</span>
+      <input class="input" bind:value={form.folder} placeholder="/photos/anna" />
+      <small>
+        Allod shows the photos in this folder as they are: nothing is renamed or moved, its folders are the albums, and
+        imports go to its <code>Imports/</code> subfolder. Allod's own notes stay in the folder above. Leave empty for a
+        library Allod lays out itself.
+      </small>
+    </label>
+    {#if form.folder.trim()}
+      <label class="check">
+        <input type="checkbox" bind:checked={form.write} />
+        <span>Allod may delete and replace files there<small>Without this, deleting a photo only hides it, and the better of two copies is shown, the other hidden.</small></span>
+      </label>
+    {/if}
+  </fieldset>
+{/snippet}
+
 <div class="bar-top">
-  <p class="muted">Every user has their own libraries. Shared libraries live in a folder you choose; members can view or add to them.</p>
-  <button class="btn" onclick={() => { form = { app: "photos", name: "", path: "" }; formError = ""; creating = true; }}><Icon name="plus" size={18} /> Shared library</button>
+  <p class="muted">Every user has their own libraries and files. Shared libraries and folders live where you choose; the people you add can look at them or change them.</p>
+  <button class="btn" onclick={() => { form = blank(); formError = ""; creating = true; }}><Icon name="plus" size={18} /> Library or folder</button>
 </div>
 {#if error}<p class="error-box">{error}</p>{/if}
 
@@ -101,6 +148,7 @@ async function remove() {
         <strong>{l.name}</strong>
         <small>{l.ownerId !== null ? `${owner(l)?.displayName ?? "?"}'s` : "Shared"} · {l.app}</small>
         <code>{l.path}</code>
+        {#if l.inPlace}<small>Reads <code>{l.inPlace.folder}</code> in place{l.inPlace.write ? "; may change files there" : ""}</small>{/if}
         {#if l.members.length}
           <div class="members">
             {#each l.members as m (m.userId)}<span class="chip">{userName(m.userId)} · {m.role}</span>{/each}
@@ -108,21 +156,24 @@ async function remove() {
         {/if}
       </div>
       <div class="acts">
-        <button class="btn quiet small" onclick={() => { form = { app: l.app, name: l.name, path: l.path }; formError = ""; editing = l; }}>Edit</button>
+        <button class="btn quiet small" onclick={() => { form = { app: l.app, name: l.name, path: l.path, folder: l.inPlace?.folder ?? "", write: l.inPlace?.write ?? false }; formError = ""; editing = l; }}>Edit</button>
         <button class="icon-btn" onclick={() => { formError = ""; removing = l; }} aria-label="Forget {l.name}"><Icon name="trash" size={18} /></button>
       </div>
     </article>
   {/each}
 </div>
 
-<Dialog bind:open={creating} title="New shared library" width={500}>
+<Dialog bind:open={creating} title="New library or folder" width={500}>
   <form class="form" id="lib-form" onsubmit={(e) => { e.preventDefault(); create(); }}>
     <div class="tabs" role="tablist">
       <button type="button" role="tab" aria-selected={form.app === "photos"} onclick={() => (form.app = "photos")}>Photos</button>
       <button type="button" role="tab" aria-selected={form.app === "messages"} onclick={() => (form.app = "messages")}>Messages</button>
+      <button type="button" role="tab" aria-selected={form.app === "files"} onclick={() => (form.app = "files")}>Files</button>
     </div>
+    {#if form.app === "files"}<p class="muted">A folder on the server, shown as it is in Files to the people you add: to look at, or to change.</p>{/if}
     <label class="field"><span>Name</span><input class="input" bind:value={form.name} placeholder="Family" required /></label>
     <label class="field"><span>Folder on the server</span><input class="input" bind:value={form.path} placeholder="/data/shared/family" required /><small>An existing folder works too: Allod reads what is there.</small></label>
+    {#if form.app === "photos"}{@render inPlaceFields()}{/if}
     {#if formError}<p class="error-box">{formError}</p>{/if}
   </form>
   {#snippet actions()}
@@ -137,6 +188,8 @@ async function remove() {
     <form class="form" onsubmit={(e) => { e.preventDefault(); save(); }}>
       <label class="field"><span>Name</span><input class="input" bind:value={form.name} /></label>
       <label class="field"><span>Folder on the server</span><input class="input" bind:value={form.path} /><small>Moving the folder is up to you; this only tells Allod where it is.</small></label>
+      {#if lib.app === "photos"}{@render inPlaceFields()}{/if}
+      {#if formError}<p class="error-box">{formError}</p>{/if}
       <button class="btn ghost small" type="submit">Save</button>
     </form>
     <div class="form">
@@ -176,6 +229,26 @@ async function remove() {
 </Dialog>
 
 <style>
+  .inplace {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 10px 14px 14px;
+    display: grid;
+    gap: 12px;
+    margin: 0;
+  }
+  .inplace legend {
+    font-weight: 600;
+    font-size: 13px;
+    padding: 0 4px;
+  }
+  .check span {
+    display: grid;
+  }
+  .check small,
+  .info small code {
+    color: var(--muted);
+  }
   .bar-top {
     display: flex;
     align-items: center;

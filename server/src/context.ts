@@ -1,10 +1,17 @@
 // What the running server holds: its folders, the state database, the open libraries (one
 // instance per library, shared by the web app and import jobs), usage, and the import queue.
 
-import { copyFile, link, mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises";
+import { copyFile, link, mkdir, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { FileSpace } from "@allod/files-server";
 import { MessageLibrary } from "@allod/messages-server";
-import { PhotoLibrary } from "@allod/photos-server";
+import {
+  CONFIG_FILE,
+  loadOrCreateConfig,
+  PhotoLibrary,
+  parseConfig,
+  saveConfig,
+} from "@allod/photos-server";
 import { type ImportKind, importKinds, type Progress } from "./imports.ts";
 import {
   type App,
@@ -39,6 +46,16 @@ export interface ContextOptions {
   /** Run import jobs (default true; the command line's `users` doesn't, the server does). */
   runJobs?: boolean;
   log?: (line: string) => void;
+}
+
+/** A folder in Files: a Files library, or a Photos library's folder. */
+export interface Place {
+  id: number;
+  name: string;
+  kind: "files" | "photos";
+  writable: boolean;
+  /** Someone else's, or nobody's (an admin's mapped folder). */
+  shared: boolean;
 }
 
 export class Context {
@@ -92,7 +109,7 @@ export class Context {
 
   // ---------- users and their libraries ----------
 
-  /** Creates a user with their own Photos and Messages libraries below the data folder. */
+  /** Creates a user with their own Photos, Messages and Files libraries below the data folder. */
   async createUser(input: Parameters<State["createUser"]>[0]): Promise<User> {
     // A deleted user's libraries stay (shared, without owner): don't hand them to a newcomer.
     const folder = join(this.dataDir, "users", input.username);
@@ -103,17 +120,90 @@ export class Context {
       );
     }
     const user = await this.state.createUser(input);
-    for (const app of ["photos", "messages"] as App[]) {
+    const names: Record<App, string> = {
+      photos: "Photos",
+      messages: "Messages",
+      files: "My files",
+    };
+    for (const app of ["photos", "messages", "files"] as App[]) {
       const path = join(folder, app);
       await mkdir(path, { recursive: true });
-      this.state.createLibrary({
-        app,
-        name: app === "photos" ? "Photos" : "Messages",
-        path,
-        ownerId: user.id,
-      });
+      this.state.createLibrary({ app, name: names[app], path, ownerId: user.id });
     }
     return user;
+  }
+
+  /** Every user has a Files folder of their own; accounts from before Files get theirs here. */
+  async ensureOwnFiles(): Promise<void> {
+    const libraries = this.state.libraries();
+    for (const user of this.state.users()) {
+      if (libraries.some((l) => l.app === "files" && l.ownerId === user.id)) continue;
+      const path = join(this.dataDir, "users", user.username, "files");
+      if (libraries.some((l) => l.path === path)) continue;
+      await mkdir(path, { recursive: true });
+      this.state.createLibrary({ app: "files", name: "My files", path, ownerId: user.id });
+    }
+  }
+
+  /**
+   * The places a user sees in Files: Files libraries (their own, and folders an admin gave them),
+   * and the folders of their Photos libraries — to change when Allod reads them in place.
+   */
+  async places(user: User): Promise<Place[]> {
+    const places: Place[] = [];
+    for (const lib of this.state.librariesFor(user.id)) {
+      if (lib.app === "files") {
+        places.push({
+          id: lib.id,
+          name: lib.name,
+          kind: "files",
+          writable: lib.role !== "read",
+          shared: lib.ownerId !== user.id,
+        });
+      } else if (lib.app === "photos") {
+        const inPlace = await this.inPlaceOf(lib);
+        places.push({
+          id: lib.id,
+          name: lib.name,
+          kind: "photos",
+          writable: !!inPlace && lib.role !== "read",
+          shared: lib.ownerId !== user.id,
+        });
+      }
+    }
+    return places;
+  }
+
+  /** A place as a folder to browse and change, with what to do after a change. */
+  async space(user: User, libraryId: number): Promise<{ space: FileSpace; changed: () => void }> {
+    const lib = this.access(user, libraryId);
+    const writable = lib.role !== "read";
+    if (lib.app === "files") {
+      return {
+        space: new FileSpace(lib.path, { writable }),
+        changed: () =>
+          this.usage.invalidate(lib.ownerId === null ? undefined : `user:${lib.ownerId}`),
+      };
+    }
+    if (lib.app !== "photos") throw new AccessError("no such folder");
+    const inPlace = await this.inPlaceOf(lib);
+    if (inPlace) {
+      return {
+        space: new FileSpace(inPlace.folder, { writable }),
+        // Photos follows what changed in its folder.
+        changed: () => {
+          this.queueJob("scan-folder", user.id, lib.id);
+        },
+      };
+    }
+    // A library Allod lays out: to look at; changes go through Photos.
+    return {
+      space: new FileSpace(lib.path, {
+        writable: false,
+        hide: /\.xmp$|^(allod\.toml|deleted\.jsonl|albums\.toml|sidecars)$/i,
+      }),
+      changed: () => {},
+    };
   }
 
   /** Removes the account and its uploads; its libraries stay. */
@@ -241,13 +331,93 @@ export class Context {
   }
 
   private queueTagging(userId: number, libraryId: number): Job {
+    return this.queueJob("tag-photos", userId, libraryId);
+  }
+
+  /** A job without inputs (tagging, reading a folder); one waiting per library is enough. */
+  private queueJob(kind: string, userId: number, libraryId: number): Job {
     const waiting = this.state
       .jobs({ status: "queued", limit: 1000 })
-      .find((j) => j.kind === "tag-photos" && j.libraryId === libraryId);
+      .find((j) => j.kind === kind && j.libraryId === libraryId);
     if (waiting) return waiting;
-    const job = this.state.createJob({ userId, libraryId, kind: "tag-photos", inputs: [] });
+    const job = this.state.createJob({ userId, libraryId, kind, inputs: [] });
     this.enqueue(job.id);
     return job;
+  }
+
+  /** Looks for new, changed and moved files in a library's folder read in place. */
+  async startScan(user: User, libraryId: number): Promise<Job> {
+    const lib = this.access(user, libraryId, true);
+    if (lib.app !== "photos" || !(await this.photoLibrary(lib)).folder)
+      throw new StateError("this library reads no folder in place");
+    return this.queueJob("scan-folder", user.id, lib.id);
+  }
+
+  /** On start: every folder read in place is read again, for what changed while Allod was off. */
+  async scanFolders(): Promise<void> {
+    const admin = this.state.users().find((u) => u.isAdmin);
+    for (const lib of this.state.libraries().filter((l) => l.app === "photos")) {
+      const config = await readFile(join(lib.path, CONFIG_FILE), "utf8").catch(() => "");
+      if (!/^\[in_place\]/m.test(config)) continue;
+      const userId = lib.ownerId ?? admin?.id;
+      if (userId !== undefined) this.queueJob("scan-folder", userId, lib.id);
+    }
+  }
+
+  /**
+   * Sets (or with null, ends) a library's folder read in place. The library is opened again,
+   * and the folder read.
+   */
+  async setInPlace(
+    user: User,
+    libraryId: number,
+    inPlace: { folder: string; imports?: string; write?: boolean } | null,
+  ): Promise<Job | undefined> {
+    const lib = this.state.libraryById(libraryId);
+    if (lib?.app !== "photos") throw new StateError("not a Photos library");
+    if (inPlace) {
+      const info = await stat(inPlace.folder).catch(() => undefined);
+      if (!info?.isDirectory())
+        throw new StateError(`${inPlace.folder} is not a folder on the server`);
+      const inside = relative(lib.path, inPlace.folder);
+      if (inside === "" || (!inside.startsWith("..") && !isAbsolute(inside)))
+        throw new StateError("the folder can't be inside the library's own folder");
+    }
+    await mkdir(lib.path, { recursive: true });
+    const config = await loadOrCreateConfig(lib.path);
+    if (inPlace) {
+      config.inPlace = {
+        folder: inPlace.folder,
+        imports: inPlace.imports?.trim() || config.inPlace?.imports || "Imports",
+        write: inPlace.write === true,
+      };
+    } else delete config.inPlace;
+    await saveConfig(lib.path, config);
+    await this.closePhotoLibrary(lib.path);
+    return inPlace ? this.queueJob("scan-folder", user.id, lib.id) : undefined;
+  }
+
+  /** What a library's allod.toml says about a folder read in place. */
+  async inPlaceOf(
+    lib: Library,
+  ): Promise<{ folder: string; imports: string; write: boolean } | null> {
+    if (lib.app !== "photos") return null;
+    const text = await readFile(join(lib.path, CONFIG_FILE), "utf8").catch(() => "");
+    if (!text) return null;
+    try {
+      const inPlace = parseConfig(text).inPlace;
+      return inPlace ? { ...inPlace, folder: resolve(lib.path, inPlace.folder) } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async closePhotoLibrary(path: string): Promise<void> {
+    const open = this.photos.get(path);
+    if (!open) return;
+    this.photos.delete(path);
+    await this.queue;
+    await (await open.catch(() => undefined))?.close();
   }
 
   /** Queues an import; inputs are uploads of the user or (for admins) paths on the server. */

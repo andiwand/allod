@@ -131,6 +131,10 @@ export interface PhotoRecord {
   tagsRejected?: string[];
   /** Hashes of files the user said are a different picture, though they look alike. */
   notSame?: string[];
+  /** Black and white (or toned, like sepia): no colour to speak of. */
+  mono?: boolean;
+  /** Versions of one picture kept together: the hash of the version the gallery shows. */
+  stack?: string;
 }
 
 export interface Provenance {

@@ -1,6 +1,6 @@
 {
   "name": "@allod/server",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "The Allod server and command line",
   "type": "module",
@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@allod/archive": "workspace:*",
+    "@allod/files-server": "workspace:*",
     "@allod/messages-server": "workspace:*",
     "@allod/photos-server": "workspace:*",
     "@allod/source-files": "workspace:*",

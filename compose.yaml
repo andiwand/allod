@@ -16,6 +16,17 @@ services:
       - ./config:/config
       # Takeouts and other exports to import; read-only.
       - ./import:/import:ro
+      # Photo folders you already have, to read in place (Admin → Libraries). Add :ro if Allod
+      # shouldn't add imports to them.
+      # - /srv/photos:/photos
     environment:
       # Your time zone: new libraries read photo and WhatsApp times without a zone in it.
       TZ: Etc/UTC
+      # Who owns what Allod writes (see README → Run the server with Docker): by default uid 1000.
+      # With `user: "0:0"` below, PUID/PGID make it run as that user; without them it runs as root,
+      # and files it adds to your folders take each folder's owner.
+      # PUID: "1000"
+      # PGID: "1000"
+      # UMASK: "002"   # new files group-writable, for a service account sharing a group
+    # user: "0:0"
+    # group_add: ["100"]

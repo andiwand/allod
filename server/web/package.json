@@ -13,7 +13,8 @@
     "@allod/web-ui": "workspace:*",
     "@allod/photos-web": "workspace:*",
     "@allod/messages-web": "workspace:*",
-    "svelte": "^5.40.0"
+    "svelte": "^5.40.0",
+    "@allod/files-web": "workspace:*"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.0.0",

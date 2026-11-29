@@ -14,13 +14,20 @@ export interface GalleryItem {
   height?: number;
   tags?: string[];
   asks?: string[];
+  /** Versions of one picture kept together: the hash of the one the gallery shows. */
+  stack?: string;
+  /** How many versions its stack has. */
+  stackSize?: number;
 }
 
 export interface Summary {
   areas: Record<string, number>;
   years: { year: number; count: number }[];
-  albums: { name: string; count: number; cover: string; newest: number }[];
+  /** `title`: a name given in the app (the folder keeps its own). */
+  albums: { name: string; title?: string; count: number; cover: string; newest: number }[];
   tags: { name: string; count: number }[];
+  /** A folder of the user's read in place: nothing in it renamed or moved. */
+  inPlace?: { folder: string; imports: string; write: boolean };
   /** Questions for the user: possible copies and unsure tags. */
   questions: number;
 }

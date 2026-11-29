@@ -8,7 +8,16 @@ import { Readable } from "node:stream";
 import { ExifTool } from "exiftool-vendored";
 import sharp from "sharp";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { better, dhash, hamming, isPhone, metaTags, PhotoLibrary, parseXmp } from "../src/index.ts";
+import {
+  better,
+  dhash,
+  hamming,
+  isMono,
+  isPhone,
+  metaTags,
+  PhotoLibrary,
+  parseXmp,
+} from "../src/index.ts";
 
 let work: string;
 let root: string;
@@ -46,6 +55,12 @@ beforeAll(async () => {
   });
   images.saver = await picture(800, 600, 70, { ...date, Make: "Apple", Model: "iPhone 15 Pro" });
   images.twin = await picture(1600, 1200, 90, date);
+  // The same picture in black and white, as an app's filter makes it (details kept).
+  images.mono = await sharp(images.original as Buffer)
+    .greyscale()
+    .jpeg({ quality: 92 })
+    .withMetadata()
+    .toBuffer();
 });
 
 beforeEach(async () => {
@@ -160,6 +175,48 @@ describe("the same picture twice", () => {
     const [q] = questions;
     await library.answerDuplicate(q?.key as string, "a");
     expect(library.items({}).map((i) => i.path)).toEqual([q?.a]);
+  });
+});
+
+describe("versions of one picture", () => {
+  it("stacks a black and white version with its colour one, without asking", async () => {
+    expect(await isMono(images.mono as Buffer)).toBe(true);
+    expect(await isMono(images.original as Buffer)).toBe(false);
+    const colour = await add("original", "phone");
+    const mono = await add("mono", "phone");
+    expect(mono?.status).toBe("added");
+    expect(library.questions().duplicates).toEqual([]);
+    const shown = library.items({ primaryOnly: true });
+    expect(shown.map((i) => i.path)).toEqual([colour?.path]);
+    expect(shown[0]?.stackSize).toBe(2);
+    const stack = library.stackOf(library.item(colour?.path as string) as never);
+    expect(stack.map((i) => i.path)).toEqual([colour?.path, mono?.path]);
+    expect((await read(mono?.path as string)).mono).toBe(true);
+    // A rebuilt index finds the stack in the sidecars, and asks nothing about it.
+    await rm(join(root, ".allod", "index.sqlite"));
+    await library.rebuildIndex();
+    expect(library.items({ primaryOnly: true })).toHaveLength(1);
+    expect(library.questions().duplicates).toEqual([]);
+  });
+
+  it("keeps both as versions when asked, and keeps the stack right when one goes", async () => {
+    await add("twin", "camera-roll");
+    await add("original", "phone");
+    const [q] = library.questions().duplicates;
+    await library.answerDuplicate(q?.key as string, "stack");
+    expect(library.questions().duplicates).toEqual([]);
+    expect(library.items({ primaryOnly: true })).toHaveLength(1);
+    // Another one on top, then one taken out: two single photos again.
+    await library.setCover(q?.b as string);
+    expect(library.items({ primaryOnly: true }).map((i) => i.path)).toEqual([q?.b]);
+    await library.unstack(q?.a as string);
+    expect(library.items({ primaryOnly: true })).toHaveLength(2);
+    expect(library.item(q?.b as string)?.stack).toBeUndefined();
+    // Stacked again, and the cover deleted: the other one is a single photo, not hidden.
+    await library.stack([q?.a as string], q?.b as string);
+    await library.delete(q?.b as string);
+    expect(library.items({ primaryOnly: true }).map((i) => i.path)).toEqual([q?.a]);
+    expect(library.item(q?.a as string)?.stack).toBeUndefined();
   });
 });
 

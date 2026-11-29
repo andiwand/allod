@@ -122,10 +122,13 @@ const empty = $derived(
           {/each}
           {#if canWrite}
             <div class="both">
-              <button class="btn ghost small" disabled={busy === q.key} onclick={() => answer(q.key, { duplicate: q.key, keep: "both" })}>
+              <button class="btn ghost small" disabled={busy === q.key} onclick={() => answer(q.key, { duplicate: q.key, keep: "stack" })}>
+                <Icon name="stack" size={16} /> Keep both as versions
+              </button>
+              <button class="btn quiet small" disabled={busy === q.key} onclick={() => answer(q.key, { duplicate: q.key, keep: "both" })}>
                 They are different pictures
               </button>
-              <small>Keeping one moves albums, people and descriptions to it; the other is deleted for good.</small>
+              <small>Keeping one moves albums, people and descriptions to it; the other is deleted for good. Versions stay together, one shown in the gallery.</small>
             </div>
           {/if}
         </article>

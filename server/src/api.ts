@@ -4,11 +4,12 @@
 // is stored). Every request that changes something must carry the header "X-Allod: 1", which a
 // cross-site form can't send. Logins are slowed down after failures.
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, readdir, stat, truncate, utimes } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { FileSpaceError } from "@allod/files-server";
 import type { Message } from "@allod/messages-server";
 import type { GalleryItem } from "@allod/photos-server";
 import { AccessError, type Context, QuotaError } from "./context.ts";
@@ -267,7 +268,31 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   router.get("/api/photos/:id/item", async (req) => {
     const { photos: library } = await photos(req);
     const item = itemOrThrow(library, pathParam(req));
-    return { item, record: await library.record(item.path), pair: library.pairOf(item) };
+    return {
+      item,
+      record: await library.record(item.path),
+      pair: library.pairOf(item),
+      stack: library.stackOf(item),
+    };
+  });
+
+  /** Versions of one picture: stack two or more, take one out, or show another on top. */
+  router.post("/api/photos/:id/stack", async (req) => {
+    const lib = ctx.access(userOf(req), libraryId(req), true);
+    const library = await ctx.photoLibrary(lib);
+    const body = await readJson<{ action?: string; path?: string; paths?: string[] }>(req);
+    const path = String(body.path ?? "");
+    itemOrThrow(library, path);
+    if (body.action === "stack") {
+      const paths = strings(body.paths);
+      for (const p of paths) itemOrThrow(library, p);
+      await library.stack(paths, path);
+    } else if (body.action === "unstack") await library.unstack(path);
+    else if (body.action === "cover") {
+      if (!library.item(path)?.stack) throw new HttpError(400, "not in a stack");
+      await library.setCover(path);
+    } else throw new HttpError(400, "action: stack, unstack or cover");
+    return { stack: library.stackOf(itemOrThrow(library, path)) };
   });
 
   router.get("/api/photos/:id/thumb", async (req) => {
@@ -325,17 +350,21 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const library = await ctx.photoLibrary(lib);
     const body = await readJson<{
       duplicate?: string;
-      keep?: "a" | "b" | "both";
+      keep?: "a" | "b" | "stack" | "both";
       path?: string;
       tag?: string;
       fits?: boolean;
     }>(req);
     try {
       if (body.duplicate !== undefined) {
-        if (body.keep !== "a" && body.keep !== "b" && body.keep !== "both") {
-          throw new HttpError(400, "keep: a, b or both");
+        if (!["a", "b", "stack", "both"].includes(String(body.keep))) {
+          throw new HttpError(400, "keep: a, b, stack or both");
         }
-        await library.answerDuplicate(String(body.duplicate), body.keep, user.username);
+        await library.answerDuplicate(
+          String(body.duplicate),
+          body.keep as "a" | "b" | "stack" | "both",
+          user.username,
+        );
       } else if (body.path !== undefined && body.tag !== undefined) {
         itemOrThrow(library, String(body.path));
         await library.answerTag(String(body.path), String(body.tag), body.fits === true);
@@ -347,6 +376,23 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       throw new HttpError(404, (error as Error).message);
     }
     ctx.usage.invalidate();
+    return { ok: true };
+  });
+
+  /** Reads a folder read in place again, for new, changed and moved files. */
+  router.post("/api/photos/:id/scan", async (req) => ({
+    job: jobView(await ctx.startScan(userOf(req), libraryId(req))),
+  }));
+
+  /** Names an album in the app; its folder keeps its own name. */
+  router.put("/api/photos/:id/album-name", async (req) => {
+    const lib = ctx.access(userOf(req), libraryId(req), true);
+    const library = await ctx.photoLibrary(lib);
+    const body = await readJson<{ path?: string; name?: string }>(req);
+    const path = String(body.path ?? "");
+    if (!library.summary().albums.some((a) => a.name === path))
+      throw new HttpError(404, "no such album");
+    await library.nameAlbum(path, String(body.name ?? "").slice(0, 200));
     return { ok: true };
   });
 
@@ -514,6 +560,104 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     }
     const dir = await chatDir(archive, req.query.get("folder"));
     await sendFile(req, join(dir, file), { cache: "private, max-age=86400", untrusted: true });
+  });
+
+  // ---------- files ----------
+
+  /** A Files place, its folder errors as HTTP errors. */
+  const place = async (req: Request) => ctx.space(userOf(req), libraryId(req));
+  const files = async <T>(work: () => Promise<T>): Promise<T> => {
+    try {
+      return await work();
+    } catch (error) {
+      if (error instanceof FileSpaceError) throw new HttpError(error.status, error.message);
+      throw error;
+    }
+  };
+  const filePath = (req: Request) => req.query.get("path") ?? "";
+
+  router.get("/api/files", async (req) => ({ places: await ctx.places(userOf(req)) }));
+
+  router.get("/api/files/:id/list", async (req) => {
+    const { space } = await place(req);
+    return files(async () => ({
+      entries: await space.list(filePath(req)),
+      writable: space.writable,
+    }));
+  });
+
+  router.get("/api/files/:id/file", async (req) => {
+    const { space } = await place(req);
+    const abs = await files(() => space.file(filePath(req)));
+    const download = req.query.get("download") === "1" ? basename(abs) : undefined;
+    await sendFile(req, abs, {
+      cache: "private, no-cache",
+      untrusted: true,
+      ...(download ? { download } : {}),
+    });
+  });
+
+  router.get("/api/files/:id/thumb", async (req) => {
+    const { space } = await place(req);
+    const abs = await files(() => space.file(filePath(req)));
+    const info = await stat(abs);
+    const size = req.query.get("size") === "l" ? "l" : "s";
+    // Cached outside the folder (it may be someone's, or read-only), by path and version.
+    const key = createHash("sha256").update(`${abs}\0${info.size}\0${info.mtimeMs}`).digest("hex");
+    const thumb = await thumbnail(join(ctx.dataDir, ".cache", "files"), abs, key, size);
+    if (!thumb) throw new HttpError(404, "no preview for this file");
+    await sendFile(req, thumb, { cache: "private, max-age=86400", type: "image/webp" });
+  });
+
+  router.post("/api/files/:id/folder", async (req) => {
+    const { space, changed } = await place(req);
+    const body = await readJson<{ path?: string; name?: string }>(req);
+    const path = await files(() => space.mkdir(String(body.path ?? ""), String(body.name ?? "")));
+    changed();
+    return { path };
+  });
+
+  router.post("/api/files/:id/move", async (req) => {
+    const { space, changed } = await place(req);
+    const body = await readJson<{ path?: string; to?: string; name?: string }>(req);
+    const path = await files(() =>
+      space.move(
+        String(body.path ?? ""),
+        body.to === undefined ? undefined : String(body.to),
+        String(body.name ?? ""),
+      ),
+    );
+    changed();
+    return { path };
+  });
+
+  router.delete("/api/files/:id/item", async (req) => {
+    const { space, changed } = await place(req);
+    await files(() => space.remove(filePath(req)));
+    changed();
+    return { ok: true };
+  });
+
+  /** Finished uploads into a folder, keeping the folders they were dropped with. */
+  router.post("/api/files/:id/upload", async (req) => {
+    const user = userOf(req);
+    const { space, changed } = await place(req);
+    const body = await readJson<{ path?: string; uploads?: string[] }>(req);
+    const placed: string[] = [];
+    try {
+      for (const id of strings(body.uploads)) {
+        const upload = ctx.state.upload(id);
+        if (!upload || upload.userId !== user.id) throw new HttpError(404, "no such upload");
+        if (upload.received < upload.size)
+          throw new HttpError(409, `${upload.name} is still uploading`);
+        const rel = relative(ctx.uploadRoot(upload), upload.path).split(sep).join("/");
+        placed.push(await files(() => space.put(upload.path, String(body.path ?? ""), rel)));
+        await ctx.deleteUpload(id);
+      }
+    } finally {
+      if (placed.length) changed();
+    }
+    return { paths: placed };
   });
 
   // ---------- uploads ----------
@@ -811,36 +955,71 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     return { ok: true };
   });
 
-  router.get("/api/admin/libraries", (req) => {
+  router.get("/api/admin/libraries", async (req) => {
     adminOf(req);
     return {
-      libraries: ctx.state.libraries().map((l) => ({ ...l, members: ctx.state.members(l.id) })),
+      libraries: await Promise.all(
+        ctx.state.libraries().map(async (l) => ({
+          ...l,
+          members: ctx.state.members(l.id),
+          inPlace: await ctx.inPlaceOf(l),
+        })),
+      ),
     };
   });
 
+  /** A folder read in place, as an admin gives it; null ends it. */
+  const inPlaceOption = (value: unknown) => {
+    if (value === null) return null;
+    if (typeof value !== "object" || !value) throw new HttpError(400, "inPlace: { folder, write }");
+    const v = value as { folder?: unknown; imports?: unknown; write?: unknown };
+    const imports = v.imports === undefined ? undefined : String(v.imports).trim();
+    if (imports !== undefined && (imports.split(/[\\/]/).includes("..") || isAbsolute(imports)))
+      throw new HttpError(400, "inPlace.imports: a subfolder, like Imports");
+    return {
+      folder: folder(v.folder),
+      ...(imports ? { imports } : {}),
+      write: v.write === true,
+    };
+  };
+
   router.post("/api/admin/libraries", async (req) => {
     adminOf(req);
-    const body = await readJson<{ app?: App; name?: string; path?: string }>(req);
+    const body = await readJson<{ app?: App; name?: string; path?: string; inPlace?: unknown }>(
+      req,
+    );
     const path = folder(body.path);
+    const inPlace = body.inPlace === undefined ? undefined : inPlaceOption(body.inPlace);
     const library = ctx.state.createLibrary({
       app: body.app as App,
       name: String(body.name ?? ""),
       path,
     });
     await mkdir(path, { recursive: true });
+    if (inPlace) {
+      try {
+        await ctx.setInPlace(adminOf(req), library.id, inPlace);
+      } catch (error) {
+        ctx.state.deleteLibrary(library.id);
+        throw error;
+      }
+    }
     return { library };
   });
 
   router.patch("/api/admin/libraries/:id", async (req) => {
     adminOf(req);
-    const body = await readJson<{ name?: string; path?: string }>(req);
+    const body = await readJson<{ name?: string; path?: string; inPlace?: unknown }>(req);
     const patch: { name?: string; path?: string } = {};
     if (body.name !== undefined) patch.name = String(body.name);
     if (body.path !== undefined) {
       patch.path = folder(body.path);
       await mkdir(patch.path, { recursive: true });
     }
-    return { library: ctx.state.updateLibrary(libraryId(req), patch) };
+    const library = ctx.state.updateLibrary(libraryId(req), patch);
+    if (body.inPlace !== undefined)
+      await ctx.setInPlace(adminOf(req), library.id, inPlaceOption(body.inPlace));
+    return { library, inPlace: await ctx.inPlaceOf(library) };
   });
 
   router.delete("/api/admin/libraries/:id", (req) => {

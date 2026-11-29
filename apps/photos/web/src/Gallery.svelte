@@ -13,6 +13,7 @@ let {
   tag,
   years = [],
   canWrite = false,
+  hides,
   onChange,
 }: {
   library: number;
@@ -21,6 +22,7 @@ let {
   tag?: string;
   years?: { year: number; count: number }[];
   canWrite?: boolean;
+  hides?: (path: string) => boolean;
   onChange?: () => void;
 } = $props();
 
@@ -123,6 +125,9 @@ function jump(year: number) {
   window.scrollTo({ top: 0 });
 }
 
+/** The years on the right, to jump to; the photos make room for them. */
+const showYears = $derived(years.length > 1 && !album && (area ?? "library") === "library");
+
 function removed(paths: string[]) {
   items = items.filter((i) => !paths.includes(i.path));
   if (open !== null && open >= items.length) open = items.length ? items.length - 1 : null;
@@ -130,7 +135,7 @@ function removed(paths: string[]) {
 }
 </script>
 
-<div class="gallery" bind:clientWidth={width}>
+<div class="gallery" class:with-years={showYears} bind:clientWidth={width}>
   {#if error}
     <p class="error-box">
       {error}
@@ -151,7 +156,9 @@ function removed(paths: string[]) {
               aria-label="{tile.item.kind === 'video' ? 'Video' : 'Photo'}, {tile.item.taken ? formatDateTime(tile.item.taken) : 'no date'}"
             >
               <img src={thumbUrl(library, tile.item.path)} alt="" loading="lazy" decoding="async" />
-              {#if tile.item.kind === "video"}
+              {#if tile.item.stackSize}
+                <span class="badge count" title="{tile.item.stackSize} versions"><Icon name="stack" size={13} stroke={2} />{tile.item.stackSize}</span>
+              {:else if tile.item.kind === "video"}
                 <span class="badge"><Icon name="play" size={14} stroke={2.2} /></span>
               {:else if tile.item.pair}
                 <span class="badge"><Icon name="live" size={14} stroke={2} /></span>
@@ -171,7 +178,7 @@ function removed(paths: string[]) {
   <div bind:this={sentinel} class="sentinel"></div>
 </div>
 
-{#if years.length > 1 && !album && (area ?? "library") === "library"}
+{#if showYears}
   <nav class="years" aria-label="Years">
     {#each years as y (y.year)}
       <button onclick={() => jump(y.year)} title={plural(y.count, "photo")}>{y.year}</button>
@@ -186,8 +193,13 @@ function removed(paths: string[]) {
     more={!done}
     bind:index={open}
     {canWrite}
+    {...hides ? { hides } : {}}
     onClose={() => (open = null)}
     onDeleted={removed}
+    onStacked={() => {
+      load(true);
+      onChange?.();
+    }}
     onNeedMore={() => !done && load()}
   />
 {/if}
@@ -262,6 +274,15 @@ function removed(paths: string[]) {
     color: #fff;
     backdrop-filter: blur(6px);
   }
+  .badge.count {
+    width: auto;
+    padding: 0 8px 0 6px;
+    border-radius: 12px;
+    display: flex;
+    gap: 3px;
+    font-size: 12px;
+    font-weight: 700;
+  }
   .skeletons {
     display: flex;
     flex-wrap: wrap;
@@ -302,9 +323,16 @@ function removed(paths: string[]) {
     color: var(--accent);
     background: var(--accent-soft);
   }
+  /* The years sit over the page's right edge: the photos end before them. */
+  .gallery.with-years {
+    margin-right: 52px;
+  }
   @media (max-width: 700px) {
     .years {
       display: none;
+    }
+    .gallery.with-years {
+      margin-right: 0;
     }
   }
 </style>

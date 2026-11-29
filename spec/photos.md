@@ -197,6 +197,8 @@ name) for the rest:
 | `allod:role`         | `original`, `edited`, `live-video`, `raw` |
 | `allod:provenance`   | list of (source id, id at the source, time of intake) |
 | `allod:archived`, `allod:hidden` | Google's archive and iCloud's hidden flags |
+| `allod:mono`         | `true` for a black and white (or toned) picture |
+| `allod:stack`        | versions of one picture kept together: the hash of the version the gallery shows |
 
 The sidecar is written by Allod. If another tool edits the standard fields, Allod keeps those
 edits. (Today Allod keeps the fields it knows; keeping other tools' fields it doesn't know when
@@ -266,9 +268,23 @@ again; its sidecar only gains a provenance entry and any albums.
   with `"supersededBy": "<hash of the better copy>"`, so it doesn't come back with a later
   import. The import reports it ("replaced", "worse copy").
 - **Unclear:** both stay, and the user is asked on the "Needs you" page.
+- **Black and white versions are stacked, not replaced.** Two copies where one has no colour
+  to speak of (black and white or toned like sepia, `allod:mono`) and the other has colour are
+  versions of one picture: both stay, in one stack, the colour one on top. A filter changes the
+  tones too, so for this the hashes may differ in up to 12 bits (with the same time and shape).
 - Photos imported before this existed get their hash when the tagging job looks at them; it then
   searches the whole library for copies and asks about them (it doesn't replace on its own).
   A rebuilt index does the same search.
+
+## Stacks
+
+Versions of one picture can be kept together as a stack: the colour photo and its black and
+white edit, an export and its original, two crops the user likes. Every version is a file of its
+own, where it is; their sidecars share `allod:stack`, the hash of the version the gallery shows
+(the cover). The others are a click away in the viewer, which can show another one on top or
+take one out. Stacks come from black and white versions found at intake or by the copy search,
+and from the answer "Keep both as versions" on the "Needs you" page. When the cover is deleted,
+the next version takes its place; a stack of one is no stack.
 
 ## Deleting
 
@@ -308,6 +324,42 @@ into the server's config folder, and pictures never leave the server. From a sco
 tag is given; between 0.25 and 0.45 the user is asked. Later, faces (who is in a photo) will
 come from a separate model slot.
 
+## A folder read in place
+
+A library can read a folder the user already has instead of laying out its own. `allod.toml`:
+
+```toml
+[in_place]
+folder = "/photos/anna"   # absolute, or relative to the library
+imports = "Imports"        # the subfolder imports go into
+write = false              # may Allod delete and replace files in the folder?
+```
+
+- **Nothing in the folder is renamed, moved or written**, except imports. Allod's own data stays
+  in the library's folder: sidecars in `sidecars/` (mirroring the folder: the sidecar of
+  `Trips/Italy/IMG_1.jpg` is `sidecars/Trips/Italy/IMG_1.jpg.xmp`), `deleted.jsonl`,
+  `albums.toml`, the index. Paths in the library are `folder/Trips/Italy/IMG_1.jpg`.
+- **Reading it** (`allod photos scan`, on server start, and "Look for new files"): new and
+  changed files get a sidecar; a file whose sidecar is newer than it is not read again. A file
+  moved within the folder keeps its sidecar's details (found by its hash). Files no longer there
+  leave the gallery, but their sidecars stay, so a file that comes back keeps everything. An
+  empty or missing folder (an unmounted drive) changes nothing.
+- **Albums are folders:** a file's album is the path of its nearest folder that isn't generic
+  (`Trips/Italy/DCIM` → `Trips/Italy`; see `files` in spec/sources.md). Names given in the app
+  are kept in `albums.toml`; the folder keeps its own. Albums from imports (a Takeout's) live
+  only in the sidecars; there is no `albums/` folder of links.
+- **Areas:** received media (messenger, download origins) shows as received, files without a
+  trustworthy date as undated — wherever they are in the folder.
+- **Imports** go to `<imports>/<year>/<original name>` (`<imports>/Undated/…`), with `_2` for a
+  name that is taken. Those files are Allod's: deleting them deletes them.
+- **Deleting and better copies:** with `write = false`, deleting a file in the folder only hides
+  it (its fingerprint in `deleted.jsonl`, its sidecar gone); the file stays and later reads leave
+  it out. A better copy then hides the worse one. With `write = true`, both work as in a library
+  Allod lays out.
+- **Ownership:** run as root, Allod gives files and folders it creates in the folder the
+  folder's owner and group. Otherwise they belong to whoever runs Allod; a shared group and
+  setgid folders (with umask 002) keep them usable for the folder's owner.
+
 ## Changing the layout
 
 (Planned.) When the templates in `allod.toml` change, `allod photos relayout` first prints every move it
@@ -321,8 +373,8 @@ One page collects what Allod isn't sure of, for the user to decide:
 
 - **The same picture?** Two copies side by side, with what tells them apart (size, file size,
   camera, date, where each came from) and which one looks better. Keep one (it gets everything
-  the other knew; the other is deleted for good with its fingerprint), or say they are different
-  pictures (`allod:notSame`).
+  the other knew; the other is deleted for good with its fingerprint), keep both as versions (a
+  stack, see "Stacks"), or say they are different pictures (`allod:notSame`).
 - **Tags to check:** "Is this a landscape?" — yes adds the tag, no rejects it for good.
 - **Undated photos:** a link to them (fixing dates on that page is planned).
 

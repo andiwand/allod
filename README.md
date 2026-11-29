@@ -104,12 +104,19 @@ export of the same chat adds only what is new.
 
 ## The web app
 
-`allod serve` runs the server with its web app: a timeline of your photos and videos, albums,
-a viewer that shows where each photo came from; your chats from every service, one
-conversation even when it spans WhatsApp and Signal; imports by upload or from the server's
-folders — drop anything in (photos, folders, zips, a Takeout, chat exports and backups) and it
-works out what it is; users, quotas and shared libraries for admins. The first visit asks for a setup code
-the server prints in its log. The web app needs the server and an account, even on one
+`allod serve` runs the server with its web app:
+
+- **Photos:** a timeline of your photos and videos, albums, a viewer that shows where each
+  photo came from.
+- **Messages:** your chats from every service, one conversation even when it spans WhatsApp
+  and Signal.
+- **Files:** your own folder, folders an admin gives you, and your photo folders, to browse and
+  add to.
+- **Import:** drop anything in (photos, folders, zips, a Takeout, chat exports and backups) and
+  it works out what it is; admins can also pick from the server's folders.
+- **Admin:** users, quotas, shared libraries and folders.
+
+The first visit asks for a setup code the server prints in its log. The web app needs the server and an account, even on one
 computer; the files stay usable without either.
 
 ```sh
@@ -141,6 +148,20 @@ cp ~/Downloads/takeout-*.zip import/                 # then Import → From the 
   and WhatsApp times without a zone in it.
 - **Import folders:** `import/` is offered to admins in the web app. Admin → Server can change
   the list; once saved there, it replaces `ALLOD_IMPORT`.
+- **Photo folders you already have** can be read in place (Admin → Libraries → An existing photo
+  folder): nothing in them is renamed or moved, their folders are the albums, and imports go to
+  an `Imports/` subfolder. Mount them into the container, read-only if Allod shouldn't add
+  anything (`- /srv/photos:/photos:ro`).
+- **Who owns the files.** A mounted folder keeps the owners and permissions it has on the server;
+  Docker can't map them per volume. So pick how Allod runs:
+  - *As one user* (default uid 1000, or `PUID`/`PGID` with `user: "0:0"`): what it writes belongs
+    to that user. Simple when one person's photos are involved.
+  - *As root* (`user: "0:0"` without `PUID`): files Allod adds to a folder read in place take that
+    folder's owner and group, so every user's folder stays theirs, whatever their uid.
+  - *As a service account sharing a group* with the folders' owners: `group_add: ["<gid>"]` and
+    `UMASK: "002"`, with the folders group-writable and setgid (`chmod -R g+rwX` and
+    `find … -type d -exec chmod g+s {} +` on the server). New files keep the folder's group and
+    stay writable for its owner.
 - **HTTPS:** the server speaks plain HTTP. Beyond your home network, put it behind a reverse
   proxy that terminates TLS, for example Caddy:
 

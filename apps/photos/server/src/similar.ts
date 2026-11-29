@@ -27,6 +27,49 @@ export async function dhash(input: string | Buffer): Promise<string | undefined>
   }
 }
 
+/**
+ * True if a picture has no colour to speak of: black and white, or toned (sepia) — the colour
+ * hardly varies across it. Undefined if unreadable.
+ */
+export async function isMono(input: string | Buffer): Promise<boolean | undefined> {
+  try {
+    const { data, info } = await sharp(input, { failOn: "none" })
+      .rotate()
+      .resize(48, 48, { fit: "inside" })
+      .removeAlpha()
+      .toColourspace("srgb")
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    if (info.channels < 3) return true;
+    // The spread of the two colour-opponent channels (Hasler and Süsstrunk's colourfulness,
+    // without its mean term, so that a sepia tone still counts as one colour).
+    let n = 0;
+    let srg = 0;
+    let syb = 0;
+    let qrg = 0;
+    let qyb = 0;
+    for (let i = 0; i + 2 < data.length; i += info.channels) {
+      const r = data[i] as number;
+      const g = data[i + 1] as number;
+      const b = data[i + 2] as number;
+      const rg = r - g;
+      const yb = (r + g) / 2 - b;
+      srg += rg;
+      syb += yb;
+      qrg += rg * rg;
+      qyb += yb * yb;
+      n++;
+    }
+    const spread = Math.sqrt(qrg / n - (srg / n) ** 2 + (qyb / n - (syb / n) ** 2));
+    return spread < MONO_SPREAD;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Below this spread of colour a picture counts as black and white (photos are mostly 20+). */
+export const MONO_SPREAD = 6;
+
 /** How many of the 64 bits differ. */
 export function hamming(a: string, b: string): number {
   let x = BigInt(`0x${a}`) ^ BigInt(`0x${b}`);

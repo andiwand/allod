@@ -1,4 +1,5 @@
 <script lang="ts">
+import { Files } from "@allod/files-web";
 import { Messages } from "@allod/messages-web";
 import { Photos } from "@allod/photos-web";
 import { bytes, get, Icon, type Library, onUnauthorized, post, type User } from "@allod/web-ui";
@@ -63,6 +64,7 @@ function pick(list: Library[], id: string | undefined): Library | undefined {
 const nav = [
   { id: "photos", label: "Photos", mark: "/brand/apps/photos.svg", to: "/photos" },
   { id: "messages", label: "Messages", mark: "/brand/apps/messages.svg", to: "/messages" },
+  { id: "files", label: "Files", mark: "/brand/apps/files.svg", to: "/files" },
 ];
 const PHOTO_VIEWS = ["albums", "undated", "received", "album", "tag", "review"] as const;
 const photoView = $derived(PHOTO_VIEWS.find((v) => v === parts[2]) ?? ("timeline" as const));
@@ -72,6 +74,7 @@ $effect(() => {
   const titles: Record<string, string> = {
     photos: "Photos",
     messages: "Messages",
+    files: "Files",
     import: "Import",
     admin: "Admin",
   };
@@ -161,6 +164,8 @@ $effect(() => {
         {:else}
           <p class="none">You have no Messages archive. Ask an admin to give you one.</p>
         {/if}
+      {:else if section === "files"}
+        <Files placeId={parts[1]} path={parts.slice(2).join("/")} navigate={route.go} />
       {:else if section === "import"}
         <Import {libraries} params={route.params} onImported={refreshMe} navigate={route.go} />
       {:else if section === "admin" && user.isAdmin}
@@ -376,7 +381,9 @@ $effect(() => {
       inset: auto 0 0 0;
       z-index: 50;
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      /* One column per entry, however many apps there are. */
+      grid-auto-flow: column;
+      grid-auto-columns: minmax(0, 1fr);
       height: calc(64px + env(safe-area-inset-bottom));
       padding-bottom: env(safe-area-inset-bottom);
       background: color-mix(in srgb, var(--paper-2) 92%, transparent);

@@ -1,7 +1,7 @@
 <script lang="ts">
 // Full-screen viewer: one photo or video at a time, arrows and swipes to move, an info panel
 // that shows what Allod knows about the file and where it came from.
-import { Dialog, del, formatDateTime, get, Icon } from "@allod/web-ui";
+import { Dialog, del, formatDateTime, get, Icon, post } from "@allod/web-ui";
 import { onMount, untrack } from "svelte";
 import {
   fileUrl,
@@ -18,7 +18,9 @@ let {
   more = false,
   index = $bindable(),
   canWrite = false,
+  hides = () => false,
   onClose,
+  onStacked = () => {},
   onDeleted,
   onNeedMore,
 }: {
@@ -28,7 +30,11 @@ let {
   more?: boolean;
   index: number;
   canWrite?: boolean;
+  /** True if deleting a file only hides it (a folder read in place Allod may not change). */
+  hides?: (path: string) => boolean;
   onClose: () => void;
+  /** A stack changed (another version on top, one taken out): the gallery shows other files. */
+  onStacked?: () => void;
   onDeleted: (paths: string[]) => void;
   onNeedMore: () => void;
 } = $props();
@@ -36,7 +42,10 @@ let {
 let info = $state(
   typeof localStorage !== "undefined" && localStorage.getItem("allod.info") === "1",
 );
-let detail: { record: PhotoRecord; pair: GalleryItem[] } | undefined = $state();
+let detail: { record: PhotoRecord; pair: GalleryItem[]; stack: GalleryItem[] } | undefined =
+  $state();
+/** The version of a stack looked at, if not the one the gallery shows. */
+let version: string | undefined = $state();
 let showEdited = $state(false);
 let playingLive = $state(false);
 let confirmDelete = $state(false);
@@ -48,7 +57,11 @@ let closeButton: HTMLButtonElement | undefined = $state();
 const item = $derived(items[index] as GalleryItem);
 const live = $derived(detail?.pair.find((p) => p.role === "live-video"));
 const edited = $derived(detail?.pair.find((p) => p.role === "edited"));
-const shown = $derived(showEdited && edited ? edited : item);
+const versions = $derived(detail?.stack ?? []);
+const shown = $derived(
+  versions.find((v) => v.path === version) ?? (showEdited && edited ? edited : item),
+);
+const hiding = $derived(hides(item.path));
 
 // The details of the item shown; only when the item changes, not when more items load.
 const path = $derived(item.path);
@@ -57,8 +70,9 @@ $effect(() => {
   detail = undefined;
   detailError = "";
   showEdited = false;
+  version = undefined;
   playingLive = false;
-  get<{ record: PhotoRecord; pair: GalleryItem[] }>(
+  get<{ record: PhotoRecord; pair: GalleryItem[]; stack: GalleryItem[] }>(
     `/api/photos/${library}/item?path=${encodeURIComponent(current)}`,
   )
     .then((d) => {
@@ -170,6 +184,17 @@ const ORIGINS: Record<string, string> = {
   download: "Downloaded",
   unknown: "Unknown",
 };
+
+async function stackAction(action: "cover" | "unstack") {
+  if (!shown) return;
+  try {
+    await post(`/api/photos/${library}/stack`, { action, path: shown.path });
+    onStacked();
+    onClose();
+  } catch (e) {
+    error = (e as Error).message;
+  }
+}
 </script>
 
 <svelte:window onkeydown={key} />
@@ -203,8 +228,8 @@ const ORIGINS: Record<string, string> = {
         <Icon name="info" />
       </button>
       {#if canWrite}
-        <button class="icon-btn" onclick={openDelete} aria-label="Delete" title="Delete">
-          <Icon name="trash" />
+        <button class="icon-btn" onclick={openDelete} aria-label={hiding ? "Hide" : "Delete"} title={hiding ? "Hide" : "Delete"}>
+          <Icon name={hiding ? "close" : "trash"} />
         </button>
       {/if}
     </div>
@@ -226,6 +251,21 @@ const ORIGINS: Record<string, string> = {
         />
       {/if}
     {/key}
+    {#if versions.length > 1}
+      <div class="versions" role="group" aria-label="Versions" onpointerdown={(e) => e.stopPropagation()}>
+        {#each versions as v, n (v.path)}
+          <button class:on={v.path === shown.path} onclick={() => (version = v.path === item.path ? undefined : v.path)} aria-label="Version {n + 1}" title={n === 0 ? "Shown in the gallery" : `Version ${n + 1}`}>
+            <img src={thumbUrl(library, v.path)} alt="" />
+          </button>
+        {/each}
+        {#if canWrite}
+          {#if shown.path !== versions[0]?.path}
+            <button class="pill" onclick={() => stackAction("cover")}><Icon name="check" size={15} /> Show this one</button>
+          {/if}
+          <button class="pill" onclick={() => stackAction("unstack")}><Icon name="close" size={15} /> Take out</button>
+        {/if}
+      </div>
+    {/if}
     {#if index > 0}
       <button class="nav prev" onclick={() => go(-1)} aria-label="Previous"><Icon name="left" size={28} /></button>
     {/if}
@@ -305,19 +345,62 @@ const ORIGINS: Record<string, string> = {
   {/if}
 </div>
 
-<Dialog bind:open={confirmDelete} title="Delete for good?" width={440}>
-  <p>
-    The file, its details and its album links are removed from the library{#if live || edited}, together with its
-      {live ? "Live Photo video" : "edited version"}{/if}. Allod keeps only a fingerprint, so no later import brings it back.
-  </p>
+<Dialog bind:open={confirmDelete} title={hiding ? "Hide this photo?" : "Delete for good?"} width={440}>
+  {#if hiding}
+    <p>
+      It stays in your folder, untouched; Allod no longer shows it{#if live || edited}, nor its
+        {live ? "Live Photo video" : "edited version"}{/if}, and leaves it out when it reads the folder again.
+    </p>
+  {:else}
+    <p>
+      The file, its details and its album links are removed from the library{#if live || edited}, together with its
+        {live ? "Live Photo video" : "edited version"}{/if}. Allod keeps only a fingerprint, so no later import brings it back.
+    </p>
+  {/if}
   {#if error}<p class="error-box">{error}</p>{/if}
   {#snippet actions()}
     <button class="btn ghost" onclick={() => (confirmDelete = false)}>Keep it</button>
-    <button class="btn danger" onclick={remove} disabled={deleting}>{deleting ? "Deleting…" : "Delete"}</button>
+    <button class="btn danger" onclick={remove} disabled={deleting}>{deleting ? (hiding ? "Hiding…" : "Deleting…") : hiding ? "Hide" : "Delete"}</button>
   {/snippet}
 </Dialog>
 
 <style>
+  .versions {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px;
+    border-radius: 16px;
+    background: rgb(0 0 0 / 0.55);
+    backdrop-filter: blur(10px);
+    z-index: 3;
+    max-width: calc(100% - 32px);
+    overflow-x: auto;
+  }
+  .versions > button:not(.pill) {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 2px solid transparent;
+    border-radius: 9px;
+    overflow: hidden;
+    background: #222;
+    cursor: pointer;
+    flex: none;
+  }
+  .versions > button.on {
+    border-color: #fff;
+  }
+  .versions img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
   .viewer {
     position: fixed;
     inset: 0;

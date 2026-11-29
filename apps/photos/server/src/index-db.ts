@@ -28,6 +28,10 @@ export interface GalleryItem {
   asks: string[];
   /** A model has looked at it. */
   scored: boolean;
+  /** Versions of one picture kept together: the hash of the one the gallery shows. */
+  stack?: string;
+  /** How many versions its stack has (in gallery listings). */
+  stackSize?: number;
 }
 
 /** A question for the user: two files that look like the same picture. */
@@ -43,7 +47,10 @@ export interface ItemQuery {
   area?: GalleryItem["area"];
   album?: string;
   tag?: string;
-  /** Only the first file of each pair (the photo of a Live Photo, the original of an edit). */
+  /**
+   * Only what the gallery shows: the first file of each pair (the photo of a Live Photo, the
+   * original of an edit), and of each stack its cover.
+   */
   primaryOnly?: boolean;
   /** Keyset paging: items after this one in the order (newest first). */
   after?: { sortMs: number; path: string };
@@ -51,7 +58,7 @@ export interface ItemQuery {
 }
 
 /** Bump when the tables change: the index is then dropped and rebuilt from the sidecars. */
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 /** Which file of a pair the gallery shows: the lowest rank in the pair. */
 const RANK: Record<Role, number> = { original: 0, edited: 1, raw: 2, "live-video": 3 };
@@ -59,7 +66,8 @@ const RANK: Record<Role, number> = { original: 0, edited: 1, raw: 2, "live-video
 /** Only the first file of each pair: no file of its pair in its folder ranks before it. */
 function primary(table: string): string {
   return `NOT EXISTS (SELECT 1 FROM items o
-    WHERE o.pair = ${table}.pair AND o.dir = ${table}.dir AND o.rank < ${table}.rank)`;
+    WHERE o.pair = ${table}.pair AND o.dir = ${table}.dir AND o.rank < ${table}.rank)
+    AND (${table}.stack IS NULL OR ${table}.stack = ${table}.sha256)`;
 }
 const PRIMARY = primary("items");
 
@@ -67,7 +75,15 @@ function dirOf(path: string): string {
   return path.slice(0, path.lastIndexOf("/") + 1);
 }
 
-export function areaOf(path: string): GalleryItem["area"] {
+export function areaOf(
+  path: string,
+  record?: Pick<PhotoRecord, "taken" | "origin">,
+): GalleryItem["area"] {
+  // A folder read in place keeps its own order: the area comes from what is known of the file.
+  if (path.startsWith("folder/") && record) {
+    if (record.origin === "messenger" || record.origin === "download") return "received";
+    return record.taken ? "library" : "undated";
+  }
   if (path.startsWith("library/undated/")) return "undated";
   if (path.startsWith("received/")) return "received";
   return "library";
@@ -91,6 +107,8 @@ interface ItemRow {
   tags: string;
   asks: string;
   scored: number;
+  stack: string | null;
+  stack_size?: number;
 }
 
 function fromRow(r: ItemRow): GalleryItem {
@@ -115,6 +133,8 @@ function fromRow(r: ItemRow): GalleryItem {
     item.height = r.height;
   }
   if (r.phash) item.phash = r.phash;
+  if (r.stack) item.stack = r.stack;
+  if (r.stack_size && r.stack_size > 1) item.stackSize = r.stack_size;
   item.tags = JSON.parse(r.tags) as string[];
   item.asks = JSON.parse(r.asks) as string[];
   return item;
@@ -166,7 +186,8 @@ export class PhotoIndex {
         phash TEXT,
         tags TEXT NOT NULL,
         asks TEXT NOT NULL,
-        scored INTEGER NOT NULL
+        scored INTEGER NOT NULL,
+        stack TEXT
       );
       CREATE TABLE IF NOT EXISTS review (
         key TEXT PRIMARY KEY,
@@ -177,6 +198,7 @@ export class PhotoIndex {
       CREATE INDEX IF NOT EXISTS items_order ON items (area, sort_ms DESC, path DESC);
       CREATE INDEX IF NOT EXISTS items_time ON items (sort_ms);
       CREATE INDEX IF NOT EXISTS items_pair ON items (pair, dir);
+      CREATE INDEX IF NOT EXISTS items_stack ON items (stack);
     `);
     this.getStmt = db.prepare("SELECT path FROM files WHERE sha256 = ?");
     this.putStmt = db.prepare(
@@ -185,8 +207,8 @@ export class PhotoIndex {
     this.putItemStmt = db.prepare(
       `INSERT OR REPLACE INTO items
          (path, dir, sha256, taken, sort_ms, kind, area, origin, confidence, role, rank, pair, albums,
-          width, height, phash, tags, asks, scored)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          width, height, phash, tags, asks, scored, stack)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
   }
 
@@ -222,7 +244,7 @@ export class PhotoIndex {
       record.taken ?? null,
       ms(record.taken) || ms(record.dateGuess),
       isVideoName(path) ? "video" : "photo",
-      areaOf(path),
+      areaOf(path, record),
       record.origin,
       record.dateConfidence,
       record.role,
@@ -235,6 +257,7 @@ export class PhotoIndex {
       JSON.stringify(record.tags),
       JSON.stringify(openQuestions(record)),
       record.tagScores ? 1 : 0,
+      record.stack ?? null,
     );
   }
 
@@ -281,6 +304,10 @@ export class PhotoIndex {
   }
 
   /** Forgets the questions about a file (it was deleted, replaced, or answered). */
+  dropQuestion(key: string): void {
+    this.db.prepare("DELETE FROM review WHERE key = ?").run(key);
+  }
+
   dropQuestions(path: string): void {
     this.db.prepare("DELETE FROM review WHERE a = ? OR b = ?").run(path, path);
   }
@@ -317,7 +344,10 @@ export class PhotoIndex {
       where.push("(sort_ms < ? OR (sort_ms = ? AND path < ?))");
       params.push(query.after.sortMs, query.after.sortMs, query.after.path);
     }
-    const sql = `SELECT * FROM items ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+    const sql = `SELECT items.*,
+        CASE WHEN items.stack IS NULL THEN 1
+          ELSE (SELECT COUNT(*) FROM items s WHERE s.stack = items.stack) END AS stack_size
+      FROM items ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
       ORDER BY sort_ms DESC, path DESC LIMIT ?`;
     params.push(Math.min(query.limit ?? 200, 1000));
     return (this.db.prepare(sql).all(...params) as unknown as ItemRow[]).map(fromRow);
@@ -328,6 +358,15 @@ export class PhotoIndex {
       | ItemRow
       | undefined;
     return row ? fromRow(row) : undefined;
+  }
+
+  /** The versions in a stack, the cover first. */
+  stack(id: string): GalleryItem[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM items WHERE stack = ? ORDER BY sha256 != stack, sort_ms, path")
+        .all(id) as unknown as ItemRow[]
+    ).map(fromRow);
   }
 
   /** The other files of a pair, in the same folder. */

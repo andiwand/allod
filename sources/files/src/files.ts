@@ -10,11 +10,13 @@ import { basename } from "node:path";
 import type { Readable } from "node:stream";
 import { type ArchivePart, openPart } from "@allod/archive";
 import {
+  folderAlbum,
   type IngestStatus,
   type ItemMember,
   isMediaName,
   isRawName,
   isVideoName,
+  JUNK,
   type PhotoLibrary,
   type Role,
   type StagedFile,
@@ -45,13 +47,6 @@ export interface FilesSummary {
   albums: number;
 }
 
-/** Folders every camera, phone or computer makes: not albums. */
-const GENERIC =
-  /^(dcim|camera|camera roll|kamera|\d{3}[a-z_]{5}|[\d\W_]+|pictures|photos|images|bilder|fotos|img|imgs|media|exports?|exported|new folder|neuer ordner|untitled folder|unbenannter ordner|downloads?|desktop|schreibtisch|backups?|uploads?|google photos|icloud photos|photos library|takeout|screenshots|bildschirmfotos|whatsapp.*|telegram.*|signal.*|threema.*|instagram|snapchat|facebook|messenger)$/i;
-
-/** Hidden files, macOS resource forks, thumbnail caches of NAS boxes. */
-const JUNK = /(^|\/)(\.|__MACOSX\/|@eaDir\/|\.thumbnails\/)/;
-
 /** An archive's own name, without what a download adds ("-20240501T101010Z-001"). */
 function archiveName(name: string): string {
   return name
@@ -60,17 +55,9 @@ function archiveName(name: string): string {
     .trim();
 }
 
-/**
- * The album for a file at `folder` (its folders, "/" between them): the nearest folder that
- * isn't a generic one. Undefined when there is none.
- */
+/** The album for a file at `folder`: the name of its nearest folder that isn't a generic one. */
 export function albumOf(folder: string): string | undefined {
-  const parts = folder.split("/").filter(Boolean);
-  for (let i = parts.length - 1; i >= 0; i--) {
-    const name = (parts[i] as string).trim();
-    if (name && !GENERIC.test(name)) return name.replaceAll("/", "_");
-  }
-  return undefined;
+  return folderAlbum(folder)?.split("/").at(-1)?.trim().replaceAll("/", "_");
 }
 
 interface Entry {

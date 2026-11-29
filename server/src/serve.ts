@@ -55,6 +55,9 @@ export async function serve(
     );
   }
   const api = buildApi(ctx, () => (ctx.state.countUsers() === 0 ? setupCode : undefined));
+  // Folders read in place may have changed while the server was off.
+  ctx.scanFolders().catch((e: Error) => log(`reading folders: ${e.message}`));
+  ctx.ensureOwnFiles().catch((e: Error) => log(`files folders: ${e.message}`));
 
   const server = createServer(async (raw: IncomingMessage, res: ServerResponse) => {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);

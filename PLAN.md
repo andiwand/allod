@@ -132,6 +132,9 @@ Details in [`spec/photos.md`](spec/photos.md).
 - Metadata that is not in the file (albums, descriptions, the original name, where it came from)
   goes into an XMP sidecar next to it (`<file>.xmp`).
 - Live Photos, RAW+JPEG and edited versions keep one shared base name.
+- **Or the user's own folder, read in place:** a library can show an existing photo folder as
+  it is (its folders are the albums, imports go to a subfolder, Allod's notes stay outside it).
+  Built 2026-11-29, see "A folder read in place" in `spec/photos.md`.
 - **No false dates.** Every capture time has a confidence. Upload or copy times are never
   taken as capture times; such files go to `library/undated/` and a "Fix dates" view on the
   website instead of piling up on one day in the timeline.
@@ -182,6 +185,9 @@ Details in [`spec/photos.md`](spec/photos.md).
   ODF, OOXML, PDF and more into HTML. It gives Documents its viewer and light editing, and the
   text for search.
 - Documents are plain files in a folder (like a drive). Sync and sharing come from the shared packages and the server.
+- **Files** (built 2026-11-29, see [`spec/files.md`](spec/files.md)): folders on the server as
+  they are — each user's own, folders an admin maps to people, and the folders of their Photos
+  libraries — to browse, add to and tidy up. Documents will add viewing and search on top.
 - **The same library previews and indexes attachments** in Mail, Messages and Notes. A PDF in a
   2014 email becomes viewable and searchable.
 - Import from Google Drive: Takeout, or continuous through the Drive API while moving (Google
@@ -366,6 +372,35 @@ server keeps the refresh token). A self-hosted server uses an OAuth client the u
 in Google Cloud Console; API keys can't read private data. Credentials live in the server's
 state, never in the data folder.
 
+## Privacy from the server's admin
+
+A server run by family or a friend still means trusting whoever runs it: today the admin can
+read every file. Allod should let a user keep their data from the admin, by encrypting and
+decrypting it on their own devices (client-side, end-to-end). Planned; nothing of it is built.
+
+- **Per library, by choice.** A library is either plain (as now: files anyone with the disk can
+  read, and everything the server does for you) or sealed. Sealed is for what must stay private;
+  plain stays the default, because files-as-the-truth matters most for most people.
+- **What sealed means:** files and sidecars are stored encrypted (one key per file, wrapped with
+  the library's key; names encrypted too). The library key never reaches the server unwrapped:
+  it is wrapped with a key derived from the user's passphrase (Argon2id) and with a recovery key
+  the user prints or keeps. Lose both, and the data is gone — said plainly when sealing.
+- **What moves to the devices:** the server can't look into sealed files, so the clients do what
+  it does now: dates, thumbnails, copies and stacks (by keyed hashes, so the server can't tell
+  which photos are the same), tags and faces (the local models run on the phone or in the
+  browser), search (an encrypted index the client downloads). The phone app does it while
+  charging; the web app for what is uploaded through it.
+- **Sharing** works with public keys: each account has a key pair, and a shared library's key is
+  wrapped for every member. Taking someone out means a new library key for what comes after.
+- **The web app's weak spot:** the server sends the web app's code, so a malicious admin could
+  send one that steals the passphrase. The phone and desktop apps don't have that problem
+  (their code comes from a store or a signed release); for the browser, a small extension that
+  checks the web app against the signed release, or a downloadable web app, closes it.
+- **What the admin still sees:** how much each user stores, how many files, when they change —
+  not what they are. Backups of sealed libraries stay sealed.
+- **Formats:** sealed files are age-encrypted (X25519, ChaCha20-Poly1305), one file per file,
+  so that tools outside Allod can open them with the user's key. The spec comes before the code.
+
 ## Technology
 
 Decided on 2026-11-29: **TypeScript** for the server and the website. With the server first,
@@ -406,6 +441,7 @@ project's homepage. Planned; what exists today is marked with ✓:
 spec/                 ✓ formats and protocols: the contract every part follows
   photos.md           ✓
   messages.md         ✓
+  files.md            ✓
   sources.md          ✓
   api/                the HTTP API as OpenAPI; TypeScript, Swift and Kotlin types are generated
                       from it (before the phone app; today the API lives in server/src/api.ts)
@@ -484,11 +520,10 @@ with its web UI comes first, the phone apps with Photos (step 5), desktop later.
 ## Directions for later
 
 - Sharing between servers (federation), and families or groups on one server.
-- End-to-end encryption for hosted servers; a hosted subscription.
+- A hosted subscription (with sealed libraries, see "Privacy from the server's admin").
 - Peer-to-peer sync between one's own devices without any server.
 - More archives on the same model: social-media takeouts (Instagram, Facebook, X), YouTube
   history, browser history and bookmarks, health data, voice memos.
-- A files/drive app (Documents may grow into it).
 - Bookmarks and RSS, location sharing with family.
 - A mail front end on top of the archive.
 - Collaborative editing of notes and documents (CRDT).

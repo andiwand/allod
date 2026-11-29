@@ -1,11 +1,17 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 // The Allod command line: the server, its users, and imports into Photos and Messages libraries.
 
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { MessageLibrary } from "@allod/messages-server";
-import { type LibraryWarning, PhotoLibrary } from "@allod/photos-server";
+import {
+  type LibraryWarning,
+  loadOrCreateConfig,
+  PhotoLibrary,
+  saveConfig,
+} from "@allod/photos-server";
+import { importFiles } from "@allod/source-files";
 import {
   importTakeout,
   type ProgressEvent,
@@ -26,6 +32,8 @@ ${pc.bold("Usage")}
   allod users add <username> [--admin] [--name <name>] [--quota 50GB]
   allod users list
   allod photos import google-takeout <part>... --library <folder>
+  allod photos import files <file, folder or zip>... --library <folder>
+  allod photos scan --library <folder> [--folder <your photos> [--write]]
   allod photos reindex --library <folder>
   allod messages import whatsapp <export>... --library <folder>
 
@@ -74,6 +82,16 @@ ${pc.bold("Import a WhatsApp backup, Telegram, Signal and Threema")}
                      Signal Desktop's data; the folder defaults to where Signal keeps it.
   allod messages import threema <backup.zip> --library <folder> --password <p> [--me <name>]
                      A Threema data backup from Android.
+
+${pc.bold("Photos as they are")}
+  allod photos import files <file, folder or zip>... --library <folder>
+                     Plain photos and videos; folders become albums.
+  allod photos scan --library <folder> --folder <your photos> [--write]
+                     Reads a folder of yours in place: nothing in it is renamed, moved or
+                     written; imports go to its Imports/ subfolder; its folders are the albums.
+                     Allod's own data stays in --library. With --write, deleting and keeping the
+                     better copy change files there; without, they only hide them. Run it again
+                     (without --folder) to pick up what changed.
 
 ${pc.bold("Rebuild the index")}
   allod photos reindex --library <folder>
@@ -563,6 +581,89 @@ async function importMessenger(
   );
 }
 
+async function importPlainFiles(args: string[]): Promise<void> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { library: { type: "string" } },
+  });
+  if (!values.library) fail("--library <folder> is missing");
+  if (positionals.length === 0) fail("give the photos, folders or zips to import");
+  const library = await PhotoLibrary.open(fromCwd(values.library));
+  const status = new Status();
+  try {
+    const s = await importFiles(library, positionals.map(fromCwd), {
+      onProgress: (done, total, name) =>
+        status.update(
+          `${bar(total ? done / total : 1)} ${number(done)}/${number(total)}  ${pc.dim(name)}`,
+        ),
+    });
+    status.clear();
+    process.stdout.write(
+      `${pc.green("✔")} ${number(s.added)} added, ${number(s.duplicates)} already there, ${number(s.albums)} albums` +
+        `${s.ignored ? pc.dim(`, ${number(s.ignored)} other files left out`) : ""}\n`,
+    );
+  } finally {
+    status.clear();
+    await library.close();
+  }
+}
+
+async function scanFolder(args: string[]): Promise<void> {
+  const { values } = parseArgs({
+    args,
+    options: {
+      library: { type: "string" },
+      folder: { type: "string" },
+      write: { type: "boolean" },
+    },
+  });
+  if (!values.library) fail("--library <folder> is missing");
+  const root = fromCwd(values.library);
+  if (values.folder) {
+    const folder = fromCwd(values.folder);
+    if (!existsSync(folder) || !statSync(folder).isDirectory()) fail(`${folder} is not a folder`);
+    mkdirSync(root, { recursive: true });
+    const config = await loadOrCreateConfig(root);
+    config.inPlace = {
+      folder,
+      imports: config.inPlace?.imports ?? "Imports",
+      write: values.write === true,
+    };
+    await saveConfig(root, config);
+  }
+  const library = await PhotoLibrary.open(root);
+  if (!library.folder) {
+    await library.close();
+    fail("this library reads no folder in place yet: give it one with --folder");
+  }
+  process.stdout.write(`${pc.bold("Reading")} ${pc.cyan(library.folder as string)}\n\n`);
+  const status = new Status();
+  try {
+    const s = await library.scanFolder((done, total, name) =>
+      status.update(
+        `${bar(total ? done / total : 1)} ${number(done)}/${number(total)}  ${pc.dim(name)}`,
+      ),
+    );
+    status.clear();
+    const rows: [string, number][] = [
+      ["Photos and videos", s.files],
+      ["New", s.added],
+      ["Changed", s.changed],
+      ["Moved", s.moved],
+      ["Gone", s.gone],
+      ["Hidden", s.hidden],
+      ["Second copies", s.copies],
+    ];
+    for (const [label, n] of rows)
+      if (n || label === "Photos and videos")
+        process.stdout.write(`  ${label.padEnd(18)} ${number(n).padStart(7)}\n`);
+  } finally {
+    status.clear();
+    await library.close();
+  }
+}
+
 async function reindex(args: string[]): Promise<void> {
   const { values } = parseArgs({ args, options: { library: { type: "string" } } });
   if (!values.library) fail("--library <folder> is missing");
@@ -585,6 +686,10 @@ async function main(argv: string[]): Promise<void> {
     return importGoogleTakeout(rest.slice(1));
   }
   if (app === "photos" && command === "reindex") return reindex(rest);
+  if (app === "photos" && command === "scan") return scanFolder(rest);
+  if (app === "photos" && command === "import" && rest[0] === "files") {
+    return importPlainFiles(rest.slice(1));
+  }
   if (app === "serve") return serveCommand(argv.slice(1));
   if (app === "users") return usersCommand(argv.slice(1));
   if (app === "messages" && command === "import" && rest[0] === "whatsapp") {

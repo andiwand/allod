@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream, createWriteStream } from "node:fs";
 import {
   appendFile,
+  chown,
   copyFile,
   link,
   mkdir,
@@ -16,23 +17,32 @@ import {
   utimes,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve as resolvePath,
+  sep,
+} from "node:path";
 import type { Readable } from "node:stream";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { DateTime } from "luxon";
-import { stringify } from "smol-toml";
+import { parse as parseToml, stringify } from "smol-toml";
 import { type LibraryConfig, loadOrCreateConfig } from "./config.ts";
 import { isoWithOffset, type ResolvedTime, resolveCaptureTime } from "./dates.ts";
+import { folderAlbum, JUNK } from "./folders.ts";
 import {
   type DuplicateQuestion,
   type GalleryItem,
   type ItemQuery,
   PhotoIndex,
 } from "./index-db.ts";
-import { type FileFacts, isVideoName, MetadataReader } from "./metadata.ts";
+import { type FileFacts, isMediaName, isRawName, isVideoName, MetadataReader } from "./metadata.ts";
 import { classifyOrigin } from "./origin.ts";
-import { better, type Copy, hamming, SAME_PICTURE, sameShape } from "./similar.ts";
+import { better, type Copy, hamming, isMono, SAME_PICTURE, sameShape } from "./similar.ts";
 import { metaTags, SURE } from "./tags.ts";
 import { normalizedExtension, renderTemplate, safeSegment, stem, usesTaken } from "./template.ts";
 import type {
@@ -55,6 +65,12 @@ export const UNDATED_DIR = "undated";
 export const ALBUM_FILE = ".album.toml";
 /** Fingerprints of deleted content, one JSON object per line. Part of the data, not a cache. */
 export const DELETED_FILE = "deleted.jsonl";
+/** Paths of files in a folder read in place start with this: "folder/Trips/Italy/IMG_1.jpg". */
+export const FOLDER_TOP = "folder";
+/** Sidecars of a folder read in place, mirroring it, so that nothing is written into it. */
+export const SIDECAR_DIR = "sidecars";
+/** Names the user gives albums in the app, by album path. Part of the data. */
+export const ALBUM_NAMES_FILE = "albums.toml";
 
 export interface DeletedEntry {
   sha256: string;
@@ -92,6 +108,8 @@ interface Base {
 export class PhotoLibrary {
   readonly root: string;
   readonly config: LibraryConfig;
+  /** The folder read in place, absolute; undefined for a library Allod lays out itself. */
+  readonly folder: string | undefined;
   private readonly index: PhotoIndex;
   private readonly metadata: MetadataReader;
   private readonly onWarning: (warning: LibraryWarning) => void;
@@ -105,6 +123,7 @@ export class PhotoLibrary {
   ) {
     this.root = root;
     this.config = config;
+    this.folder = config.inPlace ? resolvePath(root, config.inPlace.folder) : undefined;
     this.index = index;
     this.metadata = metadata;
     this.onWarning = onWarning;
@@ -124,7 +143,210 @@ export class PhotoLibrary {
     );
     if (index.isEmpty()) await library.rebuildIndex();
     await library.loadDeleted();
+    await library.loadAlbumNames();
     return library;
+  }
+
+  // ---------- album names; a folder read in place ----------
+
+  private albumNames: Record<string, string> = {};
+
+  private async loadAlbumNames(): Promise<void> {
+    try {
+      const raw = parseToml(await readFile(join(this.root, ALBUM_NAMES_FILE), "utf8"));
+      const names = raw.names;
+      if (names && typeof names === "object" && !Array.isArray(names)) {
+        for (const [path, name] of Object.entries(names)) {
+          if (typeof name === "string") this.albumNames[path] = name;
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+        this.onWarning({ message: `${ALBUM_NAMES_FILE}: ${(error as Error).message}` });
+    }
+  }
+
+  /** Gives an album a name in the app; its folder keeps its own. An empty name removes it. */
+  async nameAlbum(path: string, name: string): Promise<void> {
+    const trimmed = name.trim();
+    if (trimmed && trimmed !== path.split("/").at(-1)) this.albumNames[path] = trimmed;
+    else delete this.albumNames[path];
+    const file = join(this.root, ALBUM_NAMES_FILE);
+    const tmp = `${file}.${randomUUID()}.tmp`;
+    await writeFile(
+      tmp,
+      `# Names given to albums in the app, by folder. Folders are never renamed.\n\n${stringify({ names: this.albumNames })}\n`,
+    );
+    await rename(tmp, file);
+  }
+
+  /** True if Allod may change this file: its own, or in a folder read in place where allowed. */
+  writable(path: string): boolean {
+    const posix = toPosix(path);
+    if (!inFolder(posix)) return true;
+    const inPlace = this.config.inPlace;
+    return !!inPlace && (inPlace.write || posix.startsWith(`${FOLDER_TOP}/${inPlace.imports}/`));
+  }
+
+  /** Makes a folder for imports; in a folder read in place, each new one owned like it. */
+  private async makeDir(dir: string): Promise<void> {
+    if (!inFolder(toPosix(dir))) {
+      await mkdir(join(this.root, dir), { recursive: true });
+      return;
+    }
+    const parts = toPosix(dir).split("/").slice(1);
+    for (let i = 1; i <= parts.length; i++) {
+      const abs = this.resolve([FOLDER_TOP, ...parts.slice(0, i)].join("/"));
+      try {
+        await mkdir(abs);
+        await this.adopt(abs);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+  }
+
+  /**
+   * Run as root, Allod gives what it writes into a folder read in place the folder's owner and
+   * group, so the folder stays the user's. Otherwise files belong to whoever runs Allod.
+   */
+  private async adopt(abs: string): Promise<void> {
+    if (!this.folder || process.getuid?.() !== 0) return;
+    if (relative(this.folder, abs).startsWith("..")) return;
+    const owner = await stat(this.folder);
+    await chown(abs, owner.uid, owner.gid).catch(() => {});
+  }
+
+  /**
+   * Reads the folder in place: new and changed files get a sidecar (in sidecars/, never next to
+   * them), files gone from it leave the gallery. Sidecars of files that are gone stay, so a file
+   * that comes back, or was moved, keeps everything known about it. Nothing in the folder is
+   * renamed, moved or written.
+   */
+  async scanFolder(
+    onProgress?: (done: number, total: number, name: string) => void,
+  ): Promise<ScanSummary> {
+    const folder = this.folder;
+    if (!folder) throw new Error("this library reads no folder in place");
+    const info = await stat(folder).catch(() => undefined);
+    if (!info?.isDirectory()) throw new Error(`${folder} is not there; is the drive mounted?`);
+
+    // 1. What is there, and which files belong together (same name in the same folder).
+    const files: { rel: string; mtimeMs: number }[] = [];
+    for await (const abs of walk(folder)) {
+      const rel = toPosix(relative(folder, abs));
+      if (JUNK.test(rel) || !isMediaName(rel)) continue;
+      const st = await stat(abs).catch(() => undefined);
+      if (st) files.push({ rel, mtimeMs: st.mtimeMs });
+    }
+    const known = this.index.withPrefix(`${FOLDER_TOP}/`);
+    if (files.length === 0 && known.length > 0) {
+      throw new Error(`${folder} holds no photos now; is the drive mounted? Nothing was changed.`);
+    }
+    const groups = new Map<string, typeof files>();
+    for (const f of files) {
+      const key = `${dirname(f.rel)}\u0000${stem(basename(f.rel)).toLowerCase()}`;
+      groups.set(key, [...(groups.get(key) ?? []), f]);
+    }
+
+    // 2. Each new or changed file gets its record; unchanged ones are only checked.
+    const summary: ScanSummary = {
+      files: files.length,
+      added: 0,
+      changed: 0,
+      moved: 0,
+      gone: 0,
+      hidden: 0,
+      copies: 0,
+    };
+    const at = isoWithOffset(DateTime.now());
+    const seen = new Set<string>();
+    let done = 0;
+    for (const list of groups.values()) {
+      const hasImage = list.some((f) => !isVideoName(f.rel) && !isRawName(f.rel));
+      const roleOf = (name: string): Role =>
+        isVideoName(name) && hasImage
+          ? "live-video"
+          : isRawName(name) && hasImage
+            ? "raw"
+            : "original";
+      // The picture first: the other files of its pair take its time.
+      const first = (f: { rel: string }) => (roleOf(f.rel) === "original" ? 0 : 1);
+      const group = [...list].sort((a, b) => first(a) - first(b));
+      let groupTime: ResolvedTime | undefined;
+      for (const f of group) {
+        const relPath = `${FOLDER_TOP}/${f.rel}`;
+        seen.add(relPath);
+        onProgress?.(++done, files.length, basename(f.rel));
+        const sidecar = await stat(this.sidecarPath(relPath)).catch(() => undefined);
+        if (sidecar && sidecar.mtimeMs >= f.mtimeMs && this.index.item(relPath)) continue;
+        const abs = this.resolve(relPath);
+        const sha256 = await hashFile(abs).catch(() => undefined);
+        if (!sha256) continue;
+        if (this.deleted.has(sha256)) {
+          summary.hidden++;
+          continue;
+        }
+        const before = sidecar ? await this.readSidecar(relPath).catch(() => undefined) : undefined;
+        if (before?.sha256 === sha256) {
+          // Only its date changed (a copy, a sync): the sidecar is right; index it again.
+          this.index.put(sha256, relPath);
+          this.index.putItem(relPath, before);
+          continue;
+        }
+        // The same content at another path: moved (the old file is gone), or a second copy.
+        const other = this.index.get(sha256);
+        let carried: PhotoRecord | undefined;
+        if (other !== undefined && other !== relPath) {
+          if (await stat(this.resolve(other)).catch(() => undefined)) {
+            summary.copies++;
+            continue;
+          }
+          carried = await this.readSidecar(other).catch(() => undefined);
+          await rm(this.sidecarPath(other), { force: true });
+          this.index.remove(other);
+          summary.moved++;
+        }
+        const name = basename(f.rel);
+        const dir = dirname(f.rel) === "." ? "" : dirname(f.rel);
+        const role = roleOf(name);
+        const member: ItemMember = {
+          role,
+          file: { path: abs, sha256, size: 0 },
+          hints: { originalName: name, folders: dir ? dir.split("/") : [] },
+        };
+        const facts = await this.metadata.read(abs, name);
+        let time = this.resolveTime(member, facts);
+        if (groupTime && rank(groupTime.confidence) > rank(time.confidence)) time = groupTime;
+        if (role === "original") groupTime = time;
+        const origin = classifyOrigin(
+          facts.device
+            ? { originalName: name, folders: member.hints.folders ?? [], device: facts.device }
+            : { originalName: name, folders: member.hints.folders ?? [] },
+        );
+        const record = buildRecord(member, facts, time, origin, "folder", at, []);
+        // The album is the folder itself, by its own path: names in the app map onto it.
+        const album = folderAlbum(dir);
+        record.albums = album ? [album] : [];
+        if (group.length > 1) record.pair = stem(name);
+        const keep = carried ?? (before && before.sha256 !== sha256 ? before : undefined);
+        if (keep) carryOver(keep, record);
+        await this.writeSidecar(relPath, record);
+        this.index.put(sha256, relPath);
+        if (carried) continue;
+        if (before) summary.changed++;
+        else summary.added++;
+      }
+    }
+
+    // 3. Files no longer there leave the gallery (their sidecars stay).
+    for (const path of known) {
+      if (seen.has(path)) continue;
+      this.index.remove(path);
+      summary.gone++;
+    }
+    await this.scanCopies();
+    return summary;
   }
 
   private deleted = new Set<string>();
@@ -162,6 +384,8 @@ export class PhotoLibrary {
     const targets = [item, ...(options.withPair ? this.index.pairOf(item) : [])];
     const done: string[] = [];
     for (const target of targets) {
+      // Its stack goes on without it (with a new cover, if it was the cover).
+      if (target.stack) await this.unstack(target.path);
       const abs = this.resolve(target.path);
       let record: PhotoRecord | undefined;
       try {
@@ -170,7 +394,7 @@ export class PhotoLibrary {
       // Album links: files in its album folders with the same inode, or copies of it (on file
       // systems without hard links).
       const info = await stat(abs).catch(() => undefined);
-      if (info) {
+      if (info && !inFolder(target.path)) {
         for (const album of record?.albums ?? []) {
           const dir = join(this.root, ALBUMS_DIR, ...album.split("/"));
           for (const name of await listDir(dir)) {
@@ -193,8 +417,9 @@ export class PhotoLibrary {
       if (options.supersededBy) entry.supersededBy = options.supersededBy;
       await appendFile(join(this.root, DELETED_FILE), `${JSON.stringify(entry)}\n`);
       this.deleted.add(target.sha256);
-      await rm(abs, { force: true });
-      await rm(`${abs}.xmp`, { force: true });
+      // In a folder read in place, a file Allod may not change stays; it is only left out.
+      if (this.writable(target.path)) await rm(abs, { force: true });
+      await rm(this.sidecarPath(target.path), { force: true });
       this.index.remove(target.path);
       done.push(target.path);
     }
@@ -217,12 +442,119 @@ export class PhotoLibrary {
   }
 
   /** Two single photos that look like the same picture, unless the user said they aren't. */
-  private looksSame(a: GalleryItem, b: GalleryItem, notSame: string[]): boolean {
+  private looksSame(
+    a: GalleryItem,
+    b: GalleryItem,
+    notSame: string[],
+    limit = SAME_PICTURE,
+  ): boolean {
     if (a.path === b.path || a.pair || b.pair || !a.phash || !b.phash) return false;
     // All zeros: an unreadable file, or a picture with no detail (all one colour).
     if (/^0+$/.test(a.phash) || /^0+$/.test(b.phash)) return false;
     if (notSame.includes(b.sha256)) return false;
-    return hamming(a.phash, b.phash) <= SAME_PICTURE;
+    // Already kept together as versions.
+    if (a.stack && a.stack === b.stack) return false;
+    return hamming(a.phash, b.phash) <= limit;
+  }
+
+  /** Close enough to be the same picture, or (looser) a black and white version of it. */
+  private async sameOrToned(
+    a: GalleryItem,
+    b: GalleryItem,
+    recordA?: PhotoRecord,
+  ): Promise<"same" | "toned" | undefined> {
+    const close = hamming(a.phash as string, b.phash as string);
+    if (close <= SAME_PICTURE) return "same";
+    if (close > TONED_PICTURE) return undefined;
+    // A filter changes the tones as well: looser, but only when exactly one has no colour.
+    const [ma, mb] = [await this.monoOf(a, recordA), await this.monoOf(b)];
+    return ma !== undefined && mb !== undefined && ma !== mb ? "toned" : undefined;
+  }
+
+  /** Black and white? From the sidecar, or (files from before it knew) from the file. */
+  private async monoOf(item: GalleryItem, record?: PhotoRecord): Promise<boolean | undefined> {
+    const r = record ?? (await this.readSidecar(item.path).catch(() => undefined));
+    if (r?.mono) return true;
+    return isMono(this.resolve(item.path));
+  }
+
+  /**
+   * Two copies of one picture where one is black and white and the other in colour are
+   * versions, not a worse copy: they are stacked, the colour one on top. True if so.
+   */
+  private async stackIfToned(
+    a: GalleryItem,
+    b: GalleryItem,
+    recordA?: PhotoRecord,
+  ): Promise<boolean> {
+    const [ma, mb] = [await this.monoOf(a, recordA), await this.monoOf(b)];
+    if (ma === undefined || mb === undefined || ma === mb) return false;
+    await this.stack([a.path, b.path], ma ? b.path : a.path);
+    return true;
+  }
+
+  // ---------- stacks: versions of one picture, kept together ----------
+
+  /** The versions in an item's stack (the cover first); empty if it is in none. */
+  stackOf(item: GalleryItem): GalleryItem[] {
+    return item.stack ? this.index.stack(item.stack) : [];
+  }
+
+  /**
+   * Keeps files together as versions of one picture: the gallery shows `cover`, the others are
+   * a click away. Stacks they are in already join this one.
+   */
+  async stack(paths: string[], coverPath: string): Promise<void> {
+    const cover = this.index.item(coverPath);
+    if (!cover) throw new Error("no such file");
+    const members = new Map<string, GalleryItem>();
+    for (const path of [coverPath, ...paths]) {
+      const item = this.index.item(path);
+      if (!item) throw new Error("no such file");
+      members.set(item.path, item);
+      for (const other of this.stackOf(item)) members.set(other.path, other);
+    }
+    if (members.size < 2) return;
+    for (const member of members.values()) {
+      if (member.stack !== cover.sha256) await this.setStack(member.path, cover.sha256);
+    }
+    // Questions about two of its versions are answered.
+    for (const q of this.index.questions()) {
+      if (members.has(q.a) && members.has(q.b)) this.index.dropQuestion(q.key);
+    }
+  }
+
+  /** Takes a file out of its stack; the rest stays together, with a new cover if needed. */
+  async unstack(path: string): Promise<void> {
+    const item = this.index.item(path);
+    if (!item?.stack) return;
+    const rest = this.stackOf(item).filter((i) => i.path !== path);
+    await this.setStack(path, undefined);
+    if (rest.length < 2) {
+      for (const other of rest) await this.setStack(other.path, undefined);
+      return;
+    }
+    if (item.stack === item.sha256) {
+      const cover = rest[0] as GalleryItem;
+      for (const other of rest) await this.setStack(other.path, cover.sha256);
+    }
+  }
+
+  /** Shows another version of a stack in the gallery. */
+  async setCover(path: string): Promise<void> {
+    const item = this.index.item(path);
+    if (!item?.stack) throw new Error("not in a stack");
+    await this.stack(
+      this.stackOf(item).map((i) => i.path),
+      path,
+    );
+  }
+
+  private async setStack(path: string, id: string | undefined): Promise<void> {
+    const record = await this.readSidecar(path);
+    if (id) record.stack = id;
+    else delete record.stack;
+    await this.writeSidecar(path, record);
   }
 
   /**
@@ -237,17 +569,19 @@ export class PhotoLibrary {
     if (!item?.phash || !item.taken) return undefined;
     const others = this.index
       .near(item.sortMs, PhotoLibrary.COPY_WINDOW_MS)
-      .filter((o) => this.looksSame(item, o, record.notSame ?? []))
+      .filter((o) => this.looksSame(item, o, record.notSame ?? [], TONED_PICTURE))
       .sort(
         (x, y) =>
           hamming(item.phash as string, x.phash as string) -
           hamming(item.phash as string, y.phash as string),
       );
     const other = others[0];
-    if (!other) return undefined;
+    if (!other || !(await this.sameOrToned(item, other, record))) return undefined;
     const mine = await this.copyOf(item, record);
     const theirs = await this.copyOf(other);
     if (!sameShape(mine, theirs)) return undefined;
+    if (await this.stackIfToned(item, other, record))
+      return result("added", path, await this.readSidecar(path));
     const choice = better(mine, theirs);
     if (choice === "a") {
       await this.supersede(other.path, path);
@@ -312,11 +646,19 @@ export class PhotoLibrary {
     return { duplicates: this.index.questions(), tags: this.index.tagQuestions() };
   }
 
-  /** The user's answer to "the same picture?": keep a, keep b, or both are different pictures. */
-  async answerDuplicate(key: string, answer: "a" | "b" | "both", by?: string): Promise<void> {
+  /**
+   * The user's answer to "the same picture?": keep a, keep b, keep both as versions of one
+   * picture (a stack; the better one, if Allod has a view, on top), or both are different pictures.
+   */
+  async answerDuplicate(
+    key: string,
+    answer: "a" | "b" | "stack" | "both",
+    by?: string,
+  ): Promise<void> {
     const q = this.index.questions().find((x) => x.key === key);
     if (!q) throw new Error("no such question");
-    if (answer === "a") await this.supersede(q.b, q.a, by);
+    if (answer === "stack") await this.stack([q.a, q.b], q.suggest === "b" ? q.b : q.a);
+    else if (answer === "a") await this.supersede(q.b, q.a, by);
     else if (answer === "b") await this.supersede(q.a, q.b, by);
     else {
       const a = await this.readSidecar(q.a);
@@ -398,10 +740,12 @@ export class PhotoLibrary {
         const b = items[j] as GalleryItem;
         if (b.sortMs - a.sortMs > PhotoLibrary.COPY_WINDOW_MS) break;
         const record = await this.readSidecar(a.path).catch(() => undefined);
-        if (!record || !this.looksSame(a, b, record.notSame ?? [])) continue;
+        if (!record || !this.looksSame(a, b, record.notSame ?? [], TONED_PICTURE)) continue;
+        if (!(await this.sameOrToned(a, b, record))) continue;
         const ca = await this.copyOf(a, record);
         const cb = await this.copyOf(b);
         if (!sameShape(ca, cb)) continue;
+        if (await this.stackIfToned(a, b, record)) continue;
         this.index.putQuestion({
           key: questionKey(a.sha256, b.sha256),
           a: a.path,
@@ -527,7 +871,11 @@ export class PhotoLibrary {
         }
         return results;
       }
-      const top = destination === "library" ? LIBRARY_DIR : join(RECEIVED_DIR, origin);
+      const top = this.folder
+        ? FOLDER_TOP
+        : destination === "library"
+          ? LIBRARY_DIR
+          : join(RECEIVED_DIR, origin);
       base = this.reserveBase(top, this.relativeBase(primary, groupTime, facts, sourceId));
       const record = buildRecord(primary, facts, groupTime, origin, sourceId, at, albums);
       const path = await this.place(primary, base, record, albums, sourceId, true, paired);
@@ -579,6 +927,12 @@ export class PhotoLibrary {
     facts: FileFacts,
     sourceId: string,
   ): string {
+    // A folder read in place gets imports in its subfolder, by year, under their own names.
+    const imports = this.config.inPlace?.imports;
+    if (imports) {
+      const year = time.taken ? time.taken.toFormat("yyyy") : "Undated";
+      return `${imports}/${year}/${safeSegment(stem(member.hints.originalName))}`;
+    }
     const template = this.config.layout.library;
     if (!time.taken && usesTaken(template)) {
       return `${UNDATED_DIR}/${safeSegment(stem(member.hints.originalName))}`;
@@ -627,15 +981,16 @@ export class PhotoLibrary {
     const suffix = ROLE_SUFFIX[member.role];
     const fileName = (n: string) => (ext ? `${n}.${ext}` : n);
     const first = base.name;
-    await mkdir(join(this.root, base.dir), { recursive: true });
+    await this.makeDir(base.dir);
     let name = `${first}${suffix}`;
     for (let n = 2; ; n++) {
-      if (await moveNew(member.file.path, join(this.root, base.dir, fileName(name)))) break;
+      if (await moveNew(member.file.path, this.resolve(join(base.dir, fileName(name))))) break;
       if (primary) base.name = `${first}_${n}`;
       name = primary ? `${base.name}${suffix}` : `${first}${suffix}_${n}`;
     }
     const relPath = join(base.dir, fileName(name));
-    const absPath = join(this.root, relPath);
+    const absPath = this.resolve(relPath);
+    await this.adopt(absPath);
     try {
       if (record.taken) {
         const when = new Date(record.taken);
@@ -647,7 +1002,7 @@ export class PhotoLibrary {
     } catch (error) {
       // Without its sidecar the file is not part of the library; the source still has it.
       await rm(absPath, { force: true });
-      await rm(`${absPath}.xmp`, { force: true });
+      await rm(this.sidecarPath(relPath), { force: true });
       this.index.remove(toPosix(relPath));
       throw error;
     }
@@ -714,12 +1069,26 @@ export class PhotoLibrary {
     await this.writeSidecar(relPath, record);
   }
 
+  /** Where a file's sidecar is: next to it, or (in a folder read in place) in sidecars/. */
+  private sidecarPath(relPath: string): string {
+    const posix = toPosix(relPath);
+    if (inFolder(posix)) {
+      return join(
+        this.root,
+        SIDECAR_DIR,
+        ...`${posix.slice(FOLDER_TOP.length + 1)}.xmp`.split("/"),
+      );
+    }
+    return join(this.root, `${relPath}.xmp`);
+  }
+
   private async readSidecar(relPath: string): Promise<PhotoRecord> {
-    return parseXmp(await readFile(join(this.root, `${relPath}.xmp`), "utf8"));
+    return parseXmp(await readFile(this.sidecarPath(relPath), "utf8"));
   }
 
   private async writeSidecar(relPath: string, record: PhotoRecord): Promise<void> {
-    const path = join(this.root, `${relPath}.xmp`);
+    const path = this.sidecarPath(relPath);
+    if (inFolder(toPosix(relPath))) await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.${randomUUID()}.tmp`;
     await writeFile(tmp, formatXmp(record));
     await rename(tmp, path);
@@ -739,8 +1108,23 @@ export class PhotoLibrary {
     return this.index.pairOf(item);
   }
 
-  summary(): ReturnType<PhotoIndex["summary"]> {
-    return this.index.summary();
+  summary(): Omit<ReturnType<PhotoIndex["summary"]>, "albums"> & {
+    albums: (ReturnType<PhotoIndex["summary"]>["albums"][number] & { title?: string })[];
+    inPlace?: { folder: string; imports: string; write: boolean };
+  } {
+    const summary = this.index.summary();
+    const inPlace =
+      this.config.inPlace && this.folder
+        ? { ...this.config.inPlace, folder: this.folder }
+        : undefined;
+    return {
+      ...summary,
+      albums: summary.albums.map((a) => {
+        const title = this.albumNames[a.name];
+        return title ? { ...a, title } : a;
+      }),
+      ...(inPlace ? { inPlace } : {}),
+    };
   }
 
   /** The full record of a file, from its sidecar. */
@@ -750,8 +1134,11 @@ export class PhotoLibrary {
 
   /** The absolute path of a file in the library, refusing anything outside it. */
   resolve(path: string): string {
-    const abs = join(this.root, path);
-    const rel = relative(this.root, abs);
+    const posix = toPosix(path);
+    const inside = this.folder && (posix === FOLDER_TOP || posix.startsWith(`${FOLDER_TOP}/`));
+    const base = inside ? (this.folder as string) : this.root;
+    const abs = inside ? join(base, posix.slice(FOLDER_TOP.length + 1)) : join(this.root, path);
+    const rel = relative(base, abs);
     if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || path.includes("\0")) {
       throw new Error("path outside the library");
     }
@@ -771,6 +1158,8 @@ export class PhotoLibrary {
     sha256: string,
     sourceId: string,
   ): Promise<void> {
+    // A folder read in place gets no album folders: its albums live in the sidecars.
+    if (inFolder(toPosix(relPath))) return;
     const dir = join(this.root, ALBUMS_DIR, ...albumPath(album).split("/"));
     await mkdir(dir, { recursive: true });
     await this.writeAlbumFile(dir, album, sourceId);
@@ -827,10 +1216,16 @@ export class PhotoLibrary {
   async rebuildIndex(): Promise<number> {
     let count = 0;
     await this.index.refill(async () => {
-      for (const top of [LIBRARY_DIR, RECEIVED_DIR]) {
-        for await (const sidecar of walk(join(this.root, top))) {
+      const tops: [string, string][] = [
+        [join(this.root, LIBRARY_DIR), join(this.root, LIBRARY_DIR)],
+        [join(this.root, RECEIVED_DIR), join(this.root, RECEIVED_DIR)],
+      ];
+      // A folder read in place: its sidecars are in sidecars/, its files in the folder.
+      if (this.folder) tops.push([join(this.root, SIDECAR_DIR), this.folder]);
+      for (const [top, files] of tops) {
+        for await (const sidecar of walk(top)) {
           if (!sidecar.endsWith(".xmp")) continue;
-          const file = sidecar.slice(0, -".xmp".length);
+          const file = join(files, relative(top, sidecar)).slice(0, -".xmp".length);
           let record: PhotoRecord;
           try {
             record = parseXmp(await readFile(sidecar, "utf8"));
@@ -839,10 +1234,15 @@ export class PhotoLibrary {
             continue;
           }
           if (!(await stat(file).catch(() => undefined))?.isFile()) {
-            this.onWarning({ message: "sidecar without its file, skipped", path: sidecar });
+            // In a folder read in place that is normal: the file was moved or is offline.
+            if (files !== this.folder)
+              this.onWarning({ message: "sidecar without its file, skipped", path: sidecar });
             continue;
           }
-          const relPath = toPosix(relative(this.root, file));
+          const relPath =
+            files === this.folder
+              ? `${FOLDER_TOP}/${toPosix(relative(this.folder, file))}`
+              : toPosix(relative(this.root, file));
           if (this.withMetaTags(relPath, record)) await this.writeSidecar(relPath, record);
           this.index.put(record.sha256, relPath);
           this.index.putItem(relPath, record);
@@ -852,6 +1252,50 @@ export class PhotoLibrary {
     });
     await this.scanCopies();
     return count;
+  }
+}
+
+/** A black and white version may be this far from its colour one (filters change the tones). */
+const TONED_PICTURE = 12;
+
+export interface ScanSummary {
+  /** Photos and videos in the folder. */
+  files: number;
+  added: number;
+  /** Files whose content changed (edited in place). */
+  changed: number;
+  moved: number;
+  /** Files no longer in the folder. */
+  gone: number;
+  /** Files the user deleted (hid) before. */
+  hidden: number;
+  /** Second copies of a file already there; shown once. */
+  copies: number;
+}
+
+/** True for a path in a folder read in place. */
+function inFolder(path: string): boolean {
+  return path === FOLDER_TOP || path.startsWith(`${FOLDER_TOP}/`);
+}
+
+/** What the user and the sources said about a file, onto a new record of it (moved or edited). */
+function carryOver(from: PhotoRecord, to: PhotoRecord): void {
+  // Where it came from stays; the folder is added once.
+  to.provenance = [
+    ...from.provenance,
+    ...to.provenance.filter((p) => !from.provenance.some((f) => f.source === p.source)),
+  ];
+  to.subjects = [...new Set([...from.subjects, ...to.subjects])];
+  to.tags = [...new Set([...to.tags, ...from.tags])];
+  if (from.tagsRejected) to.tagsRejected = from.tagsRejected;
+  if (from.notSame) to.notSame = from.notSame;
+  for (const key of ["title", "description", "rating", "gps", "archived"] as const) {
+    if (from[key] !== undefined && to[key] === undefined)
+      (to as unknown as Record<string, unknown>)[key] = from[key];
+  }
+  if (from.dateConfidence === "user" && from.taken) {
+    to.taken = from.taken;
+    to.dateConfidence = "user";
   }
 }
 
@@ -940,6 +1384,7 @@ function buildRecord(
   if (time.guessSource) record.dateGuessSource = time.guessSource;
   if (facts.device) record.device = facts.device;
   if (facts.phash) record.phash = facts.phash;
+  if (facts.mono) record.mono = true;
   if (facts.width && facts.height) {
     record.width = facts.width;
     record.height = facts.height;
@@ -986,9 +1431,15 @@ async function moveNew(from: string, to: string): Promise<boolean> {
     await link(from, to);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
-    // No hard links on this file system: check, then rename.
+    // No hard links on this file system, or another disk: check, then rename or copy.
     if (await stat(to).catch(() => undefined)) return false;
-    await rename(from, to);
+    try {
+      await rename(from, to);
+    } catch (moveError) {
+      if ((moveError as NodeJS.ErrnoException).code !== "EXDEV") throw moveError;
+      await copyFile(from, to, constants.COPYFILE_EXCL);
+      await unlink(from);
+    }
     return true;
   }
   await unlink(from);

@@ -4,17 +4,21 @@
 import {
   bytes,
   count,
+  createUpload,
   del,
+  droppedFiles,
   formatDateTime,
   get,
   Icon,
   type Library,
+  type Picked,
+  pickedFiles,
   plural,
   post,
   qs,
+  type UploadInfo,
+  upload,
 } from "@allod/web-ui";
-import { untrack } from "svelte";
-import { createUpload, type UploadInfo, upload } from "./upload.ts";
 
 interface Kind {
   id: string;
@@ -149,43 +153,7 @@ $effect(() => () => {
 
 // ---------- step 1: drop ----------
 
-/** Every file in what was dropped, with the folder it was in (folders are walked). */
-async function dropped(dt: DataTransfer): Promise<{ file: File; folder: string }[]> {
-  // Entries must be taken before the first await: the drop's data goes away after it.
-  const top = [...dt.items].map((i) => i.webkitGetAsEntry?.()).filter((e) => !!e);
-  if (top.length === 0) return [...dt.files].map((file) => ({ file, folder: "" }));
-  const out: { file: File; folder: string }[] = [];
-  async function walk(entry: FileSystemEntry, folder: string) {
-    if (entry.isFile) {
-      const file = await new Promise<File>((res, rej) =>
-        (entry as FileSystemFileEntry).file(res, rej),
-      );
-      out.push({ file, folder });
-    } else if (entry.isDirectory) {
-      const reader = (entry as FileSystemDirectoryEntry).createReader();
-      const inside = folder ? `${folder}/${entry.name}` : entry.name;
-      for (;;) {
-        const batch = await new Promise<FileSystemEntry[]>((res, rej) =>
-          reader.readEntries(res, rej),
-        );
-        if (batch.length === 0) break;
-        for (const e of batch) await walk(e, inside);
-      }
-    }
-  }
-  for (const entry of top) await walk(entry, "");
-  return out;
-}
-
-const fromInput = (files: FileList) =>
-  [...files].map((file) => ({
-    file,
-    folder: file.webkitRelativePath
-      ? file.webkitRelativePath.split("/").slice(0, -1).join("/")
-      : "",
-  }));
-
-function add(files: { file: File; folder: string }[]) {
+function add(files: Picked[]) {
   error = "";
   // Hidden files and macOS leftovers are never wanted.
   const wanted = files.filter(
@@ -407,7 +375,7 @@ function onDrop(e: DragEvent) {
   e.preventDefault();
   dragging = 0;
   if (step !== "drop" || !e.dataTransfer) return;
-  dropped(e.dataTransfer).then(add, (err: Error) => (error = err.message));
+  droppedFiles(e.dataTransfer).then(add, (err: Error) => (error = err.message));
 }
 </script>
 
@@ -435,7 +403,7 @@ function onDrop(e: DragEvent) {
   {#if step === "drop"}
     <section class="stage">
       <label class="drop" class:dragging={dragging > 0}>
-        <input class="sr-only" type="file" multiple onchange={(e) => { const i = e.currentTarget as HTMLInputElement; if (i.files) add(fromInput(i.files)); i.value = ""; }} />
+        <input class="sr-only" type="file" multiple onchange={(e) => { const i = e.currentTarget as HTMLInputElement; if (i.files) add(pickedFiles(i.files)); i.value = ""; }} />
         <span class="mark"><Icon name="upload" size={34} /></span>
         <strong>Drop anything here</strong>
         <small>
@@ -448,7 +416,7 @@ function onDrop(e: DragEvent) {
       </label>
       <div class="more">
         <label class="btn ghost small">
-          <input class="sr-only" type="file" webkitdirectory onchange={(e) => { const i = e.currentTarget as HTMLInputElement; if (i.files) add(fromInput(i.files)); i.value = ""; }} />
+          <input class="sr-only" type="file" webkitdirectory onchange={(e) => { const i = e.currentTarget as HTMLInputElement; if (i.files) add(pickedFiles(i.files)); i.value = ""; }} />
           <Icon name="folder" size={16} /> Choose a folder
         </label>
         {#if canBrowse}

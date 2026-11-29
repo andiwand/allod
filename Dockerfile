@@ -21,6 +21,8 @@ COPY apps/photos/server/package.json apps/photos/server/
 COPY apps/photos/web/package.json apps/photos/web/
 COPY apps/messages/server/package.json apps/messages/server/
 COPY apps/messages/web/package.json apps/messages/web/
+COPY apps/files/server/package.json apps/files/server/
+COPY apps/files/web/package.json apps/files/web/
 COPY sources/files/package.json sources/files/
 COPY sources/google-takeout/package.json sources/google-takeout/
 COPY sources/whatsapp/package.json sources/whatsapp/
@@ -36,6 +38,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
 COPY packages/web-ui packages/web-ui
 COPY apps/photos/web apps/photos/web
 COPY apps/messages/web apps/messages/web
+COPY apps/files/web apps/files/web
 COPY server/web server/web
 RUN pnpm --filter @allod/web build
 
@@ -50,6 +53,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
 COPY packages/archive/src packages/archive/src
 COPY apps/photos/server/src apps/photos/server/src
 COPY apps/messages/server/src apps/messages/server/src
+COPY apps/files/server/src apps/files/server/src
 COPY sources/files/src sources/files/src
 COPY sources/google-takeout/src sources/google-takeout/src
 COPY sources/whatsapp/src sources/whatsapp/src
@@ -68,6 +72,7 @@ RUN apt-get update \
  && chown node:node /data /config
 COPY --from=deps /app /app
 COPY --from=web /app/server/web/dist /app/server/web/dist
+COPY --chmod=755 server/docker-entrypoint.sh /usr/local/bin/allod-entrypoint
 
 ENV NODE_ENV=production \
     PORT=8080 \
@@ -88,5 +93,6 @@ LABEL org.opencontainers.image.title="Allod" \
       org.opencontainers.image.url="https://andiwand.github.io/allod/" \
       org.opencontainers.image.licenses="MIT"
 
-ENTRYPOINT ["/usr/bin/tini", "--", "node", "--disable-warning=ExperimentalWarning", "/app/server/src/cli.ts"]
+# Runs as uid 1000 by default; as root with PUID/PGID it switches to that user (see the script).
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/allod-entrypoint", "node", "--disable-warning=ExperimentalWarning", "/app/server/src/cli.ts"]
 CMD ["serve"]

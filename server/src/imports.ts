@@ -302,6 +302,20 @@ export const importKinds: ImportKind[] = [
     },
   },
   {
+    id: "scan-folder",
+    app: "photos",
+    hidden: true,
+    label: "Read the folder",
+    hint: "Looks for new, changed and moved files in a folder read in place.",
+    accept: "",
+    async run({ library, onProgress }) {
+      const summary = await (library as PhotoLibrary).scanFolder((done, total, name) =>
+        onProgress({ phase: "Reading the folder", done, total, message: name }),
+      );
+      return summary as unknown as Record<string, unknown>;
+    },
+  },
+  {
     id: "tag-photos",
     app: "photos",
     hidden: true,

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ExifDateTime, ExifTool, type Tags } from "exiftool-vendored";
 import type { FileTimes, WallTime } from "./dates.ts";
-import { dhash } from "./similar.ts";
+import { dhash, isMono } from "./similar.ts";
 import { normalizedExtension } from "./template.ts";
 import type { Gps } from "./types.ts";
 
@@ -23,6 +23,8 @@ export interface FileFacts {
   /** Pixel size as shown, with the orientation applied. */
   /** Perceptual hash of the picture (photos only), to find the same picture elsewhere. */
   phash?: string;
+  /** Black and white (see isMono). */
+  mono?: boolean;
   width?: number;
   height?: number;
 }
@@ -130,8 +132,8 @@ function gps(tags: Tags): Gps | undefined {
 export class MetadataReader {
   private readonly exiftool = new ExifTool({ taskTimeoutMillis: 60_000 });
 
-  /** The hash of the camera's embedded preview, for formats sharp can't read (HEIC, RAW). */
-  private async previewHash(path: string): Promise<string | undefined> {
+  /** How the camera's embedded preview looks, for formats sharp can't read (HEIC, RAW). */
+  private async previewLook(path: string): Promise<{ phash: string; mono?: boolean } | undefined> {
     const dir = await mkdtemp(join(tmpdir(), "allod-preview-"));
     try {
       for (const extract of ["extractPreview", "extractJpgFromRaw", "extractThumbnail"] as const) {
@@ -139,7 +141,10 @@ export class MetadataReader {
         try {
           await this.exiftool[extract](path, out);
           const hash = await dhash(out);
-          if (hash) return hash;
+          if (hash) {
+            const mono = await isMono(out);
+            return mono === undefined ? { phash: hash } : { phash: hash, mono };
+          }
         } catch {}
       }
       return undefined;
@@ -188,8 +193,18 @@ export class MetadataReader {
       facts.height = turn ? w : h;
     }
     if (!isVideo) {
-      const phash = (await dhash(path)) ?? (await this.previewHash(path));
-      if (phash) facts.phash = phash;
+      const direct = await dhash(path);
+      if (direct) {
+        facts.phash = direct;
+        const mono = await isMono(path);
+        if (mono !== undefined) facts.mono = mono;
+      } else {
+        const look = await this.previewLook(path);
+        if (look) {
+          facts.phash = look.phash;
+          if (look.mono !== undefined) facts.mono = look.mono;
+        }
+      }
     }
     return facts;
   }

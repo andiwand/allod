@@ -109,6 +109,8 @@ export function formatXmp(record: PhotoRecord): string {
   );
   bag("allod:tagsRejected", record.tagsRejected ?? []);
   bag("allod:notSame", record.notSame ?? []);
+  if (record.mono) simple("allod:mono", true);
+  simple("allod:stack", record.stack);
   if (record.provenance.length > 0) {
     lines.push("   <allod:provenance><rdf:Seq>");
     for (const p of record.provenance) {
@@ -213,6 +215,8 @@ export function parseXmp(text: string): PhotoRecord {
   if (rating !== undefined && rating !== "") record.rating = Number(rating);
   if (str("allod:archived") === "true") record.archived = true;
   if (str("allod:hidden") === "true") record.hidden = true;
+  if (str("allod:mono") === "true") record.mono = true;
+  set("stack", str("allod:stack"));
   set("gps", gpsOf(str("exif:GPSLatitude"), str("exif:GPSLongitude"), props));
   return record;
 }
