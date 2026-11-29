@@ -301,7 +301,7 @@ export class Context {
     return {
       space: new FileSpace(lib.path, {
         writable: false,
-        hide: /\.xmp$|^(allod\.toml|deleted\.jsonl|albums\.toml|sidecars)$/i,
+        hide: /\.xmp$|^(allod\.toml|deleted\.jsonl|albums\.toml|sidecars|encrypted)$/i,
       }),
       kind: "photos",
       changed: () => {},

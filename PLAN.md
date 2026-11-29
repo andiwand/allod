@@ -84,10 +84,21 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
   library folders.
 - Upload files and folders by drop, new folder, rename, move (also by drag), delete, download,
   previews; the same folders over WebDAV.
+- A bin per place: deleting moves there (Undo, restore, empty), 30 days, also for WebDAV.
 
 **Documents** ([spec/documents.md](spec/documents.md))
 - Office files and PDFs open as pages in Files (OpenDocument.core, rendered on the server, shown
   in a sandbox), with find; locked files open with their password.
+
+**Encryption** ([spec/encryption.md](spec/encryption.md))
+- A key per user, made in the browser: age post-quantum hybrid, 24 recovery words, a
+  passphrase; the server keeps the public key and the locked key only.
+- Unlock and lock; decrypt in the browser (service worker streams videos) or on the server
+  (on the fly, in memory, 30 minutes).
+- Files: folder rules, encrypting in the browser while uploading, WebDAV and plain uploads
+  encrypted on arrival, names encrypted, Encrypt/Decrypt, the bin keeps them encrypted.
+- Photos: library rule (imports encrypted on arrival with thumbnails), encrypting chosen
+  photos, albums or everything as a job, encrypted albums, timeline merged while unlocked.
 
 **Server and web app**
 - Accounts with quotas, own and shared libraries with read/write members, admin pages.
@@ -111,24 +122,22 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 
 Next, in this order:
 
-1. **Google Photos and iCloud, continuously:** a one-time pull and an ongoing sync, beyond
-   Takeout (see "Sources" under Architecture).
-2. **Documents, further:** the text of documents for search; light editing and saving.
-
-After those:
-
-5. **Mail, further:** flags pushed back and IMAP IDLE; Gmail over OAuth; deletes mirrored by
+1. **Downloads:** choose several files, photos or attachments and download them as one zip.
+2. **Encryption, further:** the open items under "Privacy from the server's admin".
+3. **Documents, further:** the text of documents for search; light editing and saving.
+4. **Mail, further:** flags pushed back and IMAP IDLE; Gmail over OAuth; deletes mirrored by
    choice; restore with IMAP `APPEND`; `.eml` and `.pst` imports. Then search across apps,
    asking questions (LLM slot) and the MCP server.
-6. **Calendar + Contacts:** `.ics` per item, vCard 4 per contact; CalDAV/CardDAV so phones and
+5. **Calendar + Contacts:** `.ics` per item, vCard 4 per contact; CalDAV/CardDAV so phones and
    Thunderbird work as clients; import from Google APIs or Takeout.
-7. **Notes:** Markdown with front matter, attachments next to the note, Keep import. One writer
+6. **Notes:** Markdown with front matter, attachments next to the note, Keep import. One writer
    at a time first; CRDT later.
-8. **More messengers:** voice-message transcripts, Signal Android backup, iMessage (`chat.db`).
-9. **Push sources and the browser extension:** the upload API, Takeout via Google Drive,
-   `google-photos-web` and iCloud Photos (Mac helper or iCloud web) through the extension.
-   See [spec/sources.md](spec/sources.md).
-10. **Native phone app** (Swift, Kotlin): camera-roll backup as a push source.
+7. **More messengers:** voice-message transcripts, Signal Android backup, iMessage (`chat.db`).
+8. **Native phone app** (Swift, Kotlin): camera-roll backup as a push source.
+
+Parked, to think about again: Google Photos and iCloud kept in sync continuously (beyond
+Takeout), push sources and the browser extension (see "Sources" under Architecture and
+[spec/sources.md](spec/sources.md)).
 
 ### Loose ends
 
@@ -184,14 +193,18 @@ Search is part of every app; models make it better.
 
 ## Privacy from the server's admin
 
-See [spec/encryption.md](spec/encryption.md). Built: keys (age, post-quantum hybrid, made in the
-browser; 24 recovery words; a passphrase), unlocking in the browser or on the server; Files
-(folder rules, encrypting in the browser while uploading, WebDAV encrypted on arrival,
-Encrypt/Decrypt, names encrypted); Photos (library rule, encrypted on arrival, encrypting
-chosen photos, albums or everything on the server, timeline and albums merged while unlocked);
-decrypting on the server on the fly. Next: tags and search by text for encrypted photos while
-the server holds the key; copies among encrypted photos; encrypting photo uploads in the
-browser; Mail and Messages; sharing; `allod seal open`.
+Built; see "Encryption" under Done and [spec/encryption.md](spec/encryption.md). Open:
+
+- Tags and search by text for encrypted photos, made while the server holds the session's key
+  (in memory, never in a job stored on disk).
+- Copies among encrypted photos: found by the sha256 in their details, in the browser.
+- Encrypting photo uploads in the browser (now encrypted on arrival by the server).
+- `allod seal open`: a plain copy of an encrypted tree, without the app.
+- Sharing encrypted items with other users (their recipients; new keys when someone leaves).
+- Phone and desktop apps, which close the web app's weak spot (its code comes from the server).
+- WebDAV backup apps that compare names may upload again after the hour the server answers for
+  an encrypted arrival.
+- Mail and Messages: encrypted archives, accounts and chats; search for them in the browser.
 
 ## Technology
 

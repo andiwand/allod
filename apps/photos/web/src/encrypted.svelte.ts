@@ -107,7 +107,8 @@ async function fetchBytes(url: string): Promise<Uint8Array | undefined> {
   return new Uint8Array(await res.arrayBuffer());
 }
 
-let loading: Promise<void> | undefined;
+/** The newest load: an older one (from before an unlock or a switch) changes nothing. */
+let generation = 0;
 
 /**
  * Loads the library's encrypted photos: how many there are, and (unlocked) their details, from
@@ -120,20 +121,20 @@ export function loadEncrypted(library: number): Promise<void> {
     encrypted.albums = [];
     encrypted.count = 0;
     photos.clear();
-    loading = undefined;
   }
-  loading ??= load(library).finally(() => (loading = undefined));
-  return loading;
+  return load(library, ++generation);
 }
 
-async function load(library: number): Promise<void> {
+async function load(library: number, gen: number): Promise<void> {
+  const stale = () => gen !== generation || encrypted.library !== library;
   encrypted.loading = true;
   encrypted.error = "";
   try {
     const listed = (await get<{ items: Listing[] }>(`/api/photos/${library}/encrypted`)).items;
-    if (encrypted.library !== library) return;
+    if (stale()) return;
     encrypted.count = listed.length;
     const identity = seal.locked ? undefined : await sealIdentity();
+    if (stale()) return;
     if (!identity) {
       encrypted.items = [];
       encrypted.albums = [];
@@ -167,7 +168,7 @@ async function load(library: number): Promise<void> {
         }
       } catch {}
     }
-    if (encrypted.library !== library) return;
+    if (stale()) return;
     photos.clear();
     for (const [id, { photo }] of Object.entries(index.photos)) photos.set(id, photo);
     encrypted.items = [...photos.values()].map(itemOf);
@@ -175,9 +176,9 @@ async function load(library: number): Promise<void> {
     encrypted.version++;
     if (changed) await saveIndex(library, index).catch(() => {});
   } catch (e) {
-    encrypted.error = (e as Error).message;
+    if (!stale()) encrypted.error = (e as Error).message;
   } finally {
-    encrypted.loading = false;
+    if (!stale()) encrypted.loading = false;
   }
 }
 

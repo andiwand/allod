@@ -76,13 +76,41 @@ describe("the service worker's sealed streams", () => {
 
   it("refuses other origins and someone else's files", async () => {
     const handler = new SealedStream({ identity: async () => identity, fetch: server() });
-    const evil = `${base}/sealed-stream/x?src=${encodeURIComponent("//evil.example/x")}`;
-    expect((await handler.respond(new Request(evil))).status).toBe(400);
+    for (const src of ["//evil.example/x", "/\\evil.example/x", "https://evil.example/x"]) {
+      const evil = `${base}/sealed-stream/x?src=${encodeURIComponent(src)}`;
+      expect((await handler.respond(new Request(evil))).status).toBe(400);
+    }
     const stranger = new SealedStream({
       identity: async () => generateHybridIdentity(),
       fetch: server(),
     });
     expect((await stranger.respond(new Request(base + url))).status).toBe(403);
+  });
+
+  it("shows only pictures, video and sound; anything that could run is a download", async () => {
+    const handler = new SealedStream({ identity: async () => identity, fetch: server() });
+    for (const type of [
+      "text/html",
+      "image/svg+xml",
+      "application/javascript",
+      "video/mp4,text/html",
+      "",
+    ]) {
+      const u = sealedStreamUrl("/api/files/1/file?path=x/abc.age", "page.html", type);
+      const res = await handler.respond(new Request(base + u));
+      expect(res.headers.get("content-type")).toBe("application/octet-stream");
+      expect(res.headers.get("content-disposition")).toMatch(/^attachment/);
+      expect(res.headers.get("content-security-policy")).toContain("sandbox");
+      await res.body?.cancel();
+    }
+    const pic = await handler.respond(
+      new Request(
+        base + sealedStreamUrl("/api/files/1/file?path=x/abc.age", "a.jpg", "image/jpeg"),
+      ),
+    );
+    expect(pic.headers.get("content-type")).toBe("image/jpeg");
+    expect(pic.headers.get("content-disposition")).toBeNull();
+    await pic.body?.cancel();
   });
 
   it("parses ranges", () => {

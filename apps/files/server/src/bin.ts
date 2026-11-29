@@ -323,16 +323,21 @@ async function moveAcross(from: string, to: string, copied?: () => void): Promis
         throw error;
       }
     }
-    await cp(from, to, {
-      recursive: true,
-      errorOnExist: true,
-      force: false,
-      preserveTimestamps: true,
-      verbatimSymlinks: true,
-    }).catch(async (error) => {
+    // Into the folder just made, what is in it, one by one (cp refuses a folder that is there
+    // on some systems, and copying into it on others would merge).
+    try {
+      for (const name of await readdir(from))
+        await cp(join(from, name), join(to, name), {
+          recursive: true,
+          errorOnExist: true,
+          force: false,
+          preserveTimestamps: true,
+          verbatimSymlinks: true,
+        });
+    } catch (error) {
       await rm(to, { recursive: true, force: true }).catch(() => {});
       throw error;
-    });
+    }
   } else if (info.isFile()) {
     try {
       await link(from, to);

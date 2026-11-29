@@ -268,7 +268,7 @@ export function photosEncryptionRoutes(
   });
 
   router.put("/api/photos/:id/encrypted-index", async (req) => {
-    const { library } = await open(req);
+    const { library } = await open(req, true);
     const body = await readJson<{ index?: string }>(req, 256 * 1024 * 1024);
     const bytes = fromB64(body.index);
     if (!bytes || !looksLikeAge(bytes)) throw new HttpError(400, "not an encrypted file");

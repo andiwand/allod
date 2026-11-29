@@ -161,7 +161,7 @@ export function contentType(path: string): string {
 }
 
 /** Types a browser shows without running anything; other user files are downloads. */
-const INLINE = /^(image\/(?!svg)|video\/|audio\/)/;
+const INLINE = /^(image\/(?!svg)[\w.+-]+|video\/[\w.+-]+|audio\/[\w.+-]+)(;.*)?$/;
 
 /**
  * Sends a file, with Range support (videos and audio seek with it). An `untrusted` file (user

@@ -49,7 +49,7 @@ const closeOf = (r: SealedReader) =>
   (r as SealedReader & { close?: () => Promise<void> }).close?.() ?? Promise.resolve();
 
 /** Types a browser shows without running anything; other files are downloads. */
-const INLINE = /^(image\/(?!svg)|video\/|audio\/)/;
+const INLINE = /^(image\/(?!svg)[\w.+-]+|video\/[\w.+-]+|audio\/[\w.+-]+)$/;
 
 /** Sends an encrypted file decrypted: Range requests are answered from the chunks they need. */
 export async function sendDecrypted(
@@ -130,6 +130,20 @@ const MAX_CACHE = 64 * 1024 * 1024;
 const thumbs = new Map<string, Uint8Array>();
 let cached = 0;
 
+/** Two at a time: each holds a whole decrypted picture in memory while it is made. */
+let running = 0;
+const waiting: (() => void)[] = [];
+async function oneOfTwo<T>(task: () => Promise<T>): Promise<T> {
+  if (running >= 2) await new Promise<void>((go) => waiting.push(go));
+  running++;
+  try {
+    return await task();
+  } finally {
+    running--;
+    waiting.shift()?.();
+  }
+}
+
 /** A WebP thumbnail of an encrypted picture, made in memory and kept there a while. */
 export async function decryptedThumb(
   path: string,
@@ -147,17 +161,18 @@ export async function decryptedThumb(
     thumbs.set(key, hit);
     return hit;
   }
-  const plain = await decryptToMemory(path, identity, 128 * 1024 * 1024);
   const edge = size === "s" ? 512 : 2048;
-  const made = await sharp(plain, { failOn: "none" })
-    .rotate()
-    .resize(edge, edge, { fit: "inside", withoutEnlargement: true })
-    .webp({ quality: size === "s" ? 72 : 82 })
-    .toBuffer()
-    .then(
-      (b) => new Uint8Array(b),
-      () => undefined,
-    );
+  const made = await oneOfTwo(async () =>
+    sharp(await decryptToMemory(path, identity, 128 * 1024 * 1024), { failOn: "none" })
+      .rotate()
+      .resize(edge, edge, { fit: "inside", withoutEnlargement: true })
+      .webp({ quality: size === "s" ? 72 : 82 })
+      .toBuffer()
+      .then(
+        (b) => new Uint8Array(b),
+        () => undefined,
+      ),
+  );
   if (!made) return undefined;
   thumbs.set(key, made);
   cached += made.length;

@@ -24,6 +24,9 @@ import { CHUNK, HEAD_GUESS, SealedReader } from "./files.ts";
 
 export const SEALED_STREAM_PREFIX = "/sealed-stream/";
 
+/** Types shown in the page: pictures (not SVG), video and sound, and nothing that runs. */
+const SHOWN = /^(image\/(?!svg)[\w.+-]+|video\/[\w.+-]+|audio\/[\w.+-]+)$/;
+
 /** The address of an encrypted file for the service worker to decrypt. */
 export function sealedStreamUrl(
   src: string,
@@ -80,8 +83,19 @@ export class SealedStream {
   async respond(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const src = url.searchParams.get("src") ?? "";
-    // Only this origin's files: a page can't make the worker fetch elsewhere.
-    if (!src.startsWith("/") || src.startsWith("//") || src.startsWith(SEALED_STREAM_PREFIX))
+    // Only this origin's files: a page can't make the worker fetch elsewhere ("/\\host" is
+    // another host to a browser, so the address is resolved, not only looked at).
+    let target: URL;
+    try {
+      target = new URL(src, url.origin);
+    } catch {
+      return text(400, "src: a path on this server");
+    }
+    if (
+      !src.startsWith("/") ||
+      target.origin !== url.origin ||
+      target.pathname.startsWith(SEALED_STREAM_PREFIX)
+    )
       return text(400, "src: a path on this server");
     const identity = await this.options.identity();
     if (identity !== this.identitySeen) {
@@ -102,12 +116,18 @@ export class SealedStream {
     const { reader } = opened;
     const size = reader.size;
     const name = decodeURIComponent(url.pathname.slice(SEALED_STREAM_PREFIX.length)) || "file";
+    // Shown in the page only as a picture, video or sound: anything else (HTML, SVG, a script)
+    // would run as a page of this site, where the device's key is. It is a download instead.
+    const asked = url.searchParams.get("type") ?? "";
+    const inline = SHOWN.test(asked) && url.searchParams.get("download") !== "1";
     const headers: Record<string, string> = {
-      "content-type": url.searchParams.get("type") || "application/octet-stream",
+      "content-type": inline ? asked : "application/octet-stream",
       "accept-ranges": "bytes",
       "cache-control": "private, no-store",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "sandbox; default-src 'none'",
     };
-    if (url.searchParams.get("download") === "1")
+    if (!inline)
       headers["content-disposition"] = `attachment; filename*=UTF-8''${encodeURIComponent(name)}`;
     const range = parseRange(request.headers.get("range"), size);
     if (range === "bad")

@@ -921,6 +921,10 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
       } else await from.space.copy(rel.join("/"), parentPath, name, { overwrite });
       from.changed();
     } else {
+      // An encrypted item's name is in its folder's names file, for its place's recipients:
+      // it stays in its place (Files moves it within).
+      if (await from.space.encryptedAt(await from.space.resolve(rel.join("/"))))
+        throw new HttpError(403, "an encrypted item stays in its place");
       // Between two places: copied over (and then deleted, for a move).
       const bytes = source.dir ? await treeBytes(from.space, source.path) : source.size;
       const left = await room(dst.owner, existing?.size ?? 0);

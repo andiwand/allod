@@ -20,7 +20,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { isId, type NameLine } from "@allod/seal";
+import { isId, NAMES_FILE, type NameLine } from "@allod/seal";
 import { appendName, encryptedNameOf, readNames, removeName } from "@allod/seal/node";
 
 export interface Entry {
@@ -378,7 +378,9 @@ export class FileSpace {
       preserveTimestamps: true,
       // Links are copied as links (they lead where they led; reading checks them again).
       verbatimSymlinks: true,
-      filter: (source) => source === from || this.visible(basename(source)),
+      // Hidden files stay behind, but not the names of encrypted items in it.
+      filter: (source) =>
+        source === from || this.visible(basename(source)) || basename(source) === NAMES_FILE,
     }).catch((error: NodeJS.ErrnoException) => {
       throw error.code === "EEXIST"
         ? new FileSpaceError(`${name} exists already`, 412)

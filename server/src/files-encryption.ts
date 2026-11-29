@@ -111,10 +111,11 @@ export async function ensureRecipients(
   space: Pick<FileSpace, "root" | "adopt">,
   owner: User | undefined,
 ): Promise<string[]> {
-  const mine = await ctx.keys.recipientOf(user);
-  if (!mine) throw new HttpError(409, "set up encryption first (your name → Encryption)");
+  // Someone who may add to a place that encrypts can encrypt for it without keys of their own.
   const there = await readRecipients(space.root);
   if (there.length) return there.map((r) => r.recipient);
+  const mine = await ctx.keys.recipientOf(user);
+  if (!mine) throw new HttpError(409, "set up encryption first (your name → Encryption)");
   if (owner && owner.id !== user.id) {
     const theirs = await ctx.keys.recipientOf(owner);
     if (!theirs) throw new HttpError(409, `${owner.username} hasn't set up encryption yet`);
