@@ -777,10 +777,11 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   router.get("/api/files/:id/bin", async (req) => {
     const { bin, owner } = await binOf(req);
-    const items = await files(() => bin.list());
+    const [items, bytes] = await files(() => Promise.all([bin.list(), bin.bytes()]));
     return {
       items,
-      bytes: items.reduce((n, i) => n + i.size, 0),
+      // Measured, not added up from what items say: leftovers count too.
+      bytes,
       days: BIN_DAYS,
       // In someone's own folder the bin counts towards their quota: "yours" or the owner's.
       quota: owner ? (owner.id === userOf(req).id ? "yours" : owner.username) : null,

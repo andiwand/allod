@@ -55,6 +55,9 @@ let counter = 0;
  * name: it says who wrote the file and tells nothing about the computer.
  */
 export function uniqueName(at = Date.now()): string {
+  // A date that can't be read, or is before 1970 (a broken Date header), would make "NaN." or
+  // "-1." names: the time now is used instead.
+  if (!Number.isFinite(at) || at < 0) at = Date.now();
   const seconds = Math.floor(at / 1000);
   const micro = (at % 1000) * 1000 + Math.floor(Math.random() * 1000);
   counter = (counter + 1) % 1_000_000;
@@ -112,7 +115,9 @@ export async function deliver(
   options: { flags?: string; received?: Date; unique?: string } = {},
 ): Promise<{ unique: string; name: string }> {
   await ensureMaildir(dir);
-  const unique = options.unique ?? uniqueName(options.received?.getTime());
+  const received =
+    options.received && Number.isFinite(options.received.getTime()) ? options.received : undefined;
+  const unique = options.unique ?? uniqueName(received?.getTime());
   const tmp = join(dir, "tmp", unique);
   const handle = await open(tmp, "wx");
   try {
@@ -121,8 +126,7 @@ export async function deliver(
   } finally {
     await handle.close();
   }
-  if (options.received && !Number.isNaN(options.received.getTime()))
-    await utimes(tmp, options.received, options.received);
+  if (received) await utimes(tmp, received, received);
   const name = fileName(unique, options.flags ?? "");
   await rename(tmp, join(dir, "cur", name));
   return { unique, name };
@@ -143,11 +147,17 @@ export async function listMessages(
   return out;
 }
 
-/** Sets a message's flags by renaming its file (in new/, it moves to cur/, as Maildir says). */
+/**
+ * Sets a message's flags by renaming its file (in new/, it moves to cur/, as Maildir says).
+ * What other programs keep in the name stays: Dovecot's keywords (lower-case letters) and the
+ * separator ("!2," where ":" can't be in names).
+ */
 export async function setFlags(dir: string, file: string, flags: string): Promise<string> {
   const [part, name] = file.split("/") as [string, string];
   const { unique } = parseName(name);
-  const next = fileName(unique, flags);
+  const info = /([:!;])2,([A-Za-z]*)$/.exec(name);
+  const keywords = [...new Set((info?.[2] ?? "").replace(/[^a-z]/g, ""))].sort().join("");
+  const next = `${unique}${info?.[1] ?? ":"}2,${sortFlags(flags)}${keywords}`;
   if (part === "cur" && next === name) return file;
   await rename(join(dir, part, name), join(dir, "cur", next));
   return `cur/${next}`;

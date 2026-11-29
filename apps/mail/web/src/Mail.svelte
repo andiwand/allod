@@ -143,9 +143,13 @@ async function loadMore() {
   const last = messages?.at(-1);
   if (!last || loadingMore) return;
   loadingMore = true;
+  const list = listUrl();
   try {
     const r = await get<{ messages: MessageSummary[] }>(listUrl(last));
-    messages = [...(messages ?? []), ...r.messages];
+    // Another folder or search meanwhile: this page belongs to the list that was.
+    if (list !== listUrl()) return;
+    const have = new Set(messages?.map((m) => m.uid));
+    messages = [...(messages ?? []), ...r.messages.filter((m) => !have.has(m.uid))];
     more = r.messages.length === PAGE;
   } finally {
     loadingMore = false;
@@ -156,6 +160,8 @@ $effect(() => {
   void library.id;
   accounts = undefined;
   folders = [];
+  labels = [];
+  totals = { total: 0, unread: 0 };
   untrack(() => {
     loadFolders().catch((e: Error) => (error = e.message));
     loadAccounts().catch((e: Error) => (error = e.message));
@@ -217,13 +223,18 @@ async function removeAccount(a: Account) {
     await del(
       `/api/mail/${library.id}/accounts/${encodeURIComponent(a.name)}${removeMail ? "?mail=1" : ""}`,
     );
-    removing = undefined;
+    closeRemove();
     if (account === a.name) go({ a: undefined, f: undefined, l: undefined });
     await Promise.all([loadAccounts(), loadFolders()]);
     await loadList();
   } catch (e) {
     error = (e as Error).message;
   }
+}
+
+function closeRemove() {
+  removing = undefined;
+  removeMail = false;
 }
 
 function status(a: Account): { text: string; tone: "" | "busy" | "bad" } {
@@ -401,11 +412,11 @@ function pick(change: Record<string, string | undefined>) {
 
 {#if removing}
   {@const r = removing}
-  <Dialog open={true} title="Remove {r.name}?" width={460}>
+  <Dialog bind:open={() => true, (v) => !v && closeRemove()} title="Remove {r.name}?" width={460}>
     <p class="plain">{r.imap ? "Allod stops syncing it and forgets its password." : "Allod forgets this account."} Its mail stays in the archive, as files, unless you choose otherwise. Nothing changes on your mail server.</p>
     <label class="check"><input type="checkbox" bind:checked={removeMail} /> Also delete its mail from the archive</label>
     {#snippet actions()}
-      <button class="btn ghost" onclick={() => { removing = undefined; removeMail = false; }}>Cancel</button>
+      <button class="btn ghost" onclick={closeRemove}>Cancel</button>
       <button class={removeMail ? "btn danger" : "btn"} onclick={() => removeAccount(r)}>{removeMail ? "Remove with its mail" : "Remove"}</button>
     {/snippet}
   </Dialog>

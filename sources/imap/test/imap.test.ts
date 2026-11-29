@@ -139,6 +139,29 @@ describe("syncing an IMAP account", () => {
     expect(lib.messages({ folder: "Bulk", limit: 500 })).toHaveLength(200);
   });
 
+  it("asks again for a message the server sent nothing for, then skips it", async () => {
+    for (let i = 0; i < 5; i++)
+      server.deliver("Odd", mail({ id: `odd${i}@s`, subject: `Odd ${i}` }));
+    const uids = server.folder("Odd").messages.map((m) => m.uid);
+    server.emptyBodies.add(uids[1] as number);
+    await syncAccount(lib, acc, server.password, options);
+    expect(lib.messages({ folder: "Odd", limit: 50 })).toHaveLength(1);
+    // The server sends it the next time: nothing is left behind.
+    server.emptyBodies.clear();
+    await syncAccount(lib, acc, server.password, options);
+    expect(lib.messages({ folder: "Odd", limit: 50 })).toHaveLength(5);
+    // One it never sends holds up the folder only for a few syncs.
+    server.deliver("Odd", mail({ id: "never@s", subject: "Never" }));
+    server.deliver("Odd", mail({ id: "after@s", subject: "After" }));
+    server.emptyBodies.add(server.folder("Odd").messages.at(-2)?.uid as number);
+    let s = await syncAccount(lib, acc, server.password, options);
+    expect(s.added).toBe(0);
+    await syncAccount(lib, acc, server.password, options);
+    s = await syncAccount(lib, acc, server.password, options);
+    expect(s).toMatchObject({ added: 1, damaged: 1 });
+    expect(lib.messages({ folder: "Odd", limit: 50 })).toHaveLength(6);
+  });
+
   it("says plainly when the password is wrong, and doesn't try again", async () => {
     const logins = server.logins;
     const error = await syncAccount(lib, acc, "nope", options).catch((e: unknown) => e);
@@ -195,5 +218,35 @@ describe("Gmail", () => {
     expect(again.updated).toBe(1);
     expect(by("Hi")?.labels).toEqual(["Family", "Trip"]);
     expect((await lib.account(acc.name))?.imap?.gmail).toBe(true);
+  });
+});
+
+describe("review fixes", () => {
+  it("gives a folder named only by delimiters a folder of its own", () => {
+    expect(localFolder({ path: "/", delimiter: "/" })).toBe("__");
+    expect(localFolder({ path: "..", delimiter: "." })).toBe("__");
+    expect(localFolder({ path: "a/../b", delimiter: "/" })).toBe("a/__/b");
+  });
+
+  it("stops when the account is removed while it syncs", async () => {
+    const server = new FakeServer();
+    for (let i = 0; i < 120; i++)
+      server.deliver("INBOX", mail({ id: `r${i}@s`, subject: `R ${i}` }), ["\\Seen"]);
+    const lib = await MailLibrary.open(join(work, "removed"));
+    const acc = account("gone@example.org");
+    await lib.saveAccount(acc);
+    let removed = false;
+    const error = await syncAccount(lib, acc, server.password, {
+      connect: server.connect,
+      onProgress: (p) => {
+        if (p.phase === "Copying mail" && !removed) {
+          removed = true;
+          void lib.removeAccount(acc.name, { mail: true });
+        }
+      },
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ImapError);
+    expect(lib.messages({ limit: 500 })).toHaveLength(0);
+    expect(await readdir(lib.root)).not.toContain(acc.name);
   });
 });

@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **Review and fixes** for Mail and the bin:
+  - A mail account's stored password is only ever sent to the server it was given for: a new
+    server, port, username or turning off TLS needs it again.
+  - Attachments with a made-up type are downloaded, never shown in the app.
+  - Mail deleted in one account no longer keeps the same mail out of another account; a
+    deletion is remembered before the file goes, so a crash can't bring it back.
+  - A message the mail server sends back empty is asked for again on the next syncs instead of
+    being skipped for good; removing an account while it syncs stops the sync.
+  - Flags set by other mail programs (Dovecot's keywords) are kept; folders named only `/` or
+    `.` on the server no longer stop a sync; huge or broken `.mbox` files no longer fill the
+    memory.
+  - Restoring from the bin never overwrites or removes what is at the name now, also across
+    disks; a delete across disks that can't remove everything keeps the bin's copy; a bin item
+    made by hand can't pull in files from elsewhere. The bin's size is measured.
+  - Mail: dialogs open again after Esc, "Show more" no longer mixes lists, and switching archive
+    no longer shows the old one's counts.
+
 ## 0.7.0 — 2026-11-29
 
 - **Mail.** A new archive for your mail, next to Photos, Messages and Files. Every message is a

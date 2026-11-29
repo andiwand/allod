@@ -223,6 +223,50 @@ describe("mail", () => {
     expect(raw.text).toContain("Message-ID: <m1@x>");
   });
 
+  it("sends the stored password only to the server it was given for", async () => {
+    const path = `/api/mail/${lib}/accounts/anna%40example.org`;
+    const before = imap.logins;
+    for (const change of [
+      { host: "evil.example.net" },
+      { tls: false },
+      { port: 143 },
+      { user: "x" },
+    ]) {
+      const r = await anna.call("PATCH", path, change);
+      expect(r.status).toBe(400);
+      expect(r.data.error).toMatch(/password again/);
+    }
+    expect(imap.logins).toBe(before);
+    // How often needs no password, and keeps the stored one.
+    const often = await anna.call("PATCH", path, { every: 30 });
+    expect(often.status).toBe(200);
+    expect(often.data.account.imap).toMatchObject({ host: "imap.example.org", every: 30 });
+    const back = await anna.call("PATCH", path, { every: 15 });
+    expect(back.status).toBe(200);
+    // A name no account can have is simply not there.
+    for (const name of ["..", ".allod", "a%00b"])
+      expect((await anna.call("PATCH", `/api/mail/${lib}/accounts/${name}`, {})).status).toBe(404);
+  });
+
+  it("serves only plain picture, video and audio types inline", async () => {
+    const ctx = server.context;
+    const archive = await ctx.mailLibrary(ctx.state.libraryById(lib) as never);
+    const added = await archive.add(
+      "trick@example.org",
+      "INBOX",
+      mail({
+        id: "trick@x",
+        attachments: [
+          { name: "a.mp4", type: "video/x,text/html", content: Buffer.from("<b>x</b>") },
+        ],
+      }),
+    );
+    const r = await anna.call("GET", `/api/mail/${lib}/attachment?m=${added.uid}&part=0`);
+    expect(r.headers.get("content-type")).toBe("application/octet-stream");
+    expect(r.headers.get("content-disposition")).toContain("attachment");
+    await archive.removeAccount("trick@example.org", { mail: true });
+  });
+
   it("shows HTML mail in a sandbox that runs no scripts and loads no remote images", async () => {
     const [news] = (await anna.call("GET", `/api/mail/${lib}/search?q=newsletter`)).data.messages;
     const detail = await anna.call("GET", `/api/mail/${lib}/message?m=${news.uid}`);

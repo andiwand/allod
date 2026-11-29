@@ -5,8 +5,42 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BIN_FOLDER, FileBin, FileSpace } from "../src/index.ts";
+
+/** Set to make moves act as across disks, with removing the original failing. */
+const acrossDisks = vi.hoisted(() => ({ on: false, rmFails: true }));
+/** A path that gets a file right after it is looked at (and found free). */
+const lateArrival = vi.hoisted(() => ({ path: "" }));
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  const fail = (code: string) => Object.assign(new Error(code), { code });
+  return {
+    ...fs,
+    rename: (async (from, to) => {
+      if (acrossDisks.on) throw fail("EXDEV");
+      return fs.rename(from, to);
+    }) as typeof fs.rename,
+    link: (async (from, to) => {
+      if (acrossDisks.on) throw fail("EXDEV");
+      return fs.link(from, to);
+    }) as typeof fs.link,
+    lstat: (async (path, options) => {
+      // Something turns up at a name right after Allod looked.
+      if (lateArrival.path === String(path)) {
+        lateArrival.path = "";
+        await fs.writeFile(String(path), "arrived meanwhile");
+        throw fail("ENOENT");
+      }
+      return fs.lstat(path, options);
+    }) as typeof fs.lstat,
+    rm: (async (path, options) => {
+      if (acrossDisks.on && acrossDisks.rmFails && !String(path).includes(BIN_FOLDER))
+        throw fail("EACCES");
+      return fs.rm(path, options);
+    }) as typeof fs.rm,
+  };
+});
 
 let work: string;
 let root: string;
@@ -27,7 +61,12 @@ beforeEach(async () => {
   bin = new FileBin(space, { now: () => clock });
 });
 
-afterEach(() => rm(work, { recursive: true, force: true }));
+afterEach(() => {
+  acrossDisks.on = false;
+  acrossDisks.rmFails = true;
+  lateArrival.path = "";
+  return rm(work, { recursive: true, force: true });
+});
 
 describe("the bin", () => {
   it("moves a file there, out of sight, with where it was", async () => {
@@ -129,6 +168,55 @@ describe("the bin", () => {
     await writeFile(meta, JSON.stringify({ path: "../../escaped/notes.txt" }));
     await expect(bin.restore(item.id)).rejects.toThrow(/not a path/);
     expect(existsSync(join(work, "escaped"))).toBe(false);
+  });
+
+  it("takes nothing from elsewhere through a forged item's content link", async () => {
+    // Someone who can write the folder on disk makes an item whose content leads to another place.
+    await mkdir(join(work, "ben"));
+    await writeFile(join(work, "ben", "diary.txt"), "ben's");
+    const item = await bin.trash("notes.txt", "anna");
+    const dir = join(root, BIN_FOLDER, item.id);
+    await rm(join(dir, "content"), { recursive: true });
+    await symlink(join(work, "ben"), join(dir, "content"));
+    await expect(bin.restore(item.id)).rejects.toThrow(/no such item/);
+    expect(await bin.list()).toEqual([]);
+    expect(await readFile(join(work, "ben", "diary.txt"), "utf8")).toBe("ben's");
+    expect(existsSync(join(root, "diary.txt"))).toBe(false);
+  });
+
+  it("keeps the copy when the original can't all be removed across disks", async () => {
+    acrossDisks.on = true;
+    await expect(bin.trash("Trips", "anna")).rejects.toThrow(/couldn't be removed/);
+    acrossDisks.on = false;
+    const [item] = await bin.list();
+    expect(item?.name).toBe("Trips");
+    await rm(join(root, "Trips"), { recursive: true });
+    await bin.restore(item?.id as string);
+    expect(await readFile(join(root, "Trips", "Italy", "a.jpg"), "utf8")).toBe("aaaa");
+  });
+
+  for (const across of [false, true])
+    it(`never overwrites what turns up at the name while restoring${across ? " across disks" : ""}`, async () => {
+      const { id } = await bin.trash("notes.txt", "anna");
+      acrossDisks.on = across;
+      acrossDisks.rmFails = false;
+      lateArrival.path = join(root, "notes.txt");
+      await bin.restore(id);
+      // lstat said free, but a file came: it stays, and the restored one takes the next name.
+      expect(await readFile(join(root, "notes.txt"), "utf8")).toBe("arrived meanwhile");
+      expect(await readFile(join(root, "notes (restored).txt"), "utf8")).toBe("hello");
+      expect(await bin.list()).toEqual([]);
+    });
+
+  it("restores a folder across disks next to one of the same name", async () => {
+    const { id } = await bin.trash("Trips", "anna");
+    await mkdir(join(root, "Trips"));
+    await writeFile(join(root, "Trips", "mine.txt"), "mine");
+    acrossDisks.on = true;
+    acrossDisks.rmFails = false;
+    expect(await bin.restore(id)).toBe("Trips (restored)");
+    expect(await readFile(join(root, "Trips", "mine.txt"), "utf8")).toBe("mine");
+    expect(await readFile(join(root, "Trips (restored)", "Italy", "a.jpg"), "utf8")).toBe("aaaa");
   });
 
   it("refuses a bin that is a link to elsewhere", async () => {

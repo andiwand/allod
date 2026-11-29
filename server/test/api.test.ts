@@ -798,7 +798,8 @@ describe("files: the bin", () => {
     expect(await list("")).not.toContain(".allod-bin");
     expect((await anna.call("GET", `/api/files/${id}/list?path=.allod-bin`)).status).toBe(404);
     let shown = await bin(id);
-    expect(shown).toMatchObject({ bytes: bytes.length, days: 30, quota: "yours" });
+    expect(shown.bytes).toBeGreaterThanOrEqual(bytes.length); // and its notes
+    expect(shown).toMatchObject({ days: 30, quota: "yours" });
     expect(shown.items).toMatchObject([
       { name: "letter.txt", path: "Letters/letter.txt", by: "anna", size: bytes.length },
     ]);

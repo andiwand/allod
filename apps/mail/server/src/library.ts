@@ -114,7 +114,8 @@ export interface FolderInfo {
 }
 
 export interface AddResult {
-  status: "added" | "duplicate" | "deleted" | "damaged";
+  /** "gone": the account was removed (asked for with `existing`). */
+  status: "added" | "duplicate" | "deleted" | "damaged" | "gone";
   uid?: string;
 }
 
@@ -169,6 +170,7 @@ const toPosix = (p: string) => p.split(sep).join("/");
 export class MailLibrary {
   readonly root: string;
   private readonly db: DatabaseSync;
+  /** Deleted mail, by account and fingerprint ("account\0fingerprint"). */
   private readonly deleted = new Set<string>();
   private writes: Promise<unknown> = Promise.resolve();
 
@@ -276,7 +278,12 @@ export class MailLibrary {
 
   /** An account by its folder; a folder of Maildirs without account.toml is one too. */
   async account(name: string): Promise<AccountConfig | undefined> {
-    const dir = this.accountDir(name);
+    let dir: string;
+    try {
+      dir = this.accountDir(name);
+    } catch {
+      return undefined; // Not a name an account can have: none by that name.
+    }
     let text: string;
     try {
       text = await readFile(join(dir, ACCOUNT_FILE), "utf8");
@@ -466,7 +473,8 @@ export class MailLibrary {
 
   /** True if the archive has this message in the account already, or it was deleted. */
   has(account: string, print: string): "duplicate" | "deleted" | undefined {
-    if (this.deleted.has(print)) return "deleted";
+    // Deleted in this account: another account that got the same message keeps its copy.
+    if (this.deleted.has(`${account}\0${print}`) || this.deleted.has(print)) return "deleted";
     const row = this.db
       .prepare("SELECT 1 FROM messages WHERE account = ? AND fingerprint = ? LIMIT 1")
       .get(account, print);
@@ -494,9 +502,20 @@ export class MailLibrary {
     account: string,
     folder: string,
     bytes: Uint8Array,
-    options: { flags?: string; received?: Date; labels?: string[] } = {},
+    options: {
+      flags?: string;
+      received?: Date;
+      labels?: string[];
+      /** Only into an account that is there (a sync, while the account may be removed). */
+      existing?: boolean;
+    } = {},
   ): Promise<AddResult> {
     return this.exclusive(async () => {
+      if (
+        options.existing &&
+        !(await stat(join(this.accountDir(account), ACCOUNT_FILE)).catch(() => undefined))
+      )
+        return { status: "gone" };
       if (!looksLikeMail(bytes)) return { status: "damaged" };
       const print = fingerprint(bytes);
       const known = this.has(account, print);
@@ -1035,28 +1054,30 @@ export class MailLibrary {
    */
   delete(uids: string[]): Promise<number> {
     return this.exclusive(async () => {
-      let n = 0;
-      const lines: string[] = [];
-      for (const uid of uids) {
-        const row = this.row(uid);
-        if (!row) continue;
+      const rows = [...new Set(uids)]
+        .map((uid) => this.row(uid))
+        .filter((r): r is Row => r !== undefined);
+      if (rows.length === 0) return 0;
+      // The fingerprints first: a crash after this leaves files that are deleted again, never
+      // files gone without a word in deleted.jsonl (which an import would bring back).
+      const at = new Date().toISOString();
+      const lines = rows.map((row) =>
+        JSON.stringify({
+          fingerprint: row.fingerprint,
+          ...(row.message_id ? { messageId: row.message_id } : {}),
+          account: row.account,
+          deletedAt: at,
+        }),
+      );
+      await appendFile(join(this.root, DELETED_FILE), `${lines.join("\n")}\n`);
+      for (const row of rows) {
+        this.deleted.add(`${row.account}\0${row.fingerprint}`);
         const parts = row.path.split("/");
         await removeMessage(join(this.root, ...parts.slice(0, -2)), parts.slice(-2).join("/"));
-        lines.push(
-          JSON.stringify({
-            fingerprint: row.fingerprint,
-            ...(row.message_id ? { messageId: row.message_id } : {}),
-            account: row.account,
-            deletedAt: new Date().toISOString(),
-          }),
-        );
-        this.deleted.add(row.fingerprint);
         this.db.prepare("DELETE FROM fts WHERE rowid = ?").run(row.id);
         this.db.prepare("DELETE FROM messages WHERE id = ?").run(row.id);
-        n++;
       }
-      if (lines.length) await appendFile(join(this.root, DELETED_FILE), `${lines.join("\n")}\n`);
-      return n;
+      return rows.length;
     });
   }
 
@@ -1065,8 +1086,9 @@ export class MailLibrary {
     for (const line of text.split("\n")) {
       if (!line.trim()) continue;
       try {
-        const e = JSON.parse(line) as { fingerprint?: string };
-        if (e.fingerprint) this.deleted.add(e.fingerprint);
+        const e = JSON.parse(line) as { fingerprint?: string; account?: string };
+        if (e.fingerprint)
+          this.deleted.add(e.account ? `${e.account}\0${e.fingerprint}` : e.fingerprint);
       } catch {}
     }
   }

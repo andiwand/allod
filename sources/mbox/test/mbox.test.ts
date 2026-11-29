@@ -172,3 +172,25 @@ describe("importing Google Takeout's Mail", () => {
     into.close();
   });
 });
+
+describe("review fixes", () => {
+  it("skips a message too large to be one, and reads the next", async () => {
+    const small = mail({ id: "small@x", subject: "Small" });
+    const big = mail({ id: "big@x", subject: "Big", text: "y".repeat(5000) });
+    // One line of 3000 bytes split over many chunks: copied once, then dropped.
+    const huge = Buffer.from(`From a Mon Jul 27 06:02:55 2020\nSubject: x\n\n${"z".repeat(3000)}`);
+    const file = Buffer.concat([
+      mbox([{ bytes: big }]),
+      huge,
+      Buffer.from("\n\n"),
+      mbox([{ bytes: small }]),
+    ]);
+    async function* chunks() {
+      for (let i = 0; i < file.length; i += 100) yield file.subarray(i, i + 100);
+    }
+    const out = [];
+    for await (const m of readMbox(chunks(), { maxBytes: 2000 })) out.push(m);
+    expect(out.map((m) => m.tooLarge ?? false)).toEqual([true, true, false]);
+    expect(out[2]?.bytes.toString()).toContain("Subject: Small");
+  });
+});

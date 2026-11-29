@@ -25,7 +25,12 @@ export interface MboxMessage {
   bytes: Buffer;
   /** The "From " line's date, when it has one: when the message arrived. */
   received?: Date;
+  /** Larger than a message can be (not an mbox, or a broken one): its bytes are left out. */
+  tooLarge?: boolean;
 }
+
+/** Larger than any mail server takes (Gmail: 50 MB with its encoding): not one message. */
+export const MAX_MESSAGE = 256 * 1024 * 1024;
 
 /** The "From " line that starts a message: "From sender Mon Jul 27 06:02:55 +0000 2020". */
 const SEPARATOR = /^From \S*\s.*\d{1,2}:\d{2}/;
@@ -36,16 +41,27 @@ const SEPARATOR = /^From \S*\s.*\d{1,2}:\d{2}/;
  */
 export async function* readMbox(
   stream: AsyncIterable<Buffer | string>,
+  options: { maxBytes?: number } = {},
 ): AsyncGenerator<MboxMessage> {
+  const max = options.maxBytes ?? MAX_MESSAGE;
   let parts: Buffer[] = [];
   let size = 0;
+  let tooLarge = false;
   let fromLine: string | undefined;
-  let carry: Buffer = Buffer.alloc(0);
+  /** A line that spans chunks, so far. */
+  let carry: Buffer[] = [];
+  let carrySize = 0;
   let previousEmpty = true;
   let started = false;
 
   const finish = (): MboxMessage | undefined => {
     if (!started) return undefined;
+    if (tooLarge) {
+      parts = [];
+      size = 0;
+      tooLarge = false;
+      return { bytes: Buffer.alloc(0), tooLarge: true };
+    }
     let bytes = Buffer.concat(parts, size);
     // The empty line before the next "From " belongs to the mbox, not the message.
     if (bytes.length >= 2 && bytes[bytes.length - 1] === 10) {
@@ -79,7 +95,7 @@ export async function* readMbox(
         .replace(/\r?\n$/, "");
       if (SEPARATOR.test(text)) {
         const done = finish();
-        if (done && done.bytes.length > 0) yield done;
+        if (done && (done.bytes.length > 0 || done.tooLarge)) yield done;
         started = true;
         fromLine = text;
         previousEmpty = false;
@@ -98,27 +114,50 @@ export async function* readMbox(
       while (l[i] === 62) i++;
       if (l.subarray(i, i + 5).toString("latin1") === "From ") l = l.subarray(1);
     }
+    if (tooLarge) return;
+    if (size + l.length > max) {
+      // Held no longer: the rest of it is skipped up to the next "From " line.
+      tooLarge = true;
+      parts = [];
+      size = 0;
+      return;
+    }
     parts.push(l);
     size += l.length;
   };
 
   for await (const chunk of stream) {
-    const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-    let data = carry.length ? Buffer.concat([carry, buf]) : buf;
+    const data = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
     let start = 0;
     for (;;) {
       const nl = data.indexOf(10, start);
       if (nl < 0) break;
-      yield* line(data.subarray(start, nl + 1));
+      if (carry.length) {
+        // Lines are copied only when they span chunks, once, when they end.
+        carry.push(data.subarray(start, nl + 1));
+        yield* line(Buffer.concat(carry, carrySize + nl + 1 - start));
+        carry = [];
+        carrySize = 0;
+      } else yield* line(data.subarray(start, nl + 1));
       start = nl + 1;
     }
-    data = data.subarray(start);
-    // Lines are copied only when they span chunks.
-    carry = Buffer.from(data);
+    if (start < data.length) {
+      if (carrySize > max) {
+        // A "line" without end: not mail. Kept short; it only has to end the message.
+        tooLarge = true;
+        started = true;
+        parts = [];
+        size = 0;
+        carry = [];
+        carrySize = 0;
+      }
+      carry.push(Buffer.from(data.subarray(start)));
+      carrySize += data.length - start;
+    }
   }
-  if (carry.length) yield* line(carry);
+  if (carry.length) yield* line(Buffer.concat(carry, carrySize));
   const last = finish();
-  if (last && last.bytes.length > 0) yield last;
+  if (last && (last.bytes.length > 0 || last.tooLarge)) yield last;
 }
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -274,6 +313,11 @@ export async function importMbox(
   let anyGmail = false;
 
   const store = async (m: MboxMessage, source: Source) => {
+    if (m.tooLarge) {
+      summary.messages++;
+      summary.damaged++;
+      return;
+    }
     const headers = rawHeaders(m.bytes);
     let folder = source.folder || "INBOX";
     let flags = "";

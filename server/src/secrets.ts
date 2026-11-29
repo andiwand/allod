@@ -5,7 +5,15 @@
 // a browser. An admin of the server can still read them: the web app says so.
 
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { State } from "./state.ts";
 
@@ -26,10 +34,17 @@ export class Secrets {
     if (this.key) return this.key;
     if (!existsSync(this.keyPath)) {
       mkdirSync(join(this.keyPath, ".."), { recursive: true });
-      writeFileSync(this.keyPath, `${randomBytes(32).toString("base64")}\n`, {
-        mode: 0o600,
-        flag: "wx",
-      });
+      // Written whole to the side, then linked into place: a second process starting at the
+      // same time either wins or finds the first one's whole key.
+      const tmp = `${this.keyPath}.${process.pid}.${randomBytes(4).toString("hex")}`;
+      writeFileSync(tmp, `${randomBytes(32).toString("base64")}\n`, { mode: 0o600, flag: "wx" });
+      try {
+        linkSync(tmp, this.keyPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      } finally {
+        unlinkSync(tmp);
+      }
     }
     chmodSync(this.keyPath, 0o600);
     const key = Buffer.from(readFileSync(this.keyPath, "utf8").trim(), "base64");

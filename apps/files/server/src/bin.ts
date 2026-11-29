@@ -5,7 +5,22 @@
 
 import { randomBytes } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { cp, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import {
+  copyFile,
+  cp,
+  link,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  rmdir,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { basename, extname, join, relative, sep } from "node:path";
 import { type FileSpace, FileSpaceError } from "./space.ts";
 
@@ -82,6 +97,9 @@ export class FileBin {
     id: string,
   ): Promise<{ item: BinItem; dir: string; content: string } | undefined> {
     const dir = await this.itemDir(id);
+    // A real folder too: a link there could hand over what is in another place.
+    if (!(await lstat(join(dir, "content")).catch(() => undefined))?.isDirectory())
+      return undefined;
     const names = await readdir(join(dir, "content")).catch(() => []);
     const name = names[0];
     if (names.length !== 1 || !name) return undefined;
@@ -133,14 +151,19 @@ export class FileBin {
       size: await bytesOf(abs),
       dir: info.isDirectory(),
     };
+    let copied = false;
     try {
       await mkdir(join(dir, "content"), { recursive: true });
       const { id: _, ...meta } = item;
       await writeFile(join(dir, "item.json"), `${JSON.stringify(meta, null, 2)}\n`, {
         flag: "wx",
       });
-      await moveAcross(abs, join(dir, "content", name));
+      await moveAcross(abs, join(dir, "content", name), () => {
+        copied = true;
+      });
     } catch (error) {
+      // Copied across disks but not all removed there: the bin holds the only whole copy.
+      if (copied) throw new FileSpaceError("some of it couldn't be removed; it is in the bin");
       await rm(dir, { recursive: true, force: true }).catch(() => {});
       if (error instanceof FileSpaceError) throw error;
       throw new FileSpaceError("it can't be moved to the bin");
@@ -195,9 +218,15 @@ export class FileBin {
       const label = n === 1 ? name : `${stem} (restored${n === 2 ? "" : ` ${n - 1}`})${ext}`;
       const target = join(dir, label);
       if (await lstat(target).catch(() => undefined)) continue;
-      await moveAcross(content, target).catch(() => {
-        throw new FileSpaceError("it can't be put back");
-      });
+      const taken = await moveAcross(content, target).then(
+        () => false,
+        (error: NodeJS.ErrnoException) => {
+          // Taken since the look just now: try the next name; nothing there is touched.
+          if (error.code === "EEXIST" || error.code === "ENOTEMPTY") return true;
+          throw new FileSpaceError("it can't be put back");
+        },
+      );
+      if (taken) continue;
       await rm(read.dir, { recursive: true, force: true });
       return toPosix(relative(this.space.root, target));
     }
@@ -250,21 +279,57 @@ export class FileBin {
   }
 }
 
-/** A rename; across disks (a folder mounted inside the place), a copy and a delete. */
-async function moveAcross(from: string, to: string): Promise<void> {
-  try {
-    await rename(from, to);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+/**
+ * Moves `from` to `to`, a name that must be free: it is claimed first (a link for a file, a new
+ * folder for a folder), so nothing that turns up there meanwhile is overwritten (EEXIST then).
+ * Across disks (a folder mounted inside the place) a copy and a delete; `copied` is called once
+ * the copy is whole, before the delete.
+ */
+async function moveAcross(from: string, to: string, copied?: () => void): Promise<void> {
+  const info = await lstat(from);
+  if (info.isDirectory()) {
+    await mkdir(to);
+    try {
+      await rename(from, to); // Replaces only the empty folder just made.
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EXDEV") {
+        await rmdir(to).catch(() => {});
+        throw error;
+      }
+    }
     await cp(from, to, {
       recursive: true,
       errorOnExist: true,
       force: false,
       preserveTimestamps: true,
       verbatimSymlinks: true,
+    }).catch(async (error) => {
+      await rm(to, { recursive: true, force: true }).catch(() => {});
+      throw error;
     });
-    await rm(from, { recursive: true, force: true });
+  } else if (info.isFile()) {
+    try {
+      await link(from, to);
+      await rm(from, { force: true });
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+    }
+    await copyFile(from, to, constants.COPYFILE_EXCL).catch(async (error) => {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") await rm(to, { force: true });
+      throw error;
+    });
+    await utimes(to, info.atime, info.mtime).catch(() => {});
+  } else {
+    // A link or something odd: moved as it is, after a last look that the name is free.
+    if (await lstat(to).catch(() => undefined))
+      throw Object.assign(new Error("taken"), { code: "EEXIST" });
+    await rename(from, to);
+    return;
   }
+  copied?.();
+  await rm(from, { recursive: true, force: true });
 }
 
 /** Bytes of a file, or of the files below a folder (links not followed). */

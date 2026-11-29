@@ -155,15 +155,20 @@ export function mailRoutes(router: Router, ctx: Context, userOf: (req: Request) 
     const body = await readJson<Record<string, unknown>>(req);
     const imap = settings(body, config.imap);
     const scope = ctx.mailSecret(lib.id, config.name);
-    const password = body.password ? String(body.password) : ctx.vault.get(scope);
-    if (!password) throw new HttpError(400, "the password is missing");
-    const changed =
+    const moved =
       !config.imap ||
-      body.password ||
       imap.host !== config.imap.host ||
       imap.port !== config.imap.port ||
       imap.tls !== config.imap.tls ||
       imap.user !== config.imap.user;
+    // The stored password only ever goes to the server it was given for: a new server, user or
+    // a connection without TLS needs it given again (else whoever may write here could have it
+    // sent to a server of theirs).
+    if (moved && !body.password)
+      throw new HttpError(400, "a new server or username needs the password again");
+    const password = body.password ? String(body.password) : ctx.vault.get(scope);
+    if (!password) throw new HttpError(400, "the password is missing");
+    const changed = moved || !!body.password;
     let gmail = config.imap?.gmail;
     if (changed)
       gmail = (await wrap(() => checkLogin({ ...imap, password }, ctx.imap ?? imapflowConnect)))
@@ -304,7 +309,8 @@ export function mailRoutes(router: Router, ctx: Context, userOf: (req: Request) 
     const a = known(await mail.attachment(uidParam(req), partParam(req)), "no such attachment");
     // Pictures show inline; everything else is a download, and never runs as a page here.
     const inline =
-      /^(image\/(?!svg)|video\/|audio\/)/.test(a.type) && req.query.get("download") !== "1";
+      /^(image\/(?!svg)|video\/|audio\/)[\w.+-]+$/.test(a.type) &&
+      req.query.get("download") !== "1";
     const name = a.name.replace(/[\r\n"\\/]/g, "_");
     const encoded = encodeURIComponent(name).replace(
       /['()*]/g,

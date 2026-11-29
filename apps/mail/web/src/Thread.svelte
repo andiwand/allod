@@ -225,7 +225,7 @@ const people = (list: { name: string; address: string }[]) =>
 
 {#if deleting}
   {@const m = deleting}
-  <Dialog open={true} title="Delete this message?" width={440}>
+  <Dialog bind:open={() => true, (v) => !v && (deleting = undefined)} title="Delete this message?" width={440}>
     <p class="plain">“{m.subject || "(no subject)"}” leaves the archive for good, with its attachments. A later sync or import won't bring it back. The copy on your mail server, if there is one, stays.</p>
     {#snippet actions()}
       <button class="btn ghost" onclick={() => (deleting = undefined)}>Keep it</button>

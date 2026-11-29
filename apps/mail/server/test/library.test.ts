@@ -314,3 +314,40 @@ describe("the archive", () => {
     expect([...first, ...next].map((m) => m.uid)).toEqual(all.slice(0, 6).map((m) => m.uid));
   });
 });
+
+describe("review fixes", () => {
+  it("names a message by the time now when its date can't be read", async () => {
+    const dir = join(work, "md-dates", "INBOX");
+    for (const received of [new Date("nonsense"), new Date("1900-01-01T00:00:00Z")]) {
+      const { name } = await deliver(dir, mail({}), { received });
+      expect(name).toMatch(/^\d{10}\.M\d+Q\d+R[0-9a-f]{8}\.allod:2,$/);
+    }
+  });
+
+  it("keeps other programs' keywords and separator when flags change", async () => {
+    const dir = join(work, "md-keywords", "INBOX");
+    await deliver(dir, mail({}));
+    await writeFile(join(dir, "cur", "1.M1.other:2,Sab"), mail({}));
+    expect(await setFlags(dir, "cur/1.M1.other:2,Sab", "FS")).toBe("cur/1.M1.other:2,FSab");
+    await writeFile(join(dir, "cur", "2.M2.win!2,S"), mail({}));
+    expect(await setFlags(dir, "cur/2.M2.win!2,S", "")).toBe("cur/2.M2.win!2,");
+  });
+
+  it("keeps out deleted mail per account, the fingerprint written before the file goes", async () => {
+    const lib = await MailLibrary.open(join(work, "deleted-per-account"));
+    const bytes = mail({ id: "shared@example.org" });
+    const a = await lib.add("a@example.org", "INBOX", bytes);
+    expect((await lib.add("b@example.org", "INBOX", bytes)).status).toBe("added");
+    expect(await lib.delete([a.uid as string, a.uid as string])).toBe(1);
+    const log = await readFile(join(lib.root, "deleted.jsonl"), "utf8");
+    expect(log.trim().split("\n")).toHaveLength(1);
+    expect((await lib.add("a@example.org", "INBOX", bytes)).status).toBe("deleted");
+    lib.close();
+    // After a restart too; another account's copy is untouched and can come again.
+    const again = await MailLibrary.open(lib.root);
+    expect((await again.add("a@example.org", "INBOX", bytes)).status).toBe("deleted");
+    expect((await again.add("b@example.org", "INBOX", bytes)).status).toBe("duplicate");
+    expect((await again.add("c@example.org", "INBOX", bytes)).status).toBe("added");
+    again.close();
+  });
+});

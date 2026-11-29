@@ -224,7 +224,12 @@ interface FolderState {
   uidValidity: string;
   lastUid: number;
   modseq?: string;
+  /** Messages the server sent no content for, by uid: tries so far (given up after a few). */
+  missing?: Record<string, number>;
 }
+
+/** Syncs that ask again for a message the server sends no content for, before it is skipped. */
+const MISSING_TRIES = 3;
 
 export interface SyncState {
   lastSync?: string;
@@ -277,12 +282,14 @@ async function readUids(path: string): Promise<Map<number, Known>> {
       map.set(uid, { local, flags, ...(labels !== undefined ? { labels } : {}) });
     } catch {}
   }
-  // Long logs are written again with one line per UID.
+  // Long logs are written again with one line per UID (to the side first: a break must not
+  // lose what is known).
   if (text.length > 0 && text.split("\n").length > map.size * 2 + 100) {
     const lines = [...map].map(([uid, k]) =>
       JSON.stringify([uid, k.local, k.flags, ...(k.labels !== undefined ? [k.labels] : [])]),
     );
-    await writeFile(path, `${lines.join("\n")}\n`);
+    await writeFile(`${path}.tmp`, `${lines.join("\n")}\n`);
+    await rename(`${path}.tmp`, path);
   }
   return map;
 }
@@ -315,10 +322,23 @@ export interface SyncOptions {
 export function localFolder(folder: Pick<ImapFolder, "path" | "delimiter">): string {
   const segments = folder.delimiter ? folder.path.split(folder.delimiter) : [folder.path];
   if (/^inbox$/i.test(segments[0] ?? "")) segments[0] = "INBOX";
-  return folderPath(segments.filter(Boolean));
+  const named = segments.filter(Boolean);
+  // A name of only delimiters ("/", "."): one folder, made safe, not none.
+  return folderPath(named.length ? named : [folder.path]);
 }
 
 const BATCH = 50;
+
+/** The account was removed (in the web app) while it synced: the sync stops. */
+class Removed extends ImapError {
+  constructor(account: string) {
+    super(`${account} was removed`, true);
+  }
+}
+
+async function stillThere(library: MailLibrary, account: string): Promise<void> {
+  if (!(await library.account(account))?.imap) throw new Removed(account);
+}
 
 /**
  * Brings one account up to date: new mail from every folder, flags as they are now. Safe to run
@@ -365,6 +385,8 @@ export async function syncAccount(
       await library.settle();
       return summary;
     } catch (error) {
+      // Removed: nothing more is written for it, no state either.
+      if (error instanceof Removed) throw error;
       const plain = plainError(error, login);
       if (plain.final || attempt >= attempts) {
         state.lastError = plain.message;
@@ -388,6 +410,7 @@ async function syncSession(
   summary: SyncSummary,
   options: SyncOptions,
 ): Promise<void> {
+  await stillThere(library, account.name);
   const gmail = session.capabilities.has("X-GM-EXT-1");
   const imap = account.imap as ImapSettings;
   if (imap.gmail !== gmail) {
@@ -401,6 +424,7 @@ async function syncSession(
   const folders = gmail && allMail ? [allMail] : all;
   let messages = 0;
   for (const folder of folders) {
+    await stillThere(library, account.name);
     summary.folders++;
     messages += await syncFolder(
       library,
@@ -492,6 +516,7 @@ async function syncFolder(
     let done = 0;
     for (let i = 0; i < fresh.length; i += BATCH) {
       const batch = fresh.slice(i, i + BATCH);
+      await stillThere(library, account);
       const lines: string[] = [];
       const need: ImapMeta[] = [];
       for (const m of batch) {
@@ -512,9 +537,25 @@ async function syncFolder(
         } else need.push(m);
       }
       const bodies = await session.bodies(need.map((m) => m.uid));
+      // A message the server sent nothing for (busy, a hiccup) is asked for again next time:
+      // the sync stops short of it. After a few tries it is skipped and counted as damaged.
+      let stopAt: number | undefined;
       for (const m of need) {
+        if (bodies.get(m.uid)) continue;
+        const tries = (fs.missing?.[m.uid] ?? 0) + 1;
+        if (tries < MISSING_TRIES) {
+          fs.missing = { ...fs.missing, [m.uid]: tries };
+          stopAt = m.uid;
+          break;
+        }
+        if (fs.missing) delete fs.missing[m.uid];
+        summary.damaged++;
+      }
+      for (const m of need) {
+        if (stopAt !== undefined && m.uid >= stopAt) break;
         const bytes = bodies.get(m.uid);
         if (!bytes) continue;
+        if (fs.missing?.[m.uid] !== undefined) delete fs.missing[m.uid];
         const flags = flagsFromImap(m.flags);
         let folderOnDisk = local;
         let labels: string[] = [];
@@ -527,7 +568,9 @@ async function syncFolder(
           flags: sortFlags(flags),
           ...(m.internalDate ? { received: m.internalDate } : {}),
           ...(labels.length ? { labels } : {}),
+          existing: true,
         });
+        if (r.status === "gone") throw new Removed(account);
         if (r.status === "added") summary.added++;
         else if (r.status === "duplicate") summary.duplicates++;
         else if (r.status === "deleted") summary.deleted++;
@@ -541,8 +584,15 @@ async function syncFolder(
         await mkdir(dirname(logPath), { recursive: true });
         await appendFile(logPath, `${lines.join("\n")}\n`);
       }
+      if (stopAt !== undefined) {
+        // Known messages after the missing one are only noted again next time (cheap).
+        fs.lastUid = Math.max(fs.lastUid, stopAt - 1);
+        await writeSyncState(library, account, state);
+        break;
+      }
       // What is written is safe: a break after here goes on from the next message.
       fs.lastUid = (batch.at(-1) as ImapMeta).uid;
+      if (fs.missing && !Object.keys(fs.missing).length) delete fs.missing;
       await writeSyncState(library, account, state);
       done += batch.length;
       options.onProgress?.({ phase: "Copying mail", done, total: fresh.length, message: label });

@@ -26,6 +26,8 @@ export class FakeServer {
   modseq = 1n;
   /** Bodies sent, all sessions together. */
   downloads = 0;
+  /** UIDs the server sends no content for. */
+  emptyBodies = new Set<number>();
   /** Drops the connection after this many more bodies (once). */
   dropAfter: number | undefined;
   logins = 0;
@@ -154,7 +156,7 @@ export class FakeServer {
             server.dropAfter--;
           }
           const m = (open as FakeFolder).messages.find((x) => x.uid === uid);
-          if (m) {
+          if (m && !server.emptyBodies.has(uid)) {
             out.set(uid, m.bytes);
             server.downloads++;
           }
