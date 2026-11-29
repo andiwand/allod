@@ -40,6 +40,7 @@ import {
   folderEncryption,
   sealArrival,
 } from "./files-encryption.ts";
+import { groupwareRoutes } from "./groupware.ts";
 import {
   HttpError,
   intParam,
@@ -263,6 +264,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   zipRoutes(router, userOf);
   searchRoutes(router, ctx, userOf);
   notesRoutes(router, ctx, userOf);
+  groupwareRoutes(router, ctx, userOf);
   sharingRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
   filesEncryptionRoutes(router, ctx, userOf);
   photosEncryptionRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);

@@ -18,6 +18,8 @@
     "../../apps/photos/web/src/**/*",
     "../../apps/messages/web/src/**/*",
     "../../apps/mail/web/src/**/*",
-    "../../apps/notes/web/src/**/*"
+    "../../apps/notes/web/src/**/*",
+    "../../apps/calendar/web/src/**/*",
+    "../../apps/contacts/web/src/**/*"
   ]
 }

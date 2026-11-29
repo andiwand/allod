@@ -30,6 +30,11 @@ COPY apps/mail/server/package.json apps/mail/server/
 COPY apps/mail/web/package.json apps/mail/web/
 COPY apps/notes/server/package.json apps/notes/server/
 COPY apps/notes/web/package.json apps/notes/web/
+COPY apps/calendar/server/package.json apps/calendar/server/
+COPY apps/calendar/web/package.json apps/calendar/web/
+COPY apps/contacts/server/package.json apps/contacts/server/
+COPY apps/contacts/web/package.json apps/contacts/web/
+COPY packages/collections/package.json packages/collections/
 COPY sources/files/package.json sources/files/
 COPY sources/google-takeout/package.json sources/google-takeout/
 COPY sources/whatsapp/package.json sources/whatsapp/
@@ -53,6 +58,8 @@ COPY apps/files/web apps/files/web
 COPY apps/documents/web apps/documents/web
 COPY apps/mail/web apps/mail/web
 COPY apps/notes/web apps/notes/web
+COPY apps/calendar/web apps/calendar/web
+COPY apps/contacts/web apps/contacts/web
 COPY server/web server/web
 RUN pnpm --filter @allod/web build
 
@@ -72,6 +79,9 @@ COPY apps/files/server/src apps/files/server/src
 COPY apps/documents/server/src apps/documents/server/src
 COPY apps/mail/server/src apps/mail/server/src
 COPY apps/notes/server/src apps/notes/server/src
+COPY apps/calendar/server/src apps/calendar/server/src
+COPY apps/contacts/server/src apps/contacts/server/src
+COPY packages/collections/src packages/collections/src
 COPY sources/files/src sources/files/src
 COPY sources/google-takeout/src sources/google-takeout/src
 COPY sources/whatsapp/src sources/whatsapp/src

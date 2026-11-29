@@ -118,6 +118,8 @@ it("finds files by name and by what documents say, and albums by name", async ()
     messages: [],
     files: [],
     notes: [],
+    calendar: [],
+    contacts: [],
   });
 });
 

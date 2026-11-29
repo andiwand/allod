@@ -1,0 +1,14 @@
+{
+  "name": "@allod/calendar-server",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Calendars on disk: a folder per calendar, an .ics file per event or task",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@allod/collections": "workspace:*",
+    "ical.js": "2.2.1"
+  }
+}

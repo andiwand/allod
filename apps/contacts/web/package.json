@@ -1,0 +1,14 @@
+{
+  "name": "@allod/contacts-web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Contacts web app",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@allod/web-ui": "workspace:*",
+    "svelte": "^5.40.0"
+  }
+}

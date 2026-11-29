@@ -91,6 +91,12 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 - Markdown with front matter, notebooks as folders, attachments next to the note; one writer
   at a time; Google Keep import; cards, checklists, colours, labels, archive, bin.
 
+**Calendar** ([spec/calendar.md](spec/calendar.md)) and **Contacts**
+([spec/contacts.md](spec/contacts.md))
+- An `.ics` per event, a `.vcf` per contact, a folder per calendar or address book; CalDAV and
+  CardDAV for phones and Thunderbird; month view and agenda, contacts with cards; Takeout
+  import. Next: week and day views, tasks, invitations, sync tokens.
+
 **Search**
 - One search across the apps: photos by what is in them and albums by name, mail, messages,
   files by name and document text (an index in the cache).
@@ -138,10 +144,8 @@ Next, in this order:
 1. **Mail, further:** flags pushed back and IMAP IDLE; Gmail over OAuth; deletes mirrored by
    choice; restore with IMAP `APPEND`; `.eml` and `.pst` imports. Then asking questions (LLM
    slot) and the MCP server.
-2. **Calendar + Contacts:** `.ics` per item, vCard 4 per contact; CalDAV/CardDAV so phones and
-   Thunderbird work as clients; import from Google APIs or Takeout.
-3. **More messengers:** voice-message transcripts, Signal Android backup, iMessage (`chat.db`).
-4. **Native phone app** (Swift, Kotlin): camera-roll backup as a push source.
+2. **More messengers:** voice-message transcripts, Signal Android backup, iMessage (`chat.db`).
+3. **Native phone app** (Swift, Kotlin): camera-roll backup as a push source.
 
 Parked, to think about again: Google Photos and iCloud kept in sync continuously (beyond
 Takeout), push sources and the browser extension (see "Sources" under Architecture and

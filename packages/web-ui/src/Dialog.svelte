@@ -22,10 +22,12 @@ $effect(() => {
   if (!dialog) return;
   if (open && !dialog.open) {
     dialog.showModal();
-    // Straight into the first field, if there is one.
-    dialog
-      .querySelector<HTMLElement>(".body :is(input:not([type=hidden]), select, textarea)")
-      ?.focus();
+    // What asks for it (and shows), else straight into the first field, if there is one.
+    const asked = dialog.querySelector<HTMLElement>(".body [data-autofocus]");
+    (asked?.offsetParent
+      ? asked
+      : dialog.querySelector<HTMLElement>(".body :is(input:not([type=hidden]), select, textarea)")
+    )?.focus();
   }
   if (!open && dialog.open) dialog.close();
 });

@@ -13,6 +13,8 @@ import {
   stat,
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { CalendarLibrary } from "@allod/calendar-server";
+import { ContactsLibrary } from "@allod/contacts-server";
 import { DocumentRenderer } from "@allod/documents-server";
 import { FileBin, FileSpace } from "@allod/files-server";
 import { MailLibrary } from "@allod/mail-server";
@@ -92,6 +94,8 @@ export class Context {
   readonly log: (line: string) => void;
   private readonly photos = new Map<string, Promise<PhotoLibrary>>();
   private readonly notes = new Map<string, NotesLibrary>();
+  private readonly calendars = new Map<string, CalendarLibrary>();
+  private readonly contactBooks = new Map<string, ContactsLibrary>();
   /** Encrypting on arrival, per place (its entry key in memory, at most an hour). */
   private readonly sealers = new Map<string, ArrivalSealer>();
   private readonly messages = new Map<string, Promise<MessageLibrary>>();
@@ -179,8 +183,18 @@ export class Context {
       files: "My files",
       mail: "Mail",
       notes: "Notes",
+      calendar: "Calendar",
+      contacts: "Contacts",
     };
-    for (const app of ["photos", "messages", "files", "mail", "notes"] as App[]) {
+    for (const app of [
+      "photos",
+      "messages",
+      "files",
+      "mail",
+      "notes",
+      "calendar",
+      "contacts",
+    ] as App[]) {
       const path = join(folder, app);
       await mkdir(path, { recursive: true });
       this.state.createLibrary({ app, name: names[app], path, ownerId: user.id });
@@ -219,6 +233,28 @@ export class Context {
     if (!open) {
       open = new NotesLibrary(lib.path);
       this.notes.set(lib.path, open);
+    }
+    return open;
+  }
+
+  /** A user's calendars (a folder of calendars, an .ics file per event). */
+  calendarLibrary(lib: Library): CalendarLibrary {
+    if (lib.app !== "calendar") throw new StateError("not a Calendar library");
+    let open = this.calendars.get(lib.path);
+    if (!open) {
+      open = new CalendarLibrary(lib.path);
+      this.calendars.set(lib.path, open);
+    }
+    return open;
+  }
+
+  /** A user's address books (a folder of books, a vCard file per contact). */
+  contactsLibrary(lib: Library): ContactsLibrary {
+    if (lib.app !== "contacts") throw new StateError("not a Contacts library");
+    let open = this.contactBooks.get(lib.path);
+    if (!open) {
+      open = new ContactsLibrary(lib.path);
+      this.contactBooks.set(lib.path, open);
     }
     return open;
   }
@@ -833,7 +869,11 @@ export class Context {
             ? await this.mailLibrary(lib)
             : lib.app === "notes"
               ? this.notesLibrary(lib)
-              : await this.messageLibrary(lib);
+              : lib.app === "calendar"
+                ? this.calendarLibrary(lib)
+                : lib.app === "contacts"
+                  ? this.contactsLibrary(lib)
+                  : await this.messageLibrary(lib);
       const summary = await kind.run({
         library: target,
         inputs: job.inputs,

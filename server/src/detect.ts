@@ -16,6 +16,8 @@ export type Detected =
   | "threema"
   | "mbox"
   | "google-keep"
+  | "ics"
+  | "vcf"
   | "files";
 
 export interface Finding {
@@ -40,6 +42,9 @@ function marker(path: string): Detected | undefined {
   if (name === "result.json") return "telegram";
   if (p.endsWith("sql/db.sqlite")) return "signal";
   if (/^(group_)?message_[^/]+\.csv$/.test(name)) return "threema";
+  // Calendars and contacts: .ics and .vcf files (Takeout's Calendar/ and Contacts/ hold them).
+  if (name.endsWith(".ics")) return "ics";
+  if (name.endsWith(".vcf")) return "vcf";
   // Notes: Takeout's Keep/ (a note is a .json there).
   if (/(^|\/)keep\/[^/]+\.json$/.test(p)) return "google-keep";
   // Mail: Takeout's Mail/*.mbox, Thunderbird's and Apple Mail's exports (Inbox.mbox/mbox).

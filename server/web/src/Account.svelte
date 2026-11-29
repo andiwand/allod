@@ -20,6 +20,8 @@ let {
   onSignOut,
   onAdmin,
   onImport,
+  apps = [],
+  onApp,
 }: {
   open?: boolean;
   user: User;
@@ -28,6 +30,9 @@ let {
   onAdmin: () => void;
   /** On a phone, Import is here (the tab bar has Search in its place). */
   onImport?: () => void;
+  /** On a phone, the apps without a tab of their own. */
+  apps?: { id: string; label: string; mark: string; to: string }[];
+  onApp?: (to: string) => void;
 } = $props();
 
 let current = $state("");
@@ -120,6 +125,14 @@ async function change(e: SubmitEvent) {
 
 <Dialog bind:open title={user.displayName} width={440}>
   <p class="who">@{user.username}{user.isAdmin ? " · admin" : ""}</p>
+  {#if apps.length && onApp}
+    <nav class="apps phone-only" aria-label="More apps">
+      {#each apps as a, i (a.id)}
+        <button class="app" data-autofocus={i === 0 ? "" : undefined} onclick={() => { open = false; onApp(a.to); }}><img src={a.mark} alt="" width="30" height="30" /><span>{a.label}</span></button>
+      {/each}
+      {#if onImport}<button class="app" onclick={() => { open = false; onImport(); }}><span class="ico"><Icon name="import" size={24} /></span><span>Import</span></button>{/if}
+    </nav>
+  {/if}
   <div class="use">
     <span>Storage</span>
     <strong>{bytes(usedBytes)}{user.quotaBytes ? ` of ${bytes(user.quotaBytes)}` : ""}</strong>
@@ -184,7 +197,6 @@ async function change(e: SubmitEvent) {
     <button class="btn ghost">Change password</button>
   </form>
   {#snippet actions()}
-    {#if onImport}<button class="btn quiet phone-only" onclick={() => { open = false; onImport(); }}>Import</button>{/if}
     {#if user.isAdmin}<button class="btn quiet" onclick={() => { open = false; onAdmin(); }}>Admin</button>{/if}
     <button class="btn ghost" onclick={onSignOut}>Sign out</button>
   {/snippet}
@@ -308,5 +320,33 @@ async function change(e: SubmitEvent) {
     .phone-only {
       display: inline-flex;
     }
+  }
+  .apps {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    margin: 4px 0 16px;
+  }
+  @media (max-width: 820px) {
+    .apps.phone-only {
+      display: grid;
+    }
+  }
+  .app {
+    display: grid;
+    justify-items: center;
+    gap: 4px;
+    padding: 10px 4px;
+    border: 0;
+    border-radius: 12px;
+    background: var(--hover);
+    color: var(--ink);
+    font: 500 12px inherit;
+    cursor: pointer;
+  }
+  .app .ico {
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
   }
 </style>

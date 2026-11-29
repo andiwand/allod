@@ -1,0 +1,13 @@
+{
+  "name": "@allod/collections",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Folders of small files with etags and ctags, as CalDAV and CardDAV keep them",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "smol-toml": "^1.4.0"
+  }
+}

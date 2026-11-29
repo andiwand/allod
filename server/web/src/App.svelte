@@ -1,4 +1,6 @@
 <script lang="ts">
+import { Calendar } from "@allod/calendar-web";
+import { Contacts } from "@allod/contacts-web";
 import { Files } from "@allod/files-web";
 import { Mail } from "@allod/mail-web";
 import { Messages } from "@allod/messages-web";
@@ -76,6 +78,8 @@ const photoLibs = $derived(libraries.filter((l) => l.app === "photos"));
 const messageLibs = $derived(libraries.filter((l) => l.app === "messages"));
 const mailLibs = $derived(libraries.filter((l) => l.app === "mail"));
 const notesLibs = $derived(libraries.filter((l) => l.app === "notes"));
+const calendarLibs = $derived(libraries.filter((l) => l.app === "calendar"));
+const contactLibs = $derived(libraries.filter((l) => l.app === "contacts"));
 const parts = $derived(route.parts);
 const section = $derived(parts[0] ?? "photos");
 
@@ -89,7 +93,11 @@ const nav = [
   { id: "mail", label: "Mail", mark: "/brand/apps/mail.svg", to: "/mail" },
   { id: "files", label: "Files", mark: "/brand/apps/files.svg", to: "/files" },
   { id: "notes", label: "Notes", mark: "/brand/apps/notes.svg", to: "/notes" },
+  { id: "calendar", label: "Calendar", mark: "/brand/apps/calendar.svg", to: "/calendar" },
+  { id: "contacts", label: "Contacts", mark: "/brand/apps/contacts.svg", to: "/contacts" },
 ];
+/** On a phone, these have a tab; the other apps are under More. */
+const TABS = ["photos", "messages", "mail", "files"];
 const PHOTO_VIEWS = ["albums", "undated", "received", "album", "tag", "review", "search"] as const;
 const photoView = $derived(PHOTO_VIEWS.find((v) => v === parts[2]) ?? ("timeline" as const));
 const adminTab = $derived(parts[1] ?? "users");
@@ -101,6 +109,8 @@ $effect(() => {
     files: "Files",
     mail: "Mail",
     notes: "Notes",
+    calendar: "Calendar",
+    contacts: "Contacts",
     import: "Import",
     search: "Search",
     admin: "Admin",
@@ -210,6 +220,12 @@ $effect(() => {
         {:else}
           <p class="none">You have no Notes library. Ask an admin to give you one.</p>
         {/if}
+      {:else if section === "calendar"}
+        {@const lib = pick(calendarLibs, parts[1])}
+        {#if lib}<Calendar library={lib} />{:else}<p class="none">You have no calendar library.</p>{/if}
+      {:else if section === "contacts"}
+        {@const lib = pick(contactLibs, parts[1])}
+        {#if lib}<Contacts library={lib} />{:else}<p class="none">You have no address book.</p>{/if}
       {:else if section === "files"}
         <Files placeId={parts[1]} path={parts.slice(2).join("/")} navigate={route.go} />
       {:else if section === "search"}
@@ -236,7 +252,7 @@ $effect(() => {
     </main>
 
     <nav class="tabbar" aria-label="Apps">
-      {#each nav as item (item.id)}
+      {#each nav.filter((n) => TABS.includes(n.id)) as item (item.id)}
         <a href={item.to} class:active={section === item.id} onclick={(e) => { e.preventDefault(); route.go(item.to); }}>
           <img src={item.mark} alt="" width="24" height="24" /><span>{item.label}</span>
         </a>
@@ -249,11 +265,11 @@ $effect(() => {
           <Icon name="users" size={24} />
           {#if seal.ready && seal.setUp}<span class="badge" class:open={!seal.locked} title={seal.locked ? "Locked" : "Unlocked"}><Icon name={seal.locked ? "lock" : "unlock"} size={12} stroke={2.2} /></span>{/if}
         </span>
-        <span>You</span>
+        <span>More</span>
       </button>
     </nav>
   </div>
-  <Account bind:open={account} {user} {usedBytes} onSignOut={signOut} onAdmin={() => route.go("/admin/users")} onImport={() => route.go("/import")} />
+  <Account bind:open={account} {user} {usedBytes} onSignOut={signOut} onAdmin={() => route.go("/admin/users")} onImport={() => route.go("/import")} apps={nav.filter((n) => !TABS.includes(n.id))} onApp={(to) => route.go(to)} />
   <Unlock bind:open={seal.asking} />
 {/if}
 

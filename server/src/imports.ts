@@ -2,10 +2,12 @@
 // source; adding a source here makes it available on the website.
 
 import { createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { openPart } from "@allod/archive";
+import type { CalendarLibrary } from "@allod/calendar-server";
+import type { ContactsLibrary } from "@allod/contacts-server";
 import type { MailLibrary } from "@allod/mail-server";
 import type { MessageLibrary } from "@allod/messages-server";
 import type { NotesLibrary } from "@allod/notes-server";
@@ -31,7 +33,13 @@ export interface Progress {
 }
 
 export interface ImportRun {
-  library: PhotoLibrary | MessageLibrary | MailLibrary | NotesLibrary;
+  library:
+    | PhotoLibrary
+    | MessageLibrary
+    | MailLibrary
+    | NotesLibrary
+    | CalendarLibrary
+    | ContactsLibrary;
   inputs: string[];
   options: Record<string, unknown>;
   /** Scratch space on the data disk, for sources that need files unpacked. */
@@ -306,6 +314,89 @@ export const importKinds: ImportKind[] = [
         chats.push(...r.chats);
       }
       return messageSummary(chats);
+    },
+  },
+  {
+    id: "ics",
+    app: "calendar",
+    label: "Calendars (.ics)",
+    hint: "Google Takeout's Calendar (the .ics files in Takeout/Calendar, or the whole Takeout .zip), or .ics files from elsewhere. Each file becomes a calendar of its name; importing again updates, never doubles.",
+    accept: ".ics,.zip,.tgz,.gz,.tar",
+    async run({ library, inputs, onProgress }) {
+      const calendar = library as CalendarLibrary;
+      let added = 0;
+      let updated = 0;
+      let calendars = 0;
+      const known = await calendar.calendars();
+      for (const input of inputs) {
+        const part = await openPart(input).catch(() => undefined);
+        const files: { name: string; text: string }[] = [];
+        if (part)
+          await part.forEach(async (entry, open) => {
+            if (!entry.path.toLowerCase().endsWith(".ics")) return;
+            const chunks: Buffer[] = [];
+            for await (const c of open()) chunks.push(c as Buffer);
+            files.push({ name: entry.path, text: Buffer.concat(chunks).toString("utf8") });
+          });
+        else if (input.toLowerCase().endsWith(".ics"))
+          files.push({ name: input, text: await readFile(input, "utf8") });
+        for (const f of files) {
+          // A calendar per file, named after it ("anna@gmail.com.ics" → "anna@gmail.com").
+          const title = (f.name.split("/").at(-1) ?? "Calendar").replace(/\.ics$/i, "");
+          let id = known.find((c) => c.name === title)?.id;
+          if (!id) {
+            id = await calendar.store.create(title);
+            known.push(await calendar.store.info(id));
+            calendars++;
+          }
+          onProgress({ phase: "Importing calendars", done: added + updated, message: title });
+          try {
+            const r = await calendar.importIcs(id, f.text);
+            added += r.added;
+            updated += r.updated;
+          } catch {
+            // A file that isn't a calendar is left out.
+          }
+        }
+      }
+      return { calendars, added, updated };
+    },
+  },
+  {
+    id: "vcf",
+    app: "contacts",
+    label: "Contacts (.vcf)",
+    hint: "Google Takeout's Contacts (the .vcf files, or the whole Takeout .zip), or .vcf files from a phone or another app. Importing again updates, never doubles.",
+    accept: ".vcf,.zip,.tgz,.gz,.tar",
+    async run({ library, inputs, onProgress }) {
+      const contacts = library as ContactsLibrary;
+      const [book] = await contacts.books();
+      let added = 0;
+      let updated = 0;
+      for (const input of inputs) {
+        const part = await openPart(input).catch(() => undefined);
+        const files: { name: string; text: string }[] = [];
+        if (part)
+          await part.forEach(async (entry, open) => {
+            if (!entry.path.toLowerCase().endsWith(".vcf")) return;
+            const chunks: Buffer[] = [];
+            for await (const c of open()) chunks.push(c as Buffer);
+            files.push({ name: entry.path, text: Buffer.concat(chunks).toString("utf8") });
+          });
+        else if (input.toLowerCase().endsWith(".vcf"))
+          files.push({ name: input, text: await readFile(input, "utf8") });
+        // Takeout has a file per label and one with everyone: that one is enough.
+        const all = files.filter((f) => /all contacts\.vcf$/i.test(f.name));
+        for (const f of all.length ? all : files) {
+          onProgress({ phase: "Importing contacts", done: added + updated, message: f.name });
+          try {
+            const r = await contacts.importVcf(book?.id as string, f.text);
+            added += r.added;
+            updated += r.updated;
+          } catch {}
+        }
+      }
+      return { added, updated };
     },
   },
   {

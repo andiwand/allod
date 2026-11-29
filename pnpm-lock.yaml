@@ -188,6 +188,42 @@ importers:
         specifier: ^5.1.1
         version: 5.1.1(@types/node@24.19.2)(vite@8.3.8(@types/node@24.19.2))
 
+  apps/calendar/server:
+    dependencies:
+      '@allod/collections':
+        specifier: workspace:*
+        version: link:../../../packages/collections
+      ical.js:
+        specifier: 2.2.1
+        version: 2.2.1
+
+  apps/calendar/web:
+    dependencies:
+      '@allod/web-ui':
+        specifier: workspace:*
+        version: link:../../../packages/web-ui
+      svelte:
+        specifier: ^5.40.0
+        version: 5.59.1
+
+  apps/contacts/server:
+    dependencies:
+      '@allod/collections':
+        specifier: workspace:*
+        version: link:../../../packages/collections
+      ical.js:
+        specifier: 2.2.1
+        version: 2.2.1
+
+  apps/contacts/web:
+    dependencies:
+      '@allod/web-ui':
+        specifier: workspace:*
+        version: link:../../../packages/web-ui
+      svelte:
+        specifier: ^5.40.0
+        version: 5.59.1
+
   apps/documents/server:
     dependencies:
       '@opendocument/odr-core':
@@ -335,6 +371,12 @@ importers:
         specifier: ^3.0.0
         version: 3.4.0
 
+  packages/collections:
+    dependencies:
+      smol-toml:
+        specifier: ^1.4.0
+        version: 1.9.1
+
   packages/seal:
     dependencies:
       '@noble/ciphers':
@@ -367,6 +409,15 @@ importers:
       '@allod/archive':
         specifier: workspace:*
         version: link:../packages/archive
+      '@allod/calendar-server':
+        specifier: workspace:*
+        version: link:../apps/calendar/server
+      '@allod/collections':
+        specifier: workspace:*
+        version: link:../packages/collections
+      '@allod/contacts-server':
+        specifier: workspace:*
+        version: link:../apps/contacts/server
       '@allod/documents-server':
         specifier: workspace:*
         version: link:../apps/documents/server
@@ -443,6 +494,12 @@ importers:
 
   server/web:
     dependencies:
+      '@allod/calendar-web':
+        specifier: workspace:*
+        version: link:../../apps/calendar/web
+      '@allod/contacts-web':
+        specifier: workspace:*
+        version: link:../../apps/contacts/web
       '@allod/documents-web':
         specifier: workspace:*
         version: link:../../apps/documents/web
@@ -1530,6 +1587,9 @@ packages:
   he@1.2.0:
     resolution: {integrity: sha512-F/1DnUGPopORZi0ni+CvrCgHQ5FyEAHRLSApuYWMmrbSwoN2Mn/7k+Gl38gJnR7yyDZk6WLXwiGod1JOWNDKGw==}
     hasBin: true
+
+  ical.js@2.2.1:
+    resolution: {integrity: sha512-yK/UlPbEs316igb/tjRgbFA8ZV75rCsBJp/hWOatpyaPNlgw0dGDmU+FoicOcwX4xXkeXOkYiOmCqNPFpNPkQg==}
 
   iconv-lite@0.7.3:
     resolution: {integrity: sha512-IKXpvIzjnC9XTAUbVBcMfGS0EPaIXtW6v+zr+RRp+hqULEpo0owZax6wyRwPOJbWbzjYspQwusTsfVr0ifh4uQ==}
@@ -2766,6 +2826,8 @@ snapshots:
       es-define-property: 1.0.1
 
   he@1.2.0: {}
+
+  ical.js@2.2.1: {}
 
   iconv-lite@0.7.3:
     dependencies:

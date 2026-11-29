@@ -21,6 +21,7 @@ import { encryptionRule } from "@allod/seal/node";
 import { type FilesSummary, importFiles } from "@allod/source-files";
 import { clientAddressOf, LoginGuard } from "./api.ts";
 import { normalAppPassword } from "./app-passwords.ts";
+import { buildGroupware, GROUPWARE_ROOTS } from "./caldav.ts";
 import { AccessError, type Context, formatBytes, QuotaError } from "./context.ts";
 import { contentType, HttpError, type Request, sendFile } from "./http.ts";
 import { type ImportRun, importKinds } from "./imports.ts";
@@ -404,6 +405,9 @@ function multistatus(req: Request, responses: string[]): void {
 }
 
 async function readText(req: Request): Promise<string> {
+  // Read already (the root's request, looked at for CalDAV first).
+  const read = (req as Request & { davBody?: string }).davBody;
+  if (read !== undefined) return read;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req.raw) {
@@ -479,6 +483,7 @@ const notFound = (error: unknown) => {
 export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
   if (options.quietMs !== undefined) quietMs = options.quietMs;
   const guard = new LoginGuard();
+  const groupware = buildGroupware(ctx);
   const receipts = new Receipts();
 
   // Uploads that waited in a spool when the server stopped are taken in now.
@@ -1240,12 +1245,22 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
   return async function handle(req: Request): Promise<void> {
     try {
       if (req.method === "OPTIONS") {
-        send(req, 200, "", { dav: "1, 2", "ms-author-via": "DAV", allow: METHODS });
+        send(req, 200, "", {
+          dav: "1, 2, 3, calendar-access, addressbook",
+          "ms-author-via": "DAV",
+          allow: METHODS,
+        });
         return;
       }
       const user = authenticate(req);
       const segments = segmentsOf(req.path);
+      // Calendars and contacts (CalDAV, CardDAV); the root also says where they are.
+      if (segments[0] && GROUPWARE_ROOTS.has(segments[0])) {
+        await groupware.handle(req, user, segments);
+        return;
+      }
       if (segments.length === 0) {
+        if (await groupware.root(req, user)) return;
         await root(req, user);
         return;
       }

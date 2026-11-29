@@ -72,6 +72,8 @@ export async function serve(
   binTimer.unref();
   ctx.ensureOwnMail().catch((e: Error) => log(`mail archives: ${e.message}`));
   ctx.ensureOwn("notes", "Notes").catch((e: Error) => log(`notes: ${e.message}`));
+  ctx.ensureOwn("calendar", "Calendar").catch((e: Error) => log(`calendar: ${e.message}`));
+  ctx.ensureOwn("contacts", "Contacts").catch((e: Error) => log(`contacts: ${e.message}`));
   ctx.startMailSchedule();
 
   const server = createServer(async (raw: IncomingMessage, res: ServerResponse) => {
@@ -96,6 +98,12 @@ export async function serve(
       }
       if (req.path === "/api/version") {
         sendJson(res, 200, { version: VERSION });
+        return;
+      }
+      // Where calendars and contacts are (RFC 6764): phones ask here first.
+      if (req.path === "/.well-known/caldav" || req.path === "/.well-known/carddav") {
+        res.writeHead(301, { location: `${DAV_PREFIX}/`, "content-length": 0 });
+        res.end();
         return;
       }
       // WebDAV, with its own sign-in (app passwords); Windows asks the root for OPTIONS first.

@@ -232,6 +232,17 @@ never sees the passphrase or the words. The lock next to your name unlocks and l
 - Encrypted files are standard [age](https://age-encryption.org) files: `age -d -i key.txt
   photo.age` opens them without Allod. See [spec/encryption.md](spec/encryption.md).
 
+## Calendars and contacts on your phone
+
+Phones and Thunderbird sync Calendar and Contacts over CalDAV and CardDAV:
+
+1. In the web app, open your name → **Devices and apps** and make an app password.
+2. On an iPhone: Settings → Calendar (or Contacts) → Accounts → Add Account → Other → CalDAV
+   (or CardDAV) account: the server's address, your username and the app password. On
+   Android, DAVx5 with the server's address. In Thunderbird, a new calendar "On the network".
+3. The server tells them where to look (`/.well-known/caldav`, `/.well-known/carddav`); if an
+   app asks for the address itself, give it `https://<your server>/dav/`.
+
 ## Back up your phone
 
 Backup apps and file managers that speak WebDAV can send photos and files to the server.

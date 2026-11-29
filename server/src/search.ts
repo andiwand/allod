@@ -83,13 +83,29 @@ export interface SearchResults {
   messages: Group<unknown>[];
   files: (Group<FileHit> & { reading: boolean })[];
   notes: Group<unknown>[];
+  calendar: Group<unknown>[];
+  contacts: Group<unknown>[];
 }
 
 /** Each app's search, a few of its best, side by side; an app that fails is left out. */
 export async function searchAll(ctx: Context, user: User, q: string): Promise<SearchResults> {
   const libs = ctx.state.librariesFor(user.id);
-  const out: SearchResults = { q, photos: [], mail: [], messages: [], files: [], notes: [] };
+  const out: SearchResults = {
+    q,
+    photos: [],
+    mail: [],
+    messages: [],
+    files: [],
+    notes: [],
+    calendar: [],
+    contacts: [],
+  };
   const lower = q.toLowerCase();
+  const words = lower.split(/\s+/).filter(Boolean);
+  const matches = (...fields: (string | undefined)[]) => {
+    const hay = fields.filter(Boolean).join("\n").toLowerCase();
+    return words.every((w) => hay.includes(w));
+  };
   const tasks: Promise<void>[] = [];
   let textVector: Promise<Float32Array> | undefined;
   for (const lib of libs) {
@@ -130,6 +146,44 @@ export async function searchAll(ctx: Context, user: User, q: string): Promise<Se
           if (hits.length) out.messages.push({ library, hits });
         })(),
       );
+    } else if (lib.app === "calendar") {
+      tasks.push(
+        (async () => {
+          // A year back and ahead; an event that repeats once, at its next time.
+          const now = Date.now();
+          const all = await ctx
+            .calendarLibrary(lib)
+            .occurrences(
+              new Date(now - 365 * 86_400_000).toISOString(),
+              new Date(now + 365 * 86_400_000).toISOString(),
+            );
+          const seen = new Set<string>();
+          const hits = all
+            .filter((e) => matches(e.summary, e.location, e.description))
+            .sort(
+              (a, b) => Math.abs(Date.parse(a.start) - now) - Math.abs(Date.parse(b.start) - now),
+            )
+            .filter((e) => !seen.has(e.uid) && seen.add(e.uid))
+            .slice(0, 8);
+          if (hits.length) out.calendar.push({ library, hits });
+        })(),
+      );
+    } else if (lib.app === "contacts") {
+      tasks.push(
+        (async () => {
+          const hits = (await ctx.contactsLibrary(lib).contacts())
+            .filter((c) =>
+              matches(
+                c.fullName,
+                c.org,
+                ...c.emails.map((e) => e.value),
+                ...c.phones.map((p) => p.value),
+              ),
+            )
+            .slice(0, 8);
+          if (hits.length) out.contacts.push({ library, hits });
+        })(),
+      );
     } else if (lib.app === "notes") {
       tasks.push(
         (async () => {
@@ -154,7 +208,17 @@ export async function searchAll(ctx: Context, user: User, q: string): Promise<Se
 export function searchRoutes(router: Router, ctx: Context, userOf: (req: Request) => User): void {
   router.get("/api/search", async (req) => {
     const q = (req.query.get("q") ?? "").trim().slice(0, 200);
-    if (!q) return { q, photos: [], mail: [], messages: [], files: [], notes: [] };
+    if (!q)
+      return {
+        q,
+        photos: [],
+        mail: [],
+        messages: [],
+        files: [],
+        notes: [],
+        calendar: [],
+        contacts: [],
+      };
     return searchAll(ctx, userOf(req), q);
   });
 }

@@ -9,6 +9,9 @@
   },
   "dependencies": {
     "@allod/archive": "workspace:*",
+    "@allod/calendar-server": "workspace:*",
+    "@allod/collections": "workspace:*",
+    "@allod/contacts-server": "workspace:*",
     "@allod/documents-server": "workspace:*",
     "@allod/files-server": "workspace:*",
     "@allod/mail-server": "workspace:*",

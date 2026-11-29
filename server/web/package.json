@@ -18,7 +18,9 @@
     "svelte": "^5.40.0",
     "@allod/files-web": "workspace:*",
     "@allod/documents-web": "workspace:*",
-    "@allod/notes-web": "workspace:*"
+    "@allod/notes-web": "workspace:*",
+    "@allod/calendar-web": "workspace:*",
+    "@allod/contacts-web": "workspace:*"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.0.0",

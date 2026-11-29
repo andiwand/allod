@@ -167,7 +167,7 @@ describe("app passwords", () => {
     // OPTIONS tells what the server speaks, without signing in.
     const options = await dav("OPTIONS", "/dav/", { auth: "" });
     expect(options.status).toBe(200);
-    expect(options.headers.get("dav")).toBe("1, 2");
+    expect(options.headers.get("dav")).toBe("1, 2, 3, calendar-access, addressbook");
     expect(options.headers.get("allow")).toContain("PROPFIND");
   });
 });

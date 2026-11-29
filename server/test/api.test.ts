@@ -159,6 +159,8 @@ describe("setup and sign-in", () => {
     expect(
       (me.data.libraries as { app: string; role: string }[]).map((l) => [l.app, l.role]),
     ).toEqual([
+      ["calendar", "owner"],
+      ["contacts", "owner"],
       ["files", "owner"],
       ["mail", "owner"],
       ["messages", "owner"],
@@ -350,6 +352,8 @@ describe("uploads and imports", () => {
       "telegram",
       "signal",
       "threema",
+      "ics",
+      "vcf",
       "google-keep",
       "mbox",
     ]);

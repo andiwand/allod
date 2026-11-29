@@ -51,6 +51,20 @@ interface Results {
     library: Lib;
     hits: { path: string; title: string; snippet: string; updated: string }[];
   }[];
+  calendar: {
+    library: Lib;
+    hits: { uid: string; summary: string; start: string; allDay: boolean; location?: string }[];
+  }[];
+  contacts: {
+    library: Lib;
+    hits: {
+      name: string;
+      fullName: string;
+      org?: string;
+      emails: { value: string }[];
+      phones: { value: string }[];
+    }[];
+  }[];
 }
 
 let draft = $state("");
@@ -89,7 +103,9 @@ const total = $derived(
         results.mail.reduce((n, g) => n + g.hits.length, 0) +
         results.messages.reduce((n, g) => n + g.hits.length, 0) +
         results.files.reduce((n, g) => n + g.hits.length, 0) +
-        results.notes.reduce((n, g) => n + g.hits.length, 0)
+        results.notes.reduce((n, g) => n + g.hits.length, 0) +
+        results.calendar.reduce((n, g) => n + g.hits.length, 0) +
+        results.contacts.reduce((n, g) => n + g.hits.length, 0)
     : 0,
 );
 const many = (list: unknown[]) => list.length > 1;
@@ -178,6 +194,38 @@ const marked = (s: string) =>
               <button onclick={() => navigate(`/messages/${g.library.id}${qs({ c: h.folder, at: h.message.time })}`)}>
                 <span class="line"><strong>{h.title}</strong>{#if h.message.time}<small>{formatDateTime(h.message.time)}</small>{/if}</span>
                 <span class="snip">{#if h.message.from || h.message.sender}<b>{h.message.from ?? h.message.sender}:</b> {/if}{h.message.text ?? ""}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/each}
+
+    {#each results.contacts as g (g.library.id)}
+      <section>
+        <header><h2><img src="/brand/apps/contacts.svg" alt="" width="22" height="22" /> Contacts</h2></header>
+        <ul class="list">
+          {#each g.hits as c (c.name)}
+            <li>
+              <button onclick={() => navigate(`/contacts/${g.library.id}`)}>
+                <span class="line"><strong>{c.fullName}</strong>{#if c.org}<small>{c.org}</small>{/if}</span>
+                <span class="snip">{[c.emails[0]?.value, c.phones[0]?.value].filter(Boolean).join(" · ")}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/each}
+
+    {#each results.calendar as g (g.library.id)}
+      <section>
+        <header><h2><img src="/brand/apps/calendar.svg" alt="" width="22" height="22" /> Calendar</h2></header>
+        <ul class="list">
+          {#each g.hits as e (e.uid)}
+            <li>
+              <button onclick={() => navigate(`/calendar/${g.library.id}`)}>
+                <span class="line"><strong>{e.summary}</strong><small>{e.allDay ? new Date(`${e.start}T12:00`).toLocaleDateString() : formatDateTime(e.start)}</small></span>
+                {#if e.location}<span class="snip">{e.location}</span>{/if}
               </button>
             </li>
           {/each}
