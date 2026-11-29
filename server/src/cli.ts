@@ -27,6 +27,7 @@ import { type DateOrder, importWhatsAppBackup, importWhatsAppExport } from "@all
 import pc from "picocolors";
 import { Context } from "./context.ts";
 import { serve } from "./serve.ts";
+import { thumbnailBytes } from "./thumbs.ts";
 
 const HELP = `${pc.bold("allod")} – your data, owned outright
 
@@ -207,7 +208,7 @@ async function importGoogleTakeout(args: string[]): Promise<void> {
   };
 
   const isNew = !existsSync(join(root, "allod.toml"));
-  const library = await PhotoLibrary.open(root, { onWarning });
+  const library = await PhotoLibrary.open(root, { onWarning, thumbnails: thumbnailBytes });
   const started = Date.now();
   process.stdout.write(`${pc.bold("Importing Google Photos Takeout")} into ${pc.cyan(root)}\n`);
   if (isNew) {

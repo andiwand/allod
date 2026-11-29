@@ -384,6 +384,54 @@ export const importKinds: ImportKind[] = [
     },
   },
   {
+    id: "encrypt-photos",
+    app: "photos",
+    hidden: true,
+    label: "Encrypt photos",
+    hint: "Encrypts photos of the library for its recipients; the plain ones go.",
+    accept: "",
+    async run({ library, options, onProgress }) {
+      const photos = library as PhotoLibrary;
+      const userName = typeof options.by === "string" ? options.by : undefined;
+      const album = typeof options.album === "string" ? options.album : undefined;
+      const albumId = typeof options.albumId === "string" ? options.albumId : undefined;
+      const albums = album && albumId ? { [album]: `#${albumId}` } : undefined;
+      const paths = Array.isArray(options.paths) ? options.paths.map(String) : undefined;
+      let done = 0;
+      let failed = 0;
+      const one = async (path: string) => {
+        if (!photos.item(path)) return;
+        onProgress({ phase: "Encrypting photos", done, message: path.split("/").at(-1) ?? "" });
+        try {
+          await photos.encryptExisting(path, {
+            ...(albums ? { albums } : {}),
+            ...(userName ? { by: userName } : {}),
+          });
+          done++;
+        } catch {
+          failed++;
+        }
+      };
+      if (paths) for (const path of paths) await one(path);
+      else {
+        // A whole album, or everything: until none is left (each one leaves the index).
+        const seen = new Set<string>();
+        for (;;) {
+          const batch = photos
+            .items({ ...(album ? { album } : {}), limit: 200 })
+            .filter((i) => !seen.has(i.path));
+          if (!batch.length) break;
+          for (const item of batch) {
+            seen.add(item.path);
+            await one(item.path);
+          }
+        }
+        if (album && albumId) await photos.removeAlbumFolder(album).catch(() => {});
+      }
+      return { encrypted: done, failed };
+    },
+  },
+  {
     id: "tag-photos",
     app: "photos",
     hidden: true,

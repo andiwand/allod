@@ -106,8 +106,40 @@ async function make(file: string, target: string, size: ThumbSize): Promise<stri
   }
 }
 
+/**
+ * A thumbnail as bytes (WebP), never written to disk: for a photo that is encrypted as it comes
+ * in. (HEIC, RAW and video pass through a temporary file while it is made, as on any import.)
+ */
+export function thumbnailBytes(
+  file: string,
+  size: ThumbSize,
+  /** The file's own name, for its kind (a staged file has none). */
+  name = file,
+): Promise<Uint8Array | undefined> {
+  return limited(async () => {
+    const tmp = join(tmpdir(), `allod-${randomUUID()}`);
+    try {
+      const source = VIDEO.test(name)
+        ? await videoFrame(file, tmp)
+        : await readable(file, tmp, name);
+      if (!source) return undefined;
+      return new Uint8Array(
+        await sharp(source, { failOn: "none" })
+          .rotate()
+          .resize(EDGE[size], EDGE[size], { fit: "inside", withoutEnlargement: true })
+          .webp({ quality: size === "s" ? 72 : 82 })
+          .toBuffer(),
+      );
+    } catch {
+      return undefined;
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+}
+
 /** A path sharp can read: the file itself, or a JPEG made from it. */
-async function readable(file: string, tmp: string): Promise<string | undefined> {
+async function readable(file: string, tmp: string, name = file): Promise<string | undefined> {
   try {
     await sharp(file, { failOn: "none" })
       .metadata()
@@ -120,7 +152,7 @@ async function readable(file: string, tmp: string): Promise<string | undefined> 
   } catch {}
   await mkdir(tmp, { recursive: true });
   const jpeg = join(tmp, "converted.jpg");
-  if (/\.(heic|heif)$/i.test(file)) {
+  if (/\.(heic|heif)$/i.test(name)) {
     if (await has("heif-convert")) {
       const ok = await run("heif-convert", ["-q", "92", file, jpeg]).then(
         () => true,

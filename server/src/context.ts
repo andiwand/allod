@@ -24,8 +24,11 @@ import {
   parseConfig,
   saveConfig,
 } from "@allod/photos-server";
+import { ArrivalSealer } from "@allod/seal/node";
 import type { ImapConnect } from "@allod/source-imap";
+import { forgetDecrypted } from "./decrypt.ts";
 import { type ImportKind, importKinds, type Progress } from "./imports.ts";
+import { Keys } from "./keys.ts";
 import { Secrets } from "./secrets.ts";
 import {
   type App,
@@ -36,7 +39,7 @@ import {
   StateError,
   type User,
 } from "./state.ts";
-import { closeThumbnails } from "./thumbs.ts";
+import { closeThumbnails, thumbnailBytes } from "./thumbs.ts";
 import { folderBytes, UsageCache } from "./usage.ts";
 import { clipVision, type Vision } from "./vision.ts";
 
@@ -86,10 +89,17 @@ export class Context {
   readonly usage = new UsageCache();
   readonly log: (line: string) => void;
   private readonly photos = new Map<string, Promise<PhotoLibrary>>();
+  /** Encrypting on arrival, per place (its entry key in memory, at most an hour). */
+  private readonly sealers = new Map<string, ArrivalSealer>();
   private readonly messages = new Map<string, Promise<MessageLibrary>>();
   private readonly mails = new Map<string, Promise<MailLibrary>>();
   /** Secrets the server keeps to work alone (mail passwords), encrypted; see secrets.ts. */
   readonly vault: Secrets;
+  /**
+   * Users' encryption keys: public keys and passphrase-locked identities on disk, identities
+   * given for "Decrypt on the server" in memory only. See keys.ts.
+   */
+  readonly keys: Keys;
   readonly imap: ImapConnect | undefined;
   /** Mail jobs run apart from the others: a first sync can take hours. */
   private mailQueue: Promise<void> = Promise.resolve();
@@ -112,6 +122,8 @@ export class Context {
     this.log = options.log ?? ((line) => process.stdout.write(`${line}\n`));
     this.runJobs = options.runJobs ?? true;
     this.vault = new Secrets(this.configDir, this.state);
+    this.keys = new Keys(this.dataDir);
+    this.keys.onForget = forgetDecrypted;
     this.imap = options.imap;
     if (!this.runJobs) return;
     // Jobs that were running when the server stopped did not finish.
@@ -133,6 +145,9 @@ export class Context {
 
   async close(): Promise<void> {
     if (this.mailTimer) clearInterval(this.mailTimer);
+    this.keys.close();
+    for (const sealer of this.sealers.values()) sealer.forget();
+    this.sealers.clear();
     await this.queue.catch(() => {});
     await this.mailQueue.catch(() => {});
     for (const lib of this.photos.values()) await (await lib).close();
@@ -196,6 +211,35 @@ export class Context {
    * The places a user sees in Files: Files libraries (their own, and folders an admin gave them),
    * and the folders of their Photos libraries — to change when Allod reads them in place.
    */
+  /** Files encrypted on arrival over WebDAV, by place and the path they were sent to: an hour. */
+  private readonly arrivals = new Map<
+    string,
+    { size: number; modified: Date; etag: string; until: number }
+  >();
+
+  /** Notes a file encrypted on arrival, so a client checking what it sent finds it. */
+  arrived(root: string, path: string, info: { size: number; modified: Date; etag: string }) {
+    const now = Date.now();
+    for (const [k, v] of this.arrivals) if (v.until < now) this.arrivals.delete(k);
+    this.arrivals.set(`${root}\0${path}`, { ...info, until: now + 3_600_000 });
+  }
+
+  /** A file encrypted on arrival at `path` in the last hour. */
+  arrival(root: string, path: string): { size: number; modified: Date; etag: string } | undefined {
+    const hit = this.arrivals.get(`${root}\0${path}`);
+    return hit && hit.until > Date.now() ? hit : undefined;
+  }
+
+  /** Encrypts what arrives in a place (its root) for the place's recipients; see seal/node. */
+  sealerFor(root: string): ArrivalSealer {
+    let sealer = this.sealers.get(root);
+    if (!sealer) {
+      sealer = new ArrivalSealer(root);
+      this.sealers.set(root, sealer);
+    }
+    return sealer;
+  }
+
   async places(user: User): Promise<Place[]> {
     const places: Place[] = [];
     for (const lib of this.state.librariesFor(user.id)) {
@@ -228,13 +272,14 @@ export class Context {
   async space(
     user: User,
     libraryId: number,
-  ): Promise<{ space: FileSpace; changed: () => void; owner?: User }> {
+  ): Promise<{ space: FileSpace; changed: () => void; owner?: User; kind: "files" | "photos" }> {
     const lib = this.access(user, libraryId);
     const writable = lib.role !== "read";
     if (lib.app === "files") {
       const owner = lib.ownerId === null ? undefined : this.state.userById(lib.ownerId);
       return {
         space: new FileSpace(lib.path, { writable }),
+        kind: "files",
         ...(owner ? { owner } : {}),
         changed: () =>
           this.usage.invalidate(lib.ownerId === null ? undefined : `user:${lib.ownerId}`),
@@ -245,6 +290,7 @@ export class Context {
     if (inPlace) {
       return {
         space: new FileSpace(inPlace.folder, { writable }),
+        kind: "photos",
         // Photos follows what changed in its folder.
         changed: () => {
           this.queueJob("scan-folder", user.id, lib.id);
@@ -257,6 +303,7 @@ export class Context {
         writable: false,
         hide: /\.xmp$|^(allod\.toml|deleted\.jsonl|albums\.toml|sidecars)$/i,
       }),
+      kind: "photos",
       changed: () => {},
     };
   }
@@ -290,6 +337,7 @@ export class Context {
   async deleteUser(id: number): Promise<void> {
     const user = this.state.userById(id);
     this.state.deleteUser(id);
+    this.keys.forgetUser(id);
     if (user) await rm(this.uploadDir(user), { recursive: true, force: true });
   }
 
@@ -310,6 +358,7 @@ export class Context {
         return PhotoLibrary.open(lib.path, {
           onWarning: (w) =>
             this.log(`photos ${lib.path}: ${w.message}${w.path ? ` (${w.path})` : ""}`),
+          thumbnails: thumbnailBytes,
         });
       })();
       open.catch(() => this.photos.delete(lib.path));
@@ -496,6 +545,18 @@ export class Context {
   }
 
   /** A job without inputs (tagging, reading a folder); one waiting per library is enough. */
+  /** Queues a job with options of its own (never joins a waiting one). */
+  queueJobWith(
+    kind: string,
+    userId: number,
+    libraryId: number,
+    options: Record<string, unknown>,
+  ): Job {
+    const job = this.state.createJob({ userId, libraryId, kind, inputs: [], options });
+    this.enqueue(job.id);
+    return job;
+  }
+
   queueJob(kind: string, userId: number, libraryId: number, reuse = true): Job {
     const waiting = this.state
       .jobs({ status: "queued", limit: 1000 })

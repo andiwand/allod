@@ -20,6 +20,8 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { isId, type NameLine } from "@allod/seal";
+import { appendName, encryptedNameOf, readNames, removeName } from "@allod/seal/node";
 
 export interface Entry {
   name: string;
@@ -28,7 +30,39 @@ export interface Entry {
   dir: boolean;
   size: number;
   modified: string;
+  /**
+   * An encrypted file (`<id>.age`) or folder (`<id>`): its names line, to open in the browser
+   * (name, type, size and date are in it). See spec/encryption.md.
+   */
+  encrypted?: NameLine;
 }
+
+/**
+ * A names line as a client sent it, checked for its form (its content is the client's: the
+ * server can't read it). Throws if it isn't one.
+ */
+export function nameLine(value: unknown, dir?: boolean): NameLine {
+  const v = (value ?? {}) as Record<string, unknown>;
+  const line = {
+    id: String(v.id ?? ""),
+    k: String(v.k ?? ""),
+    n: String(v.n ?? ""),
+    dir: v.dir === true,
+  };
+  if (
+    !isId(line.id) ||
+    !isId(line.k) ||
+    !/^[A-Za-z0-9+/]+=*$/.test(line.n) ||
+    line.n.length > 8192 ||
+    (dir !== undefined && line.dir !== dir)
+  )
+    throw new FileSpaceError("not an encrypted name");
+  return line;
+}
+
+/** The name on disk of an encrypted entry. */
+export const encryptedDiskName = (line: Pick<NameLine, "id" | "dir">) =>
+  line.dir ? line.id : `${line.id}.age`;
 
 /** Something the user asked that can't be done (a taken name, a missing folder). */
 export class FileSpaceError extends Error {
@@ -106,19 +140,24 @@ export class FileSpace {
     const names = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
       throw new FileSpaceError(error.code === "ENOTDIR" ? "not a folder" : "no such folder", 404);
     });
+    const lines = names.some((n) => encryptedNameOf(n)) ? await readNames(dir) : undefined;
     const entries: Entry[] = [];
     for (const name of names) {
       if (!this.visible(name)) continue;
       const info = await stat(join(dir, name)).catch(() => undefined);
       if (!info || (!info.isFile() && !info.isDirectory())) continue;
       const rel = toPosix(relative(this.root, join(dir, name)));
-      entries.push({
+      const entry: Entry = {
         name,
         path: rel,
         dir: info.isDirectory(),
         size: info.isDirectory() ? 0 : info.size,
         modified: info.mtime.toISOString(),
-      });
+      };
+      const form = encryptedNameOf(name);
+      const line = form && form.dir === entry.dir ? lines?.get(form.id) : undefined;
+      if (line && line.dir === entry.dir) entry.encrypted = line;
+      entries.push(entry);
     }
     return entries.sort(
       (a, b) =>
@@ -146,11 +185,41 @@ export class FileSpace {
       throw new FileSpaceError(`a ${what} called ${name} would be hidden; choose another name`);
   }
 
-  /** Makes a folder in `path`; returns its path. */
-  async mkdir(path: string, name: string): Promise<string> {
+  /** The names line of the encrypted entry at `abs`, if it is one. */
+  async encryptedAt(abs: string): Promise<NameLine | undefined> {
+    const form = encryptedNameOf(basename(abs));
+    if (!form) return undefined;
+    const line = (await readNames(dirname(abs))).get(form.id);
+    if (!line || line.dir !== form.dir) return undefined;
+    const info = await lstat(abs).catch(() => undefined);
+    return info && info.isDirectory() === form.dir ? line : undefined;
+  }
+
+  /**
+   * Gives encrypted entries of the folder `path` new names lines (a rename: the client sealed the
+   * new name). Each must be there.
+   */
+  async rename(path: string, lines: readonly NameLine[]): Promise<void> {
     this.mustWrite();
+    const dir = await this.resolve(path);
+    for (const line of lines) {
+      const abs = join(dir, encryptedDiskName(line));
+      const info = await lstat(abs).catch(() => undefined);
+      if (!info || info.isDirectory() !== line.dir) throw new FileSpaceError("no such file", 404);
+    }
+    for (const line of lines) await appendName(dir, line);
+  }
+
+  /**
+   * Makes a folder in `path`; returns its path. With `line`, an encrypted folder (named by its
+   * id; its name is in the line, written first, so the folder is never there without it).
+   */
+  async mkdir(path: string, name: string, line?: NameLine): Promise<string> {
+    this.mustWrite();
+    if (line) name = encryptedDiskName(line);
     this.mustName(name, "folder");
     const abs = join(await this.resolve(path), name);
+    if (line) await appendName(dirname(abs), line);
     try {
       await mkdir(abs);
     } catch (error) {
@@ -181,13 +250,21 @@ export class FileSpace {
     await this.resolve(toPosix(relative(this.root, target)));
     if (target === from) return toPosix(relative(this.root, target));
     if (inside(from, target)) throw new FileSpaceError("a folder can't go into itself");
+    // An encrypted entry keeps its name on disk (its id); its names line goes with it.
+    const line = await this.encryptedAt(from);
+    if (line && name !== basename(from))
+      throw new FileSpaceError("an encrypted item is renamed in the app, not by its name on disk");
     if (await lstat(target).catch(() => undefined)) {
       if (!options.overwrite) throw new FileSpaceError(`${name} exists already`, 409);
       await rm(target, { recursive: true, force: true });
     }
-    await rename(from, target).catch(() => {
+    const across = line && dirname(target) !== dirname(from);
+    if (line && across) await appendName(dirname(target), line);
+    await rename(from, target).catch(async () => {
+      if (line && across) await removeName(dirname(target), line.id).catch(() => {});
       throw new FileSpaceError("it can't be moved there");
     });
+    if (line && across) await removeName(dirname(from), line.id).catch(() => {});
     return toPosix(relative(this.root, target));
   }
 
@@ -284,6 +361,10 @@ export class FileSpace {
     await this.resolve(toPosix(relative(this.root, target)));
     if (target === from) throw new FileSpaceError("a file can't be copied onto itself", 403);
     if (inside(from, target)) throw new FileSpaceError("a folder can't go into itself");
+    // An encrypted entry is copied under its id, into another folder, with its names line.
+    const line = await this.encryptedAt(from);
+    if (line && (name !== basename(from) || dirname(target) === dirname(from)))
+      throw new FileSpaceError("an encrypted item is copied to another folder, as it is");
     if (!(await stat(dirname(target)).catch(() => undefined))?.isDirectory())
       throw new FileSpaceError("the folder it goes into is not there", 409);
     if (await lstat(target).catch(() => undefined)) {
@@ -303,6 +384,7 @@ export class FileSpace {
         ? new FileSpaceError(`${name} exists already`, 412)
         : new FileSpaceError("it can't be copied there");
     });
+    if (line) await appendName(dirname(target), line);
     await this.adopt(target);
     return toPosix(relative(this.root, target));
   }
@@ -323,7 +405,9 @@ export class FileSpace {
     const abs = await this.resolve(path);
     if (abs === this.root) throw new FileSpaceError("the folder itself can't be deleted");
     if (!(await lstat(abs).catch(() => undefined))) throw new FileSpaceError("no such file", 404);
+    const line = await this.encryptedAt(abs);
     await rm(abs, { recursive: true, force: true });
+    if (line) await removeName(dirname(abs), line.id).catch(() => {});
   }
 
   /**

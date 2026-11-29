@@ -1,5 +1,15 @@
 <script lang="ts">
-import { bytes, Dialog, del, formatWhen, get, Icon, post, type User } from "@allod/web-ui";
+import {
+  bytes,
+  Dialog,
+  del,
+  EncryptionSection,
+  formatWhen,
+  get,
+  Icon,
+  post,
+  type User,
+} from "@allod/web-ui";
 import { untrack } from "svelte";
 import { install } from "./install.svelte.ts";
 
@@ -126,6 +136,7 @@ async function change(e: SubmitEvent) {
       {#if install.way === "prompt"}<button class="btn small" onclick={() => install.prompt()}><Icon name="download" size={16} /> Install</button>{/if}
     </div>
   {/if}
+  <EncryptionSection />
   <section class="devices">
     <h3>Devices and apps</h3>
     <p class="muted">Use it in a backup app like PhotoSync (WebDAV) to send your camera roll to Allod.</p>

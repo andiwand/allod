@@ -3,11 +3,13 @@
 // of your Photos libraries. Drop files or whole folders anywhere on the page to add them here.
 
 import { DocumentView, isDocumentName } from "@allod/documents-web";
+import { type NameDetails, type NameLine, newId } from "@allod/seal";
 import {
   bytes,
   count,
   createUpload,
   Dialog,
+  decryptsOnServer,
   del,
   droppedFiles,
   Empty,
@@ -18,10 +20,14 @@ import {
   plural,
   post,
   qs,
+  requireUnlock,
+  seal,
   type UploadInfo,
+  type UploadSource,
   upload,
 } from "@allod/web-ui";
 import { untrack } from "svelte";
+import { listFolder, PlaceCrypt, typeOf } from "./crypt.ts";
 
 interface Place {
   id: number;
@@ -36,6 +42,15 @@ interface Entry {
   dir: boolean;
   size: number;
   modified: string;
+  /** Encrypted (see spec/encryption.md): its names line; the name above is its id. */
+  encrypted?: NameLine;
+}
+interface Encryption {
+  /** The folder whose rule encrypts what comes in here, or null. */
+  rule: string | null;
+  recipients: string[];
+  /** Encryption can be used in this place. */
+  available: boolean;
 }
 interface Sending {
   key: string;
@@ -47,6 +62,8 @@ interface Sending {
   received: number;
   error?: string;
   done: boolean;
+  /** Encrypted in the browser as it goes (the folder encrypts what comes in). */
+  encrypt: boolean;
 }
 
 let {
@@ -58,6 +75,17 @@ let {
 let places: Place[] | undefined = $state();
 let entries: Entry[] | undefined = $state();
 let writable = $state(false);
+let encryption: Encryption | undefined = $state();
+/** The names lines of the encrypted folders in the path (null for plain ones). */
+let crumbLines: (NameLine | null)[] = $state([]);
+/** Opened names of encrypted items, by their sealed line (null: it doesn't open). */
+let opened: Record<string, NameDetails | null> = $state({});
+/** Encrypting or decrypting a tree: what it is at. */
+let working: string | undefined = $state();
+/** On a phone: the row whose other actions are shown. */
+let acting: Entry | undefined = $state();
+/** Turning a folder's rule on: whether to encrypt what is there already too. */
+let ruling: { also: boolean } | undefined = $state();
 let error = $state("");
 let grid = $state(load("allod.files.grid") === "1");
 let dragging = $state(0);
@@ -98,10 +126,57 @@ const fileUrl = (e: Entry, download = false) =>
 const thumbUrl = (e: Entry, size: "s" | "l" = "s") =>
   `/api/files/${place?.id}/thumb${qs({ path: e.path, size })}`;
 
+/** One place's keys and encrypting, for as long as it is shown. */
+const crypt = $derived(place ? new PlaceCrypt(place.id) : undefined);
+
+/** What an encrypted item says about itself, once opened. */
+const details = (e: { encrypted?: NameLine }) =>
+  e.encrypted ? (opened[e.encrypted.n] ?? undefined) : undefined;
+/** The name to show: an encrypted item's own name, or what it is while locked. */
+const label = (e: { name: string; dir: boolean; encrypted?: NameLine }) =>
+  e.encrypted ? (details(e)?.name ?? (e.dir ? "Encrypted folder" : "Encrypted file")) : e.name;
+const sizeOf = (e: Entry) => details(e)?.size ?? e.size;
+const changedOf = (e: Entry) => details(e)?.modified || e.modified;
+/** Folders first, then by the name shown (numbers in order). */
+const shown = $derived(
+  (entries ?? []).toSorted(
+    (a, b) =>
+      Number(b.dir) - Number(a.dir) ||
+      label(a).localeCompare(label(b), undefined, { numeric: true }),
+  ),
+);
+const crumbLabel = (c: string, i: number) => {
+  const line = crumbLines[i];
+  return line ? label({ name: c, dir: true, encrypted: line }) : c;
+};
+
+/** Opens the names of encrypted items (when this device is unlocked). */
+async function reveal(lines: (NameLine | null | undefined)[]) {
+  const todo = lines.filter((l): l is NameLine => !!l && !(l.n in opened));
+  if (!todo.length || !crypt || seal.locked) return;
+  const got = await crypt.open(todo).catch(() => undefined);
+  if (got) opened = { ...opened, ...Object.fromEntries(got) };
+}
+
+$effect(() => {
+  if (seal.locked) {
+    opened = {};
+    untrack(() => crypt?.forget());
+  } else
+    untrack(() =>
+      reveal([
+        ...(entries ?? []).map((e) => e.encrypted),
+        ...crumbLines,
+        ...(moveDirs ?? []).map((e) => e.encrypted),
+        ...(bin?.items ?? []).map((i) => i.encrypted),
+      ]),
+    );
+});
+
 const IMAGE = /\.(jpe?g|png|gif|webp|avif|heic|heif|tiff?|bmp|dng|cr2|cr3|nef|arw|orf|rw2|raf)$/i;
 const VIDEO = /\.(mp4|mov|m4v|webm|mkv|avi|3gp)$/i;
-const isImage = (e: Entry) => !e.dir && IMAGE.test(e.name);
-const isVideo = (e: Entry) => !e.dir && VIDEO.test(e.name);
+const isImage = (e: Entry) => !e.dir && IMAGE.test(label(e));
+const isVideo = (e: Entry) => !e.dir && VIDEO.test(label(e));
 const when = (iso: string) =>
   new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 
@@ -120,12 +195,19 @@ async function refresh() {
   const at = path;
   if (id === undefined) return;
   try {
-    const res = await get<{ entries: Entry[]; writable: boolean }>(
-      `/api/files/${id}/list${qs({ path: at })}`,
-    );
+    const res = await get<{
+      entries: Entry[];
+      writable: boolean;
+      encryption: Encryption;
+      crumbs: (NameLine | null)[];
+    }>(`/api/files/${id}/list${qs({ path: at })}`);
+    if (id !== place?.id || at !== path) return;
+    await reveal([...res.entries.map((e) => e.encrypted), ...res.crumbs]);
     if (id !== place?.id || at !== path) return;
     entries = res.entries;
     writable = res.writable;
+    encryption = res.encryption;
+    crumbLines = res.crumbs;
     error = "";
   } catch (e) {
     if (id !== place?.id || at !== path) return;
@@ -141,13 +223,64 @@ $effect(() => {
   untrack(refresh);
 });
 
-function open(e: Entry) {
-  if (e.dir) navigate(at(e.path));
-  else if (isImage(e) || isVideo(e)) {
+/** The plain address of the encrypted file shown in the preview. */
+let previewSrc: string | undefined = $state();
+
+async function open(e: Entry) {
+  if (e.dir) return navigate(at(e.path));
+  if (e.encrypted) return openEncrypted(e);
+  if (isImage(e) || isVideo(e)) {
     previewFrom = document.activeElement as HTMLElement | null;
+    previewSrc = undefined;
     preview = e;
   } else if (isDocumentName(e.name)) reading = e;
   else window.open(fileUrl(e), "_blank", "noopener");
+}
+
+/** Asks to unlock if needed, then the item's opened details. */
+async function unlocked(e: Entry): Promise<NameDetails | undefined> {
+  if (seal.locked && !(await requireUnlock())) return undefined;
+  if (e.encrypted) await reveal([e.encrypted]);
+  const d = details(e);
+  if (!d) error = "This encrypted item doesn't open with your key.";
+  return d;
+}
+
+async function openEncrypted(e: Entry) {
+  const d = await unlocked(e);
+  if (!d || !crypt) return;
+  try {
+    if (isImage(e) || isVideo(e)) {
+      previewFrom = document.activeElement as HTMLElement | null;
+      // On the server, a picture is shown as a large thumbnail (HEIC and RAW too), as plain ones.
+      previewSrc =
+        decryptsOnServer() && isImage(e)
+          ? `${thumbUrl(e, "l")}&decrypt=1`
+          : await crypt.url(e.path, d);
+      preview = e;
+    } else if (isDocumentName(d.name) && decryptsOnServer()) reading = e;
+    else await downloadEncrypted(e);
+  } catch (err) {
+    error = (err as Error).message;
+  }
+}
+
+/** Saves an encrypted file decrypted, under its own name. */
+async function downloadEncrypted(e: Entry) {
+  const d = await unlocked(e);
+  if (!d || !crypt) return;
+  try {
+    const href = await crypt.url(e.path, d, true);
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = d.name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    if (href.startsWith("blob:")) setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  } catch (err) {
+    error = (err as Error).message;
+  }
 }
 
 /** A document open as pages (see DocumentView). */
@@ -160,6 +293,8 @@ const unlockDoc = (e: Entry) => async (password: string) =>
 
 function closePreview() {
   preview = undefined;
+  if (previewSrc?.startsWith("blob:")) URL.revokeObjectURL(previewSrc);
+  previewSrc = undefined;
   previewFrom?.focus();
 }
 
@@ -180,6 +315,8 @@ function add(files: Picked[]) {
   error = "";
   const into = path;
   const id = place.id;
+  // The folder encrypts what comes in: encrypted here, before it leaves the device.
+  const encrypt = !!encryption?.rule;
   sending = [
     ...sending.filter((s) => !s.done),
     ...files.map((p) => ({
@@ -190,6 +327,7 @@ function add(files: Picked[]) {
       place: id,
       received: 0,
       done: false,
+      encrypt,
     })),
   ];
   pump();
@@ -207,9 +345,28 @@ async function send(item: Sending) {
   controllers.set(item.key, controller);
   let info: UploadInfo | undefined;
   try {
-    info = await createUpload(item.file, item.folder);
-    info = await upload(item.file, info, (received) => update({ received }), controller.signal);
-    await post(`/api/files/${item.place}/upload`, { path: item.into, uploads: [info.id] });
+    if (item.encrypt && crypt?.place === item.place) {
+      const c = crypt;
+      const folder = await encryptedFolders(c, item.into, item.folder);
+      const sealed = await c.encryptFile(item.file);
+      const source: UploadSource = sealed.source;
+      info = await createUpload(source, folder);
+      info = await upload(
+        source,
+        info,
+        (received) => update({ received: Math.min(received, item.file.size) }),
+        controller.signal,
+      );
+      await post(`/api/files/${item.place}/upload`, {
+        path: item.into,
+        uploads: [info.id],
+        encrypted: { [info.id]: sealed.line },
+      });
+    } else {
+      info = await createUpload(item.file, item.folder);
+      info = await upload(item.file, info, (received) => update({ received }), controller.signal);
+      await post(`/api/files/${item.place}/upload`, { path: item.into, uploads: [info.id] });
+    }
     update({ received: item.file.size, done: true });
   } catch (e) {
     if ((e as Error).name !== "AbortError") update({ error: (e as Error).message });
@@ -221,6 +378,48 @@ async function send(item: Sending) {
       if (item.place === place?.id) refresh();
     }
   }
+}
+
+/**
+ * The encrypted folders for a dropped folder's path ("Trip/Day 1"), made once per drop (and an
+ * encrypted folder of that name that is there already, at the first step); answers their path
+ * on disk below `into` ("<id>/<id>").
+ */
+const madeFolders = new Map<string, Promise<string>>();
+function encryptedFolders(c: PlaceCrypt, into: string, folder: string): Promise<string> {
+  const parts = folder.split("/").filter(Boolean);
+  if (!parts.length) return Promise.resolve("");
+  const key = `${c.place}\0${into}\0${parts.join("/")}`;
+  let made = madeFolders.get(key);
+  if (!made) {
+    made = (async () => {
+      const parent = await encryptedFolders(c, into, parts.slice(0, -1).join("/"));
+      const name = parts.at(-1) as string;
+      if (!parent && into === path) {
+        const there = (entries ?? []).find(
+          (e) => e.dir && e.encrypted && details(e)?.name === name,
+        );
+        if (there) return there.name;
+      }
+      const line = await c.seal(
+        newId(),
+        { name, type: "", size: 0, modified: new Date().toISOString() },
+        true,
+      );
+      const at = [into, parent].filter(Boolean).join("/");
+      const res = await post<{ path: string }>(`/api/files/${c.place}/folder`, {
+        path: at,
+        name: line.id,
+        encrypted: line,
+      });
+      return res.path.split("/").at(-1) === line.id
+        ? [parent, line.id].filter(Boolean).join("/")
+        : "";
+    })();
+    madeFolders.set(key, made);
+    made.catch(() => madeFolders.delete(key));
+  }
+  return made;
 }
 
 const active = $derived(sending.filter((s) => !s.done));
@@ -243,7 +442,14 @@ function onDrop(e: DragEvent) {
 async function makeFolder() {
   if (!place) return;
   try {
-    await post(`/api/files/${place.id}/folder`, { path, name: folderName.trim() });
+    if (encryption?.rule && crypt) {
+      const line = await crypt.seal(
+        newId(),
+        { name: folderName.trim(), type: "", size: 0, modified: new Date().toISOString() },
+        true,
+      );
+      await post(`/api/files/${place.id}/folder`, { path, name: line.id, encrypted: line });
+    } else await post(`/api/files/${place.id}/folder`, { path, name: folderName.trim() });
     making = false;
     folderName = "";
     await refresh();
@@ -255,11 +461,154 @@ async function makeFolder() {
 async function rename() {
   if (!place || !renaming) return;
   try {
-    await post(`/api/files/${place.id}/move`, { path: renaming.path, name: newName.trim() });
+    const e = renaming;
+    if (e.encrypted) {
+      // The new name is sealed here; the name on disk (its id) stays.
+      const d = await unlocked(e);
+      if (!d || !crypt) return;
+      const line = await crypt.seal(e.encrypted.id, { ...d, name: newName.trim() }, e.dir);
+      await post(`/api/files/${place.id}/names`, { path: parentOf(e.path), lines: [line] });
+    } else await post(`/api/files/${place.id}/move`, { path: renaming.path, name: newName.trim() });
     renaming = undefined;
     await refresh();
   } catch (e) {
     error = (e as Error).message;
+  }
+}
+
+// ---------- encrypting and decrypting ----------
+
+/** Uploads a File (or an encrypted one) into a folder of the place; answers its path. */
+async function putFile(
+  placeId: number,
+  into: string,
+  source: UploadSource,
+  extra: Record<string, unknown> = {},
+  line?: NameLine,
+): Promise<string> {
+  let info = await createUpload(source);
+  info = await upload(source, info, () => {});
+  const res = await post<{ paths: string[] }>(`/api/files/${placeId}/upload`, {
+    path: into,
+    uploads: [info.id],
+    ...(line ? { encrypted: { [info.id]: line } } : {}),
+    ...extra,
+  });
+  return res.paths[0] ?? "";
+}
+
+/**
+ * Encrypts a plain file or folder (with everything in it) where it is: the encrypted copy is
+ * written first, then the plain one is removed for good (the bin would keep it plain).
+ */
+async function encryptItem(e: Entry) {
+  if (!place || !crypt || e.encrypted) return;
+  const c = crypt;
+  const id = place.id;
+  error = "";
+  try {
+    await c.encryptFor();
+    const one = async (item: Entry, into: string): Promise<void> => {
+      working = `Encrypting ${item.name}…`;
+      if (item.dir) {
+        const line = await c.seal(
+          newId(),
+          { name: item.name, type: "", size: 0, modified: item.modified },
+          true,
+        );
+        const made = await post<{ path: string }>(`/api/files/${id}/folder`, {
+          path: into,
+          name: line.id,
+          encrypted: line,
+        });
+        for (const child of await listFolder(id, item.path)) await one(child, made.path);
+      } else if (!item.encrypted) {
+        const res = await fetch(`/api/files/${id}/file${qs({ path: item.path })}`);
+        if (!res.ok) throw new Error(`${item.name} can't be read`);
+        const file = new File([await res.blob()], item.name, {
+          type: typeOf(item.name),
+          lastModified: Date.parse(item.modified),
+        });
+        const sealed = await c.encryptFile(file);
+        await putFile(id, into, sealed.source, {}, sealed.line);
+      } else {
+        // Encrypted already (inside a folder being encrypted): moved along as it is.
+        await post(`/api/files/${id}/move`, { path: item.path, to: into, name: item.name });
+        return;
+      }
+      await del(`/api/files/${id}/item${qs({ path: item.path, forever: "1" })}`);
+    };
+    await one(e, parentOf(e.path));
+  } catch (err) {
+    error = `Not everything was encrypted: ${(err as Error).message}`;
+  } finally {
+    working = undefined;
+    await refresh();
+  }
+}
+
+/** Decrypts an encrypted file or folder where it is (the encrypted one goes for good). */
+async function decryptItem(e: Entry) {
+  if (!place || !crypt || !e.encrypted) return;
+  if (!(await unlocked(e))) return;
+  const c = crypt;
+  const id = place.id;
+  error = "";
+  try {
+    const one = async (item: Entry, into: string): Promise<void> => {
+      if (item.encrypted) await reveal([item.encrypted]);
+      const d = details(item);
+      if (item.encrypted && !d) throw new Error("an item doesn't open with your key");
+      const name = d?.name ?? item.name;
+      working = `Decrypting ${name}…`;
+      if (item.dir) {
+        const made = await post<{ path: string }>(`/api/files/${id}/folder`, {
+          path: into,
+          name,
+        }).catch(async () =>
+          post<{ path: string }>(`/api/files/${id}/folder`, {
+            path: into,
+            name: `${name} (decrypted)`,
+          }),
+        );
+        for (const child of await listFolder(id, item.path)) await one(child, made.path);
+      } else if (item.encrypted && d) {
+        const plain = await c.bytes(item.path);
+        const file = new File([plain], name, {
+          type: d.type,
+          lastModified: Date.parse(d.modified) || Date.now(),
+        });
+        await putFile(id, into, file, { plain: true });
+      } else {
+        await post(`/api/files/${id}/move`, { path: item.path, to: into, name: item.name });
+        return;
+      }
+      await del(`/api/files/${id}/item${qs({ path: item.path, forever: "1" })}`);
+    };
+    await one(e, parentOf(e.path));
+  } catch (err) {
+    error = `Not everything was decrypted: ${(err as Error).message}`;
+  } finally {
+    working = undefined;
+    await refresh();
+  }
+}
+
+/** Turns this folder's rule on (and, if asked, encrypts what is here) or off. */
+async function setRule(on: boolean, also = false) {
+  if (!place) return;
+  error = "";
+  try {
+    const res = await post<{ encryption: Encryption }>(`/api/files/${place.id}/encryption`, {
+      path,
+      on,
+    });
+    encryption = res.encryption;
+    ruling = undefined;
+    if (on && also) for (const e of shown.filter((x) => !x.encrypted)) await encryptItem(e);
+  } catch (err) {
+    error = (err as Error).message;
+    ruling = undefined;
   }
 }
 
@@ -341,6 +690,7 @@ interface BinItem {
   by: string;
   size: number;
   dir: boolean;
+  encrypted?: NameLine;
 }
 interface Bin {
   items: BinItem[];
@@ -458,7 +808,7 @@ const daysLeft = (i: BinItem, days: number) =>
           {#each crumbs as c, i (i)}
             <Icon name="right" size={14} />
             {@const to = crumbs.slice(0, i + 1).join("/")}
-            <button class="crumb" class:over={over === to} onclick={() => navigate(at(to))} {...dropOn(to)}>{c}</button>
+            <button class="crumb" class:over={over === to} onclick={() => navigate(at(to))} {...dropOn(to)}>{#if crumbLines[i]}<Icon name={seal.locked ? "lock" : "unlock"} size={13} />{/if}{crumbLabel(c, i)}</button>
           {/each}
         </nav>
         <p class="subtitle">
@@ -466,6 +816,16 @@ const daysLeft = (i: BinItem, days: number) =>
           {#if place?.kind === "photos" && writable}· Photos picks up what you change here{/if}
           {#if place && !writable}· you can look, not change{/if}
         </p>
+        {#if encryption?.available && (encryption.rule !== null || writable)}
+          <p class="rule">
+            {#if encryption.rule !== null}
+              <span class="chip locked"><Icon name="lock" size={14} /> {encryption.rule === path ? "Encrypts what comes in" : "Encrypted, like the folder above"}</span>
+              {#if writable && encryption.rule === path}<button class="link" onclick={() => setRule(false)}>Stop encrypting</button>{/if}
+            {:else if writable}
+              <button class="link" onclick={() => (ruling = { also: true })}><Icon name="lock" size={14} /> Encrypt what comes into this folder</button>
+            {/if}
+          </p>
+        {/if}
       </div>
       <div class="controls">
         <div class="tabs" role="tablist" aria-label="View">
@@ -488,6 +848,7 @@ const daysLeft = (i: BinItem, days: number) =>
     </header>
 
     {#if error}<p class="error-box">{error}</p>{/if}
+    {#if working}<p class="working" role="status"><Icon name="lock" size={15} /> {working}</p>{/if}
 
     {#if places?.length === 0}
       {#if !error}<Empty mark="/brand/apps/files.svg" title="No folders for you yet">Ask an admin to give you one.</Empty>{/if}
@@ -499,47 +860,68 @@ const daysLeft = (i: BinItem, days: number) =>
       </Empty>
     {:else if grid}
       <ul class="grid">
-        {#each entries as e (e.path)}
+        {#each shown as e (e.path)}
           <li class="tile" class:over={over === e.path} draggable={writable} ondragstart={(ev) => dragStart(ev, e)} ondragend={dragEnd} {...e.dir ? dropOn(e.path) : {}}>
-            <button class="open" onclick={() => open(e)} title={e.name}>
+            <button class="open" onclick={() => open(e)} title={label(e)}>
               <span class="pic">
-                {#if isImage(e) || isVideo(e)}
+                {#if e.encrypted && !e.dir && decryptsOnServer() && details(e)?.type.startsWith("image/")}
+                  <img src="{thumbUrl(e)}&decrypt=1" alt="" loading="lazy" onerror={(ev) => ((ev.currentTarget as HTMLImageElement).style.visibility = "hidden")} />
+                  <span class="badge"><Icon name="unlock" size={14} /></span>
+                {:else if e.encrypted}
+                  <Icon name={e.dir ? "folder" : "file"} size={34} />
+                  <span class="badge"><Icon name={details(e) ? "unlock" : "lock"} size={14} /></span>
+                {:else if isImage(e) || isVideo(e)}
                   <img src={thumbUrl(e)} alt="" loading="lazy" onerror={(ev) => ((ev.currentTarget as HTMLImageElement).style.visibility = "hidden")} />
                 {:else}
                   <Icon name={e.dir ? "folder" : "file"} size={34} />
                 {/if}
               </span>
-              <span class="name">{e.name}</span>
+              <span class="name">{label(e)}</span>
             </button>
           </li>
         {/each}
       </ul>
     {:else}
       <ul class="list">
-        {#each entries as e (e.path)}
+        {#each shown as e (e.path)}
           <li class="row" class:over={over === e.path} draggable={writable} ondragstart={(ev) => dragStart(ev, e)} ondragend={dragEnd} {...e.dir ? dropOn(e.path) : {}}>
             <button class="open" onclick={() => open(e)}>
               <span class="ico">
-                {#if isImage(e) || isVideo(e)}
+                {#if e.encrypted && !e.dir && decryptsOnServer() && details(e)?.type.startsWith("image/")}
+                  <img src="{thumbUrl(e)}&decrypt=1" alt="" loading="lazy" onerror={(ev) => ((ev.currentTarget as HTMLImageElement).style.visibility = "hidden")} />
+                {:else if !e.encrypted && (isImage(e) || isVideo(e))}
                   <img src={thumbUrl(e)} alt="" loading="lazy" onerror={(ev) => ((ev.currentTarget as HTMLImageElement).style.visibility = "hidden")} />
                 {:else}
                   <Icon name={e.dir ? "folder" : "file"} size={20} />
                 {/if}
               </span>
-              <span class="name" title={e.name}>{e.name}</span>
-              <small class="meta">{e.dir ? "" : bytes(e.size)}</small>
-              <small class="meta when">{when(e.modified)}</small>
+              <span class="name" class:sealed={e.encrypted && !details(e)} title={label(e)}>
+                {#if e.encrypted}<span class="lock" title={details(e) ? "Encrypted; unlocked on this device" : "Encrypted"}><Icon name={details(e) ? "unlock" : "lock"} size={13} /></span>{/if}
+                {label(e)}
+              </span>
+              <small class="meta">{e.dir ? "" : bytes(sizeOf(e))}</small>
+              <small class="meta when">{when(changedOf(e))}</small>
             </button>
             <span class="acts">
               {#if e.dir}
                 <span class="icon-btn spacer" aria-hidden="true"></span>
+              {:else if e.encrypted}
+                <button class="icon-btn" aria-label="Download {label(e)}" title="Download (decrypted on this device)" onclick={() => downloadEncrypted(e)}><Icon name="download" size={17} /></button>
               {:else}
                 <a class="icon-btn" href={fileUrl(e, true)} download aria-label="Download {e.name}" title="Download"><Icon name="download" size={17} /></a>
               {/if}
               {#if writable}
-                <button class="icon-btn" aria-label="Rename {e.name}" title="Rename" onclick={() => { renaming = e; newName = e.name; }}><Icon name="edit" size={17} /></button>
-                <button class="icon-btn" aria-label="Move {e.name}" title="Move to…" onclick={() => startMove(e)}><Icon name="move" size={17} /></button>
-                <button class="icon-btn" aria-label="Delete {e.name}" title="Delete (to the bin)" onclick={() => remove(e)}><Icon name="trash" size={17} /></button>
+                {#if encryption?.available && seal.setUp}
+                  {#if e.encrypted}
+                    <button class="icon-btn wide" aria-label="Decrypt {label(e)}" title="Decrypt: keep it plain here" onclick={() => decryptItem(e)} disabled={!!working}><Icon name="unlock" size={17} /></button>
+                  {:else}
+                    <button class="icon-btn wide" aria-label="Encrypt {e.name}" title="Encrypt it here" onclick={() => encryptItem(e)} disabled={!!working}><Icon name="lock" size={17} /></button>
+                  {/if}
+                {/if}
+                <button class="icon-btn" aria-label="Rename {label(e)}" title="Rename" onclick={async () => { if (e.encrypted && !(await unlocked(e))) return; renaming = e; newName = label(e); }}><Icon name="edit" size={17} /></button>
+                <button class="icon-btn wide" aria-label="Move {label(e)}" title="Move to…" onclick={() => startMove(e)}><Icon name="move" size={17} /></button>
+                <button class="icon-btn wide" aria-label="Delete {label(e)}" title="Delete (to the bin)" onclick={() => remove(e)}><Icon name="trash" size={17} /></button>
+                <button class="icon-btn narrow" aria-label="More for {label(e)}" title="More" onclick={() => (acting = e)}><Icon name="more" size={17} /></button>
               {/if}
             </span>
           </li>
@@ -551,7 +933,7 @@ const daysLeft = (i: BinItem, days: number) =>
   {#if dragging > 0}
     <div class="dropping" aria-hidden="true">
       <Icon name="upload" size={34} />
-      <strong>Drop to add to {crumbs.at(-1) ?? place?.name}</strong>
+      <strong>Drop to add to {crumbs.length ? crumbLabel(crumbs.at(-1) as string, crumbs.length - 1) : place?.name}{encryption?.rule !== null && encryption?.rule !== undefined ? ", encrypted" : ""}</strong>
     </div>
   {/if}
 
@@ -569,7 +951,7 @@ const daysLeft = (i: BinItem, days: number) =>
 
   {#if undo}
     <div class="card toast" role="status">
-      <span><strong>{undo.item.name}</strong> is in the bin.</span>
+      <span><strong>{label(undo.item)}</strong> is in the bin.</span>
       <button class="btn quiet small" onclick={takeBack}><Icon name="undo" size={16} /> Undo</button>
       <button class="icon-btn" aria-label="Close" onclick={() => (undo = undefined)}><Icon name="close" size={16} /></button>
     </div>
@@ -578,25 +960,63 @@ const daysLeft = (i: BinItem, days: number) =>
 
 {#if reading}
   {@const doc = reading}
-  <DocumentView name={doc.name} page={docPage(doc)} download={fileUrl(doc, true)} unlock={unlockDoc(doc)} onClose={() => (reading = undefined)} />
+  <DocumentView name={label(doc)} page={docPage(doc)} download={doc.encrypted ? `${fileUrl(doc)}&decrypt=1&download=1` : fileUrl(doc, true)} unlock={unlockDoc(doc)} onClose={() => (reading = undefined)} />
 {/if}
 
 {#if preview}
   {@const shown = preview}
-  <div class="preview" role="dialog" aria-modal="true" aria-label={shown.name}>
+  <div class="preview" role="dialog" aria-modal="true" aria-label={label(shown)}>
     <header>
-      <strong>{shown.name}</strong>
-      <a class="icon-btn" href={fileUrl(shown, true)} download aria-label="Download"><Icon name="download" /></a>
+      <strong>{label(shown)}</strong>
+      {#if shown.encrypted}
+        <button class="icon-btn" aria-label="Download" onclick={() => downloadEncrypted(shown)}><Icon name="download" /></button>
+      {:else}
+        <a class="icon-btn" href={fileUrl(shown, true)} download aria-label="Download"><Icon name="download" /></a>
+      {/if}
       <button class="icon-btn" aria-label="Close (Esc)" bind:this={previewClose} onclick={closePreview}><Icon name="close" /></button>
     </header>
     {#if isVideo(shown)}
       <!-- svelte-ignore a11y_media_has_caption -->
-      <video src={fileUrl(shown)} controls autoplay></video>
+      <video src={shown.encrypted ? previewSrc : fileUrl(shown)} controls autoplay></video>
     {:else}
-      <img src={thumbUrl(shown, "l")} alt={shown.name} />
+      <img src={shown.encrypted ? previewSrc : thumbUrl(shown, "l")} alt={label(shown)} />
     {/if}
   </div>
 {/if}
+
+<Dialog bind:open={() => !!ruling, (v) => !v && (ruling = undefined)} title="Encrypt this folder" width={480}>
+  {#if !seal.setUp}
+    <p>Encryption isn't set up for your account yet. Set it up under your name → <strong>Encryption</strong>: you get a passphrase and recovery words, made on this device.</p>
+  {:else}
+    <p>What comes into <strong>{crumbs.length ? crumbLabel(crumbs.at(-1) as string, crumbs.length - 1) : place?.name}</strong> and the folders in it is encrypted from now on: on this device when you add it here, and by the server as it arrives from elsewhere (a phone backup over WebDAV). Its names are encrypted too; only you can open them, with your key.</p>
+    {#if shown.some((e) => !e.encrypted)}
+      <label class="check"><input type="checkbox" bind:checked={() => ruling?.also ?? false, (v) => ruling && (ruling.also = v)} /> Also encrypt the {plural(shown.filter((e) => !e.encrypted).length, "thing")} here now</label>
+      <p class="muted small">The plain copies are removed. A disk can still hold their old blocks for a while, as can backups made before.</p>
+    {/if}
+    <p class="muted small">Folders made over WebDAV keep their names; what is in them is encrypted.</p>
+  {/if}
+  {#snippet actions()}
+    <button class="btn ghost" onclick={() => (ruling = undefined)}>Cancel</button>
+    {#if seal.setUp}<button class="btn" onclick={() => setRule(true, ruling?.also ?? false)}><Icon name="lock" size={16} /> Encrypt</button>{/if}
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={() => !!acting, (v) => !v && (acting = undefined)} title={acting ? label(acting) : ""} width={400}>
+  {#if acting}
+    {@const e = acting}
+    <div class="sheet">
+      <button class="dir" onclick={() => { acting = undefined; startMove(e); }}><Icon name="move" size={18} /><span>Move to…</span></button>
+      {#if encryption?.available && seal.setUp}
+        {#if e.encrypted}
+          <button class="dir" disabled={!!working} onclick={() => { acting = undefined; decryptItem(e); }}><Icon name="unlock" size={18} /><span>Decrypt: keep it plain here</span></button>
+        {:else}
+          <button class="dir" disabled={!!working} onclick={() => { acting = undefined; encryptItem(e); }}><Icon name="lock" size={18} /><span>Encrypt it here</span></button>
+        {/if}
+      {/if}
+      <button class="dir bad" onclick={() => { acting = undefined; remove(e); }}><Icon name="trash" size={18} /><span>Delete (to the bin)</span></button>
+    </div>
+  {/if}
+</Dialog>
 
 <Dialog bind:open={making} title="New folder" width={400}>
   <form id="mk" onsubmit={(e) => { e.preventDefault(); makeFolder(); }}>
@@ -609,7 +1029,7 @@ const daysLeft = (i: BinItem, days: number) =>
 </Dialog>
 
 <Dialog bind:open={() => !!moving, (v) => !v && (moving = undefined)} title="Move to…" width={440}>
-  <p class="where">Where should <strong>{moving?.name}</strong> go?</p>
+  <p class="where">Where should <strong>{moving ? label(moving) : ""}</strong> go?</p>
   <nav class="mcrumbs" aria-label="Folder">
     <button class="btn quiet small" onclick={() => browseMove("")}>{place?.name}</button>
     {#each moveTo.split("/").filter(Boolean) as c, i (i)}
@@ -622,7 +1042,7 @@ const daysLeft = (i: BinItem, days: number) =>
       <li class="skeleton" style="height: 40px; border-radius: 9px"></li>
     {:else}
       {#each moveDirs.filter((d) => d.path !== moving?.path) as d (d.path)}
-        <li><button class="dir" onclick={() => browseMove(d.path)}><Icon name="folder" size={18} /><span>{d.name}</span><Icon name="right" size={16} /></button></li>
+        <li><button class="dir" onclick={() => browseMove(d.path)}><Icon name="folder" size={18} /><span>{label(d)}</span>{#if d.encrypted}<Icon name="lock" size={13} />{/if}<Icon name="right" size={16} /></button></li>
       {:else}
         <li class="muted">No folders in here.</li>
       {/each}
@@ -657,7 +1077,7 @@ const daysLeft = (i: BinItem, days: number) =>
         <li class="binrow">
           <span class="ico"><Icon name={i.dir ? "folder" : "file"} size={20} /></span>
           <span class="bininfo">
-            <span class="name" title={i.name}>{i.name}</span>
+            <span class="name" title={label(i)}>{#if i.encrypted}<span class="lock"><Icon name={details(i) ? "unlock" : "lock"} size={13} /></span>{/if}{label(i)}</span>
             <small class="muted" title={i.path}>
               {bytes(i.size)} · from {parentOf(i.path) || place?.name} · {when(i.deletedAt)}{i.by ? ` by ${i.by}` : ""}
             </small>
@@ -671,7 +1091,7 @@ const daysLeft = (i: BinItem, days: number) =>
             <span class="sure">
               <small class="muted left" title="Then it is removed for good">{plural(daysLeft(i, bin.days), "day")} left</small>
               <button class="btn ghost small" onclick={() => restoreItem(i)}><Icon name="undo" size={15} /> Restore</button>
-              <button class="icon-btn" aria-label="Delete {i.name} for good" title="Delete for good" onclick={() => (confirming = i.id)}><Icon name="trash" size={17} /></button>
+              <button class="icon-btn" aria-label="Delete {label(i)} for good" title="Delete for good" onclick={() => (confirming = i.id)}><Icon name="trash" size={17} /></button>
             </span>
           {/if}
         </li>
@@ -1147,6 +1567,107 @@ const daysLeft = (i: BinItem, days: number) =>
     }
     .bininfo small {
       white-space: normal;
+    }
+  }
+  .rule {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin: 6px 0 0;
+    font-size: 13px;
+  }
+  .chip.locked {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 10px 3px 8px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent-2);
+    font-weight: 600;
+  }
+  .link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 0;
+    background: none;
+    padding: 0;
+    color: var(--muted);
+    font: inherit;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .link:hover {
+    color: var(--ink);
+  }
+  .lock {
+    display: inline-flex;
+    vertical-align: -2px;
+    margin-right: 5px;
+    color: var(--accent);
+  }
+  .name.sealed {
+    color: var(--muted);
+    font-style: italic;
+  }
+  .crumb :global(svg) {
+    color: var(--accent);
+    margin-right: 4px;
+    vertical-align: 0;
+  }
+  .pic {
+    position: relative;
+  }
+  .badge {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--accent);
+  }
+  .working {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    font-size: 14px;
+    margin: 0 0 12px;
+  }
+  .check {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    margin: 14px 0 4px;
+    font-weight: 500;
+  }
+  .small {
+    font-size: 13px;
+  }
+  .narrow {
+    display: none;
+  }
+  .sheet {
+    display: grid;
+    gap: 4px;
+  }
+  .sheet .bad {
+    color: var(--danger, #b3261e);
+  }
+  @media (max-width: 600px) {
+    .acts .wide {
+      display: none;
+    }
+    .acts .narrow {
+      display: grid;
     }
   }
 </style>

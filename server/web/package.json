@@ -10,6 +10,7 @@
     "check": "svelte-check --tsconfig ./tsconfig.json"
   },
   "dependencies": {
+    "@allod/seal": "workspace:*",
     "@allod/web-ui": "workspace:*",
     "@allod/photos-web": "workspace:*",
     "@allod/mail-web": "workspace:*",

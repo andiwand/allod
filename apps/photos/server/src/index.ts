@@ -1,5 +1,14 @@
 export * from "./config.ts";
 export * from "./dates.ts";
+export {
+  ENCRYPTED_DIR,
+  type EncryptedListing,
+  type EncryptedPart,
+  type EncryptedPhoto,
+  EncryptedPhotos,
+  encryptsEverything,
+  mediaTypeOf,
+} from "./encrypted.ts";
 export { folderAlbum, isGenericFolder, JUNK } from "./folders.ts";
 export { areaOf, type DuplicateQuestion, type GalleryItem, type ItemQuery } from "./index-db.ts";
 export type { LibraryWarning, OpenOptions } from "./library.ts";

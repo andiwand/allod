@@ -17,6 +17,7 @@ import {
   validName,
 } from "@allod/files-server";
 import { isMediaName, JUNK, type PhotoLibrary } from "@allod/photos-server";
+import { encryptionRule } from "@allod/seal/node";
 import { type FilesSummary, importFiles } from "@allod/source-files";
 import { clientAddressOf, LoginGuard } from "./api.ts";
 import { normalAppPassword } from "./app-passwords.ts";
@@ -659,7 +660,7 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
     c: Extract<Collection, { kind: "place" }>,
     rel: string[],
   ): Promise<void> {
-    const { space, changed, owner } = await ctx.space(user, c.id);
+    const { space, changed, owner, kind } = await ctx.space(user, c.id);
     const path = rel.join("/");
     const method = req.method;
     const resource = (e: Entry, segments: string[]): Resource => ({
@@ -695,6 +696,29 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
       case "PROPFIND": {
         const request = propRequest(await readText(req));
         const depth = depthOf(req);
+        const just = await space.info(path).then(
+          () => undefined,
+          () => ctx.arrival(space.root, path),
+        );
+        if (just) {
+          // Encrypted on arrival a moment ago (its name on disk is its id): a backup app that
+          // checks what it sent sees it.
+          multistatus(req, [
+            responseXml(
+              {
+                href: hrefOf([c.name, ...rel], false),
+                name: rel.at(-1) ?? c.name,
+                dir: false,
+                size: just.size,
+                modified: just.modified,
+                etag: just.etag,
+                writable: space.writable,
+              },
+              request,
+            ),
+          ]);
+          return;
+        }
         const self = await space.info(path);
         const segments = [c.name, ...rel];
         const top = resource(self, segments);
@@ -709,6 +733,21 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
       }
       case "GET":
       case "HEAD": {
+        const just =
+          method === "HEAD"
+            ? await space.info(path).then(
+                () => undefined,
+                () => ctx.arrival(space.root, path),
+              )
+            : undefined;
+        if (just) {
+          send(req, 200, "", {
+            etag: just.etag,
+            "content-length": String(just.size),
+            "last-modified": just.modified.toUTCString(),
+          });
+          return;
+        }
         const self = await space.info(path);
         if (self.dir) {
           const names = (await space.list(path)).map((e) => (e.dir ? `${e.name}/` : e.name));
@@ -732,6 +771,35 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
         const left = await room(owner, existing?.size ?? 0);
         checkLength(req, left);
         const modified = modifiedHint(req);
+        const folder = await space.resolve(rel.slice(0, -1).join("/"));
+        if (!existing && kind === "files" && (await encryptionRule(space.root, folder))) {
+          // Into a folder that encrypts: encrypted as it streams in; never plain on disk.
+          let received = 0;
+          const counted = async function* (source: AsyncIterable<Uint8Array>) {
+            for await (const chunk of source) {
+              received += chunk.length;
+              if (received > left) throw new HttpError(507, "there is not enough room for this");
+              yield chunk;
+            }
+          };
+          const name = rel.at(-1) as string;
+          const sealed = await ctx.sealerFor(space.root).seal(folder, {
+            name,
+            type: contentType(name).split(";")[0] ?? "",
+            modified: modified ?? new Date(),
+            content: counted(req.raw),
+          });
+          await space.adopt(sealed.path);
+          changed();
+          const etag = `"${sealed.id}"`;
+          ctx.arrived(space.root, path, {
+            size: sealed.size,
+            modified: modified ?? new Date(),
+            etag,
+          });
+          send(req, 201, "", { etag, ...(modified ? { "x-oc-mtime": "accepted" } : {}) });
+          return;
+        }
         const written = await space.write(path, req.raw, {
           overwrite: req.raw.headers["if-none-match"] !== "*",
           ...(Number.isFinite(left) ? { limit: left } : {}),

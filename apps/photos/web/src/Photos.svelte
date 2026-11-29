@@ -1,6 +1,27 @@
 <script lang="ts">
-import { count, Dialog, Empty, get, Icon, type Library, plural, post, put } from "@allod/web-ui";
+import {
+  count,
+  Dialog,
+  Empty,
+  get,
+  Icon,
+  type Library,
+  plural,
+  post,
+  put,
+  requireUnlock,
+  seal,
+} from "@allod/web-ui";
 import { untrack } from "svelte";
+import {
+  encrypted,
+  encryptedAlbumName,
+  forgetEncrypted,
+  isEncryptedPath,
+  loadEncrypted,
+  moveIntoAlbum,
+  sealAlbumName,
+} from "./encrypted.svelte.ts";
 import Gallery from "./Gallery.svelte";
 import Review from "./Review.svelte";
 import { type Summary, tagName, thumbUrl } from "./types.ts";
@@ -75,7 +96,8 @@ async function setDate() {
   dateError = "";
   try {
     await post(`/api/photos/${library.id}/date`, {
-      paths: chosen,
+      // Encrypted photos keep their dates in their encrypted details: not changed here.
+      paths: chosen.filter((p) => !isEncryptedPath(p)),
       local: at ? `${day}T${at}` : day,
     });
     dating = false;
@@ -95,7 +117,116 @@ $effect(() => {
 });
 const inPlace = $derived(summary?.inPlace);
 const albumTitle = (name: string) =>
-  summary?.albums.find((a) => a.name === name)?.title ?? name.split("/").at(-1) ?? name;
+  encryptedAlbumName(name) ??
+  summary?.albums.find((a) => a.name === name)?.title ??
+  name.split("/").at(-1) ??
+  name;
+
+// ---------- encryption (see spec/encryption.md) ----------
+
+// Encrypted photos are opened on this device while it is unlocked, and merged in.
+$effect(() => {
+  void library.id;
+  const locked = seal.locked;
+  untrack(() => {
+    if (locked) forgetEncrypted();
+    loadEncrypted(library.id);
+  });
+});
+
+interface Encryption {
+  everything: boolean;
+  recipients: string[];
+  count: number;
+  writable: boolean;
+}
+let encryptionOpen = $state(false);
+let encryption: Encryption | undefined = $state();
+let encrypting = $state("");
+let encryptError = $state("");
+let confirmAll = $state(false);
+
+async function openEncryption() {
+  encryptionOpen = true;
+  encryptError = "";
+  confirmAll = false;
+  try {
+    encryption = await get<Encryption>(`/api/photos/${library.id}/encryption`);
+  } catch (e) {
+    encryptError = (e as Error).message;
+  }
+}
+
+async function setEverything(on: boolean) {
+  encryptError = "";
+  try {
+    await post(`/api/photos/${library.id}/encryption`, { everything: on });
+    encryption = await get<Encryption>(`/api/photos/${library.id}/encryption`);
+  } catch (e) {
+    encryptError = (e as Error).message;
+  }
+}
+
+/** Encrypts photos that are here plain, as a job on the server; waits for it. */
+async function encryptOnServer(body: Record<string, unknown>, what: string): Promise<boolean> {
+  encryptError = "";
+  encrypting = what;
+  try {
+    const { job } = await post<{ job: { id: number } }>(`/api/photos/${library.id}/encrypt`, body);
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 1200));
+      const jobs = (
+        await get<{ jobs: { id: number; status: string; error: string | null }[] }>("/api/jobs")
+      ).jobs;
+      const mine = jobs.find((j) => j.id === job.id);
+      if (!mine || mine.status === "done") break;
+      if (mine.status === "failed") throw new Error(mine.error ?? "it didn't work");
+    }
+    galleryKey++;
+    await Promise.all([refresh(), loadEncrypted(library.id)]);
+    return true;
+  } catch (e) {
+    encryptError = (e as Error).message;
+    error = encryptError;
+    return false;
+  } finally {
+    encrypting = "";
+  }
+}
+
+async function encryptChosen() {
+  const paths = chosen.filter((p) => !isEncryptedPath(p));
+  if (!paths.length) return;
+  if (await encryptOnServer({ paths }, `Encrypting ${plural(paths.length, "photo")}…`)) {
+    choosing = false;
+    chosen = [];
+  }
+}
+
+async function encryptAll() {
+  if (await encryptOnServer({ all: true }, "Encrypting every photo…")) encryptionOpen = false;
+}
+
+async function encryptAlbum() {
+  if (!album || !(await requireUnlock())) return;
+  try {
+    const line = await sealAlbumName(library.id, albumTitle(album));
+    const plain = (summary?.albums.find((a) => a.name === album)?.count ?? 0) > 0;
+    if (
+      plain &&
+      !(await encryptOnServer({ album, albumLine: line }, `Encrypting ${albumTitle(album)}…`))
+    )
+      return;
+    if (!plain) await post(`/api/photos/${library.id}/encrypted-albums`, { line });
+    // Photos of it that were encrypted before join it here (only this device can change them).
+    await moveIntoAlbum(library.id, album, `#${line.id}`);
+    await loadEncrypted(library.id);
+    navigate(`${base}/album/${encodeURIComponent(`#${line.id}`)}`);
+  } catch (e) {
+    error = (e as Error).message;
+  }
+}
+let confirmAlbum = $state(false);
 
 let scanning = $state(false);
 async function scan() {
@@ -157,9 +288,13 @@ async function rename() {
         {:else}
           <h1 class="title">
             {albumTitle(album)}
-            {#if canWrite}<button class="icon-btn" aria-label="Rename the album" title="Rename" onclick={() => { draftName = albumTitle(album); renaming = true; }}><Icon name="edit" size={18} /></button>{/if}
+            {#if album.startsWith("#")}<span class="locked" title="An encrypted album: its name and photos open only with your key"><Icon name="lock" size={18} /></span>
+            {:else if canWrite}
+              <button class="icon-btn" aria-label="Rename the album" title="Rename" onclick={() => { draftName = albumTitle(album); renaming = true; }}><Icon name="edit" size={18} /></button>
+              {#if seal.setUp && !inPlace}<button class="icon-btn" aria-label="Encrypt the album" title="Encrypt the album" onclick={() => (confirmAlbum = true)}><Icon name="lock" size={18} /></button>{/if}
+            {/if}
           </h1>
-          {#if album.includes("/") || albumTitle(album) !== album.split("/").at(-1)}<p class="subtitle">{inPlace ? "Folder" : "In"} {album}</p>{/if}
+          {#if !album.startsWith("#") && (album.includes("/") || albumTitle(album) !== album.split("/").at(-1))}<p class="subtitle">{inPlace ? "Folder" : "In"} {album}</p>{/if}
         {/if}
       {:else if view === "search"}
         <button class="btn quiet small back" onclick={() => navigate(base)}>
@@ -181,6 +316,10 @@ async function rename() {
         <h1 class="title">Photos</h1>
         <p class="subtitle">
           {#if summary}{plural(total, "photo and video", "photos and videos")}{:else}&nbsp;{/if}
+          {#if encrypted.count}
+            · <span class="locked"><Icon name="lock" size={13} /> {count(encrypted.count)} encrypted</span>
+            {#if seal.locked}<button class="btn quiet small" onclick={() => requireUnlock()}>Unlock to see them</button>{/if}
+          {/if}
           {#if inPlace}
             <span class="inplace" title="Nothing in it is renamed or moved; imports go to {inPlace.imports}/">
               · read in place from <code>{inPlace.folder}</code>
@@ -197,6 +336,9 @@ async function rename() {
         <Icon name="search" size={16} />
         <input class="input" type="search" bind:value={draftQ} placeholder="Search photos" title="What is in them: a dog on the beach, a red car, a birthday cake" aria-label="Search photos" />
       </form>
+      {#if canWrite}
+        <button class="icon-btn" onclick={openEncryption} aria-label="Encryption" title="Encryption"><Icon name={encrypted.count ? "lock" : "unlock"} size={18} /></button>
+      {/if}
       {#if libraries.length > 1}
         <select class="select lib" value={library.id} onchange={(e) => navigate(`/photos/${(e.currentTarget as HTMLSelectElement).value}`)} aria-label="Library">
           {#each libraries as lib (lib.id)}<option value={lib.id}>{lib.name}{lib.ownerId === null ? " (shared)" : ""}</option>{/each}
@@ -248,7 +390,7 @@ async function rename() {
         {#if canWrite}<button class="btn" disabled={scanning} onclick={scan}><Icon name="refresh" size={18} /> {scanning ? "Looking…" : "Look again"}</button>{/if}
       {/snippet}
     </Empty>
-  {:else if summary && total === 0}
+  {:else if summary && total === 0 && encrypted.count === 0}
     <Empty mark="/brand/apps/photos.svg" title="Your photos will live here">
       Bring them in from a Google Photos Takeout, or upload a folder of exports. Every photo keeps its
       details, and nothing is changed but its name.
@@ -259,7 +401,7 @@ async function rename() {
   {:else if view === "review"}
     <Review library={library.id} {canWrite} undated={summary?.areas.undated ?? 0} onChange={refresh} {navigate} />
   {:else if view === "albums"}
-    {#if summary && summary.albums.length === 0}
+    {#if summary && summary.albums.length === 0 && encrypted.albums.length === 0}
       <Empty title="No albums yet">
         {#if inPlace}Your folders become albums, except ones every camera makes (like DCIM or 2024-05).{:else}Albums from your imports show up here, as folders of links in <code>albums/</code>.{/if}
       </Empty>
@@ -274,6 +416,15 @@ async function rename() {
           <small>{plural(a.count, "item")}</small>
         </button>
       {/each}
+      {#each encrypted.albums as a (a.id)}
+        <button class="album" onclick={() => navigate(`${base}/album/${encodeURIComponent(`#${a.id}`)}`)}>
+          <span class="cover">
+            {#if a.cover}<img src={thumbUrl(library.id, a.cover)} alt="" loading="lazy" />{/if}
+          </span>
+          <strong title={a.name}><span class="locked"><Icon name="lock" size={13} /></span> {a.name}</strong>
+          <small>{plural(a.count, "item")}</small>
+        </button>
+      {/each}
     </div>
   {:else if summary}
     {#if view === "undated"}
@@ -285,19 +436,7 @@ async function rename() {
           when they were taken, choose them and give them the date.
         </p>
       </div>
-      {#if canWrite}
-        <div class="choose" class:on={choosing}>
-          {#if choosing}
-            <strong>{plural(chosen.length, "photo")} chosen</strong>
-            <button class="btn quiet small" onclick={() => (chosen = chosen.length === shown.length ? [] : [...shown])}>{chosen.length === shown.length && shown.length ? "None" : "All"}</button>
-            <span class="grow"></span>
-            <button class="btn ghost small" onclick={() => { choosing = false; chosen = []; }}>Cancel</button>
-            <button class="btn small" disabled={chosen.length === 0} onclick={() => { dateError = ""; dating = true; }}><Icon name="undated" size={16} /> Set the date…</button>
-          {:else}
-            <button class="btn small" onclick={() => (choosing = true)}><Icon name="check" size={16} /> Choose photos to date</button>
-          {/if}
-        </div>
-      {/if}
+
     {:else if view === "received"}
       <div class="note">
         <Icon name="inbox" />
@@ -307,10 +446,30 @@ async function rename() {
         </p>
       </div>
     {/if}
+    {#if canWrite && (view !== "search" || choosing)}
+      <div class="choose" class:on={choosing}>
+        {#if choosing}
+          <strong>{plural(chosen.length, "photo")} chosen</strong>
+          <button class="btn quiet small" onclick={() => (chosen = chosen.length === shown.length ? [] : [...shown])}>{chosen.length === shown.length && shown.length ? "None" : "All"}</button>
+          <span class="grow"></span>
+          <button class="btn ghost small" onclick={() => { choosing = false; chosen = []; }}>Cancel</button>
+          {#if seal.setUp && !inPlace}
+            <button class="btn ghost small" disabled={!chosen.some((p) => !isEncryptedPath(p)) || !!encrypting} onclick={encryptChosen}><Icon name="lock" size={16} /> {encrypting || "Encrypt"}</button>
+          {/if}
+          {#if view === "undated"}
+            <button class="btn small" disabled={chosen.length === 0} onclick={() => { dateError = ""; dating = true; }}><Icon name="undated" size={16} /> Set the date…</button>
+          {/if}
+        {:else if view === "undated"}
+          <button class="btn small" onclick={() => (choosing = true)}><Icon name="check" size={16} /> Choose photos to date</button>
+        {:else}
+          <button class="btn quiet small" onclick={() => (choosing = true)}><Icon name="check" size={16} /> Choose</button>
+        {/if}
+      </div>
+    {/if}
     {#key galleryKey}
     <Gallery
       library={library.id}
-      selecting={choosing && view === "undated"}
+      selecting={choosing}
       bind:selected={chosen}
       bind:loaded={shown}
       area={view === "album" || view === "tag" || view === "search" ? undefined : view === "timeline" ? "library" : view}
@@ -325,6 +484,51 @@ async function rename() {
     {/key}
   {/if}
 </div>
+
+<Dialog bind:open={encryptionOpen} title="Encryption" width={520}>
+  {#if !seal.setUp}
+    <p>Encryption isn't set up for your account yet. Set it up under your name → <strong>Encryption</strong>: you get a passphrase and recovery words, made on your device. Then photos here can be kept so that only you can open them, not even the server's admin.</p>
+  {:else if encryption}
+    <p>
+      {#if encryption.count}<strong>{plural(encryption.count, "photo")}</strong> {encryption.count === 1 ? "is" : "are"} encrypted here: only your key opens {encryption.count === 1 ? "it" : "them"}, on your device.{:else}Nothing is encrypted here yet.{/if}
+      Encrypted photos show with a small lock, only while this device is unlocked.
+    </p>
+    <label class="check">
+      <input type="checkbox" checked={encryption.everything} onchange={(e) => setEverything((e.currentTarget as HTMLInputElement).checked)} />
+      <span><strong>Encrypt what comes in.</strong> Imports and phone backups into this library are encrypted as they arrive: the server sees each photo while it takes it in, and keeps only the encrypted copy and its encrypted thumbnails.</span>
+    </label>
+    {#if total > 0}
+      {#if confirmAll}
+        <div class="confirm">
+          <p>All {plural(total, "photo and video", "photos and videos")} here get encrypted, on the server (it has them plain already). The plain copies, their thumbnails and what search knew of them go. A disk can still hold their old blocks for a while, as can backups made before.</p>
+          <p class="muted">Search by text and automatic tags don't look at encrypted photos.</p>
+          <div class="row-actions">
+            <button class="btn ghost small" onclick={() => (confirmAll = false)}>Not now</button>
+            <button class="btn small" disabled={!!encrypting} onclick={encryptAll}><Icon name="lock" size={15} /> {encrypting || "Encrypt them all"}</button>
+          </div>
+        </div>
+      {:else}
+        <button class="btn ghost small" onclick={() => (confirmAll = true)}><Icon name="lock" size={15} /> Encrypt the {plural(total, "photo")} already here…</button>
+      {/if}
+    {/if}
+  {:else if !encryptError}
+    <div class="skeleton" style="height: 120px; border-radius: 12px"></div>
+  {/if}
+  {#if encryptError}<p class="error-box">{encryptError}</p>{/if}
+  {#snippet actions()}
+    <button class="btn" onclick={() => (encryptionOpen = false)}>Done</button>
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={confirmAlbum} title="Encrypt this album?" width={460}>
+  <p>{album ? albumTitle(album) : ""} and its photos get encrypted: its name too. Only your key opens them, on your device. A photo that is in other albums too leaves those.</p>
+  <p class="muted">The plain copies go. A disk can still hold their old blocks for a while, as can backups made before.</p>
+  {#if encryptError}<p class="error-box">{encryptError}</p>{/if}
+  {#snippet actions()}
+    <button class="btn ghost" onclick={() => (confirmAlbum = false)}>Cancel</button>
+    <button class="btn" disabled={!!encrypting} onclick={async () => { await encryptAlbum(); confirmAlbum = false; }}><Icon name="lock" size={16} /> {encrypting || "Encrypt"}</button>
+  {/snippet}
+</Dialog>
 
 <Dialog bind:open={dating} title="When were they taken?" width={420}>
   <form id="date-form" class="dateform" onsubmit={(e) => { e.preventDefault(); setDate(); }}>
@@ -526,5 +730,35 @@ async function rename() {
   }
   .album small {
     color: var(--muted);
+  }
+  .locked {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--accent);
+    vertical-align: middle;
+  }
+  .check {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    margin: 16px 0;
+  }
+  .check input {
+    margin-top: 4px;
+  }
+  .confirm {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 12px 14px;
+    background: var(--surface);
+  }
+  .confirm p {
+    margin: 0 0 8px;
+  }
+  .row-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
   }
 </style>

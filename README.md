@@ -206,6 +206,32 @@ pnpm allod users add anna --admin --data ~/allod/data   # or add users from the 
 Video previews need `ffmpeg`, iPhone photos (HEIC) `heif-convert` (or `sips` on a Mac); the
 Docker image has both.
 
+## Keep things from the server's admin (encryption)
+
+Under your name → **Encryption**, set up a key of your own: the web app makes your key
+in the browser, shows 24 recovery words once (it asks three of them back), and you choose a
+passphrase. The server keeps only your public key and your key locked with the passphrase; it
+never sees the passphrase or the words. The lock next to your name unlocks and locks.
+
+- **What it keeps from others:** what is in encrypted files and photos, and their names and
+  details, from whoever runs the server, from someone with its disks or backups, and from other
+  users. **Not hidden:** how many there are, their sizes, dates of change, which folder.
+- **Decrypt in this browser** (the default) or **on the server** (your key is in the server's
+  memory for 30 minutes after its last use, so its admin could read your things then). "Keep
+  unlocked on this device" keeps the key for 30 days instead of 12 hours.
+- The web app's code comes from the server: an admin who wants to could serve code that takes
+  your key. The planned phone and computer apps don't have this weak spot.
+- **Lose the passphrase and the words, and the data is gone.** Nobody can get it back.
+- **Files:** "Encrypt what comes into this folder" (a folder, or a whole place), or "Encrypt" on
+  single files and folders. What you add in the browser is encrypted there, before it leaves
+  the device; phone backups over WebDAV are encrypted by the server as they arrive.
+- **Photos:** the lock next to the search: "Encrypt what comes in" for the whole library, and
+  "Encrypt" on chosen photos, an album, or everything already there (done by the server, which
+  has those plain already). Encrypted photos show in the timeline, with a small lock, only
+  while you are unlocked. Search by text and automatic tags don't look at them yet.
+- Encrypted files are standard [age](https://age-encryption.org) files: `age -d -i key.txt
+  photo.age` opens them without Allod. See [spec/encryption.md](spec/encryption.md).
+
 ## Back up your phone
 
 Backup apps and file managers that speak WebDAV can send photos and files to the server.

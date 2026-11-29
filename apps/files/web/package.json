@@ -10,6 +10,7 @@
   "dependencies": {
     "@allod/web-ui": "workspace:*",
     "svelte": "^5.40.0",
-    "@allod/documents-web": "workspace:*"
+    "@allod/documents-web": "workspace:*",
+    "@allod/seal": "workspace:*"
   }
 }

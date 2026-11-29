@@ -2,6 +2,7 @@
 // A timeline of photos and videos: grouped by day, justified rows, more as you scroll.
 import { formatDateTime, formatDay, get, Icon, plural, qs } from "@allod/web-ui";
 import { untrack } from "svelte";
+import { encrypted, encryptedFor } from "./encrypted.svelte.ts";
 import { justify, type Row } from "./layout.ts";
 import { type GalleryItem, thumbUrl } from "./types.ts";
 import Viewer from "./Viewer.svelte";
@@ -46,8 +47,26 @@ let width = $state(0);
 let open: number | null = $state(null);
 let sentinel: HTMLElement | undefined = $state();
 let generation = 0;
+/** After a jump to a year: nothing newer than this is shown. */
+let ceiling = $state(Number.POSITIVE_INFINITY);
+
+/**
+ * What is shown: the server's photos, and (while unlocked) the encrypted ones of the same view,
+ * merged by time as far as the server's pages reach.
+ */
+const shownItems = $derived.by(() => {
+  void encrypted.version;
+  if (search !== undefined || !encrypted.items.length) return items;
+  const last = items.at(-1);
+  const floor = done || !last ? Number.NEGATIVE_INFINITY : last.sortMs;
+  const extra = encryptedFor({ area, album, tag }).filter(
+    (e) => e.sortMs >= floor && e.sortMs < ceiling,
+  );
+  if (!extra.length) return items;
+  return [...items, ...extra].sort((a, b) => b.sortMs - a.sortMs || (a.path < b.path ? 1 : -1));
+});
 $effect(() => {
-  loaded = items.map((i) => i.path);
+  loaded = shownItems.map((i) => i.path);
 });
 
 async function load(reset = false, before?: number) {
@@ -99,6 +118,7 @@ $effect(() => {
   untrack(() => {
     items = [];
     done = false;
+    ceiling = Number.POSITIVE_INFINITY;
     load(true);
   });
 });
@@ -138,7 +158,7 @@ const groups = $derived.by(() => {
       });
     }
   };
-  items.forEach((item, index) => {
+  shownItems.forEach((item, index) => {
     const day = item.taken ? item.taken.slice(0, 10) : "none";
     if (current?.day !== day) {
       flush();
@@ -159,7 +179,8 @@ const groups = $derived.by(() => {
 function jump(year: number) {
   items = [];
   done = false;
-  load(true, Date.UTC(year + 1, 0, 1, 12));
+  ceiling = Date.UTC(year + 1, 0, 1, 12);
+  load(true, ceiling);
   window.scrollTo({ top: 0 });
 }
 
@@ -168,7 +189,8 @@ const showYears = $derived(years.length > 1 && !album && (area ?? "library") ===
 
 function removed(paths: string[]) {
   items = items.filter((i) => !paths.includes(i.path));
-  if (open !== null && open >= items.length) open = items.length ? items.length - 1 : null;
+  const left = shownItems.filter((i) => !paths.includes(i.path)).length;
+  if (open !== null && open >= left) open = left ? left - 1 : null;
   onChange?.();
 }
 </script>
@@ -201,6 +223,7 @@ function removed(paths: string[]) {
             >
               <img src={thumbUrl(library, tile.item.path)} alt="" loading="lazy" decoding="async" />
               {#if selecting}<span class="tick" aria-hidden="true">{#if selected.includes(tile.item.path)}<Icon name="check" size={14} stroke={2.6} />{/if}</span>{/if}
+              {#if tile.item.encrypted}<span class="lockmark" title="Encrypted"><Icon name="lock" size={12} stroke={2.2} /></span>{/if}
               {#if tile.item.stackSize}
                 <span class="badge count" title="{tile.item.stackSize} versions"><Icon name="stack" size={13} stroke={2} />{tile.item.stackSize}</span>
               {:else if tile.item.kind === "video"}
@@ -218,7 +241,7 @@ function removed(paths: string[]) {
   {#if search !== undefined && !loading && done && items.length === 0 && !error}
     <p class="none">Nothing looks like that. Try other words: what is in the picture, not when or where.</p>
   {/if}
-  {#if loading && items.length === 0}
+  {#if loading && shownItems.length === 0}
     <div class="skeletons">
       {#each Array(18) as _, i (i)}<div class="skeleton" style:width="{140 + ((i * 47) % 120)}px"></div>{/each}
     </div>
@@ -234,10 +257,10 @@ function removed(paths: string[]) {
   </nav>
 {/if}
 
-{#if open !== null && items[open]}
+{#if open !== null && shownItems[open]}
   <Viewer
     {library}
-    {items}
+    items={shownItems}
     more={!done}
     bind:index={open}
     {canWrite}
@@ -403,5 +426,17 @@ function removed(paths: string[]) {
     .gallery.with-years {
       margin-right: 0;
     }
+  }
+  .lockmark {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
+    background: rgb(0 0 0 / 0.45);
+    color: #fff;
   }
 </style>

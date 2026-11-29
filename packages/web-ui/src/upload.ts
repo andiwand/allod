@@ -5,6 +5,17 @@ import { ApiError, api, post } from "./api.ts";
 
 const CHUNK = 8 * 1024 * 1024;
 
+/**
+ * What can be uploaded: a File, or something made while it goes (an encrypted file: its pieces
+ * made from the plain file's as they are sent).
+ */
+export interface UploadSource {
+  readonly name: string;
+  readonly size: number;
+  readonly lastModified: number;
+  slice(start: number, end: number): Blob | Promise<Uint8Array | Blob>;
+}
+
 export interface UploadInfo {
   id: string;
   name: string;
@@ -13,7 +24,7 @@ export interface UploadInfo {
 }
 
 /** Announces an upload; the server checks the quota here. `folder`: where it was in a dropped folder. */
-export async function createUpload(file: File, folder = ""): Promise<UploadInfo> {
+export async function createUpload(file: UploadSource, folder = ""): Promise<UploadInfo> {
   return (
     await post<{ upload: UploadInfo }>("/api/uploads", {
       name: file.name,
@@ -25,7 +36,7 @@ export async function createUpload(file: File, folder = ""): Promise<UploadInfo>
 
 /** Sends the rest of `file` to the upload `info`, from where the server is. */
 export async function upload(
-  file: File,
+  file: UploadSource,
   info: UploadInfo,
   onProgress: (received: number) => void,
   signal?: AbortSignal,
@@ -47,7 +58,7 @@ export async function upload(
             // The file's own date: a hint for photos that carry none.
             "x-allod-modified": String(file.lastModified),
           },
-          body: file.slice(offset, end + 1),
+          body: (await file.slice(offset, end + 1)) as BodyInit,
           ...(signal ? { signal } : {}),
         },
       );

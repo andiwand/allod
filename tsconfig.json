@@ -19,6 +19,7 @@
   "include": [
     "apps/*/server",
     "packages/archive",
+    "packages/seal",
     "sources/*",
     "server/src",
     "server/test",

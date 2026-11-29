@@ -1,7 +1,36 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 — 2026-11-29
 
+- **Encryption, the first part: your key.** Under your name → Encryption, set up a key of your
+  own: it is made in your browser, with 24 recovery words shown once (three are asked back) and
+  a passphrase you choose. The server keeps only your public key and your key locked with the
+  passphrase, never the passphrase or the words. The app says plainly what this keeps from the
+  server's admin and what not, and that without the passphrase and the words nobody can get
+  your data back.
+- **Unlock and lock** with the lock next to your name: with the passphrase, or the recovery
+  words if you forgot it. Choose to decrypt in this browser (the default; the key never leaves
+  the device) or on the server (the key stays in its memory only, for 30 minutes after the last
+  use, and is forgotten on lock and sign-out). The device forgets the key after 12 hours
+  without use, or with "Keep unlocked on this device" after 30 days. Change the passphrase and
+  check your recovery words there too.
+- **Encrypted files.** In Files, "Encrypt what comes into this folder": what you add there is
+  encrypted in your browser before it leaves the device, names included; what arrives from
+  elsewhere (a phone backup over WebDAV) is encrypted by the server as it comes in, and only
+  your key opens it again. "Encrypt" and "Decrypt" work on single files and whole folders too.
+  Encrypted things show a small lock and, while locked, only "Encrypted file"; unlocked, their
+  names, previews and downloads, decrypted on your device (videos stream and seek). On disk each
+  is a standard age file, readable without Allod.
+- **Encrypted photos.** In Photos (the lock next to the search): "Encrypt what comes in" for the
+  library, so imports and phone backups are kept only encrypted; "Encrypt" on chosen photos, an
+  album (its name too), or everything already there. Encrypted photos show in the timeline and
+  in albums with a small lock while you are unlocked, and not at all while locked (a note says
+  how many there are). Their thumbnails and details are encrypted as well; search by text and
+  automatic tags don't look at them yet.
+- **Decrypting on the server**, if you choose it when unlocking: encrypted files, thumbnails,
+  previews and documents shown as pages are decrypted by the server on the fly, in memory only,
+  never written to its disk; it forgets your key 30 minutes after its last use, on lock and on
+  sign-out.
 - **Review and fixes** for Mail and the bin:
   - A mail account's stored password is only ever sent to the server it was given for: a new
     server, port, username or turning off TLS needs it again.

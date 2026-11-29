@@ -1,6 +1,6 @@
 {
   "name": "@allod/server",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "description": "The Allod server and command line",
   "type": "module",
@@ -14,6 +14,7 @@
     "@allod/mail-server": "workspace:*",
     "@allod/messages-server": "workspace:*",
     "@allod/photos-server": "workspace:*",
+    "@allod/seal": "workspace:*",
     "@allod/source-files": "workspace:*",
     "@allod/source-google-takeout": "workspace:*",
     "@allod/source-imap": "workspace:*",

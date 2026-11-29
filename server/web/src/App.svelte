@@ -3,7 +3,20 @@ import { Files } from "@allod/files-web";
 import { Mail } from "@allod/mail-web";
 import { Messages } from "@allod/messages-web";
 import { Photos } from "@allod/photos-web";
-import { bytes, get, Icon, type Library, onUnauthorized, post, type User } from "@allod/web-ui";
+import {
+  bytes,
+  get,
+  Icon,
+  type Library,
+  LockButton,
+  loadSeal,
+  onUnauthorized,
+  post,
+  resetSeal,
+  seal,
+  Unlock,
+  type User,
+} from "@allod/web-ui";
 import Account from "./Account.svelte";
 import Libraries from "./admin/Libraries.svelte";
 import Server from "./admin/Server.svelte";
@@ -36,6 +49,7 @@ async function refreshMe() {
   user = me.user;
   libraries = me.libraries;
   usedBytes = me.usedBytes;
+  if (!seal.ready) loadSeal(me.user.username).catch(() => {});
 }
 
 load();
@@ -43,10 +57,13 @@ $effect(() =>
   onUnauthorized(() => {
     user = null;
     account = false;
+    resetSeal();
   }),
 );
 
 async function signOut() {
+  // Signing out locks: the key is forgotten on this device and on the server.
+  await resetSeal().catch(() => {});
   await post("/api/logout").catch(() => {});
   user = null;
   account = false;
@@ -136,6 +153,7 @@ $effect(() => {
           <span class="avatar">{user.displayName.slice(0, 1).toUpperCase()}</span>
           <span><strong>{user.displayName}</strong><small>@{user.username}</small></span>
         </button>
+        <LockButton />
         <button class="icon-btn" onclick={signOut} aria-label="Sign out" title="Sign out"><Icon name="logout" /></button>
       </div>
     </aside>
@@ -208,10 +226,17 @@ $effect(() => {
       <a href="/import" class:active={section === "import"} onclick={(e) => { e.preventDefault(); route.go("/import"); }}>
         <Icon name="import" size={24} /><span>Import</span>
       </a>
-      <button class:active={account} onclick={() => (account = true)}><Icon name="users" size={24} /><span>You</span></button>
+      <button class:active={account} onclick={() => (account = true)}>
+        <span class="you">
+          <Icon name="users" size={24} />
+          {#if seal.ready && seal.setUp}<span class="badge" class:open={!seal.locked} title={seal.locked ? "Locked" : "Unlocked"}><Icon name={seal.locked ? "lock" : "unlock"} size={12} stroke={2.2} /></span>{/if}
+        </span>
+        <span>You</span>
+      </button>
     </nav>
   </div>
   <Account bind:open={account} {user} {usedBytes} onSignOut={signOut} onAdmin={() => route.go("/admin/users")} />
+  <Unlock bind:open={seal.asking} />
 {/if}
 
 <style>
@@ -404,6 +429,9 @@ $effect(() => {
     }
     .tabbar a,
     .tabbar button {
+      /* The whole bar's height (not the side nav's 42px), so labels line up. */
+      height: auto;
+      padding: 0;
       display: grid;
       place-items: center;
       align-content: center;
@@ -417,6 +445,27 @@ $effect(() => {
       cursor: pointer;
     }
     .tabbar .active {
+      color: var(--accent);
+    }
+    .you {
+      position: relative;
+      display: grid;
+      height: 24px;
+      line-height: 0;
+    }
+    .badge {
+      position: absolute;
+      right: -7px;
+      bottom: -3px;
+      display: grid;
+      place-items: center;
+      width: 17px;
+      height: 17px;
+      border-radius: 50%;
+      background: var(--paper-2);
+      color: var(--muted);
+    }
+    .badge.open {
       color: var(--accent);
     }
     .tabbar a:not(.active) img {

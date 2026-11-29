@@ -16,6 +16,7 @@ RUN apt-get update \
 # Every workspace manifest, so the lockfile matches; sources come later and stay cached apart.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/archive/package.json packages/archive/
+COPY packages/seal/package.json packages/seal/
 COPY packages/web-ui/package.json packages/web-ui/
 COPY apps/photos/server/package.json apps/photos/server/
 COPY apps/photos/web/package.json apps/photos/web/
@@ -41,6 +42,7 @@ COPY server/web/package.json server/web/
 FROM base AS web
 RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile --filter "@allod/web..."
+COPY packages/seal packages/seal
 COPY packages/web-ui packages/web-ui
 COPY apps/photos/web apps/photos/web
 COPY apps/messages/web apps/messages/web
@@ -59,6 +61,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
  # The browser runtime's WebAssembly; on the server the model runs with onnxruntime-node.
  && rm -f node_modules/.pnpm/onnxruntime-web@*/node_modules/onnxruntime-web/dist/*.wasm
 COPY packages/archive/src packages/archive/src
+COPY packages/seal/src packages/seal/src
 COPY apps/photos/server/src apps/photos/server/src
 COPY apps/messages/server/src apps/messages/server/src
 COPY apps/files/server/src apps/files/server/src

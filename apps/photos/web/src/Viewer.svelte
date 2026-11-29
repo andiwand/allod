@@ -4,6 +4,13 @@
 import { Dialog, del, formatDateTime, get, Icon, post } from "@allod/web-ui";
 import { onMount, untrack } from "svelte";
 import {
+  deleteEncrypted,
+  encryptedAlbumName,
+  encryptedPairOf,
+  encryptedPhoto,
+  isEncryptedPath,
+} from "./encrypted.svelte.ts";
+import {
   fileUrl,
   type GalleryItem,
   type PhotoRecord,
@@ -78,6 +85,19 @@ $effect(() => {
   showEdited = false;
   version = undefined;
   playingLive = false;
+  if (isEncryptedPath(current)) {
+    // Encrypted: what Allod knows about it was opened on this device.
+    const p = encryptedPhoto(current);
+    if (p)
+      detail = {
+        record: p.record as PhotoRecord,
+        pair: encryptedPairOf(current),
+        stack: [],
+        writable: true,
+      };
+    else detailError = "Unlock to see this photo.";
+    return;
+  }
   get<Detail>(`/api/photos/${library}/item?path=${encodeURIComponent(current)}`)
     .then((d) => {
       if (untrack(() => path) === current) detail = d;
@@ -154,9 +174,11 @@ async function remove() {
   deleting = true;
   const path = target;
   try {
-    const res = await del<{ deleted: string[] }>(
-      `/api/photos/${library}/item?path=${encodeURIComponent(path)}`,
-    );
+    const res = isEncryptedPath(path)
+      ? { deleted: await deleteEncrypted(library, path) }
+      : await del<{ deleted: string[] }>(
+          `/api/photos/${library}/item?path=${encodeURIComponent(path)}`,
+        );
     confirmDelete = false;
     if (path === item.path) onDeleted(res.deleted);
     else if (detail) {
@@ -333,7 +355,10 @@ async function stackAction(action: "cover" | "unstack") {
             <div><dt><Icon name="tag" size={16} /> Tags</dt><dd class="tagrow">{#each r.tags as t (t)}<span class="chip">{tagName(t)}</span>{/each}</dd></div>
           {/if}
           {#if r.albums.length}
-            <div><dt><Icon name="album" size={16} /> Albums</dt><dd>{r.albums.join(", ")}</dd></div>
+            <div><dt><Icon name="album" size={16} /> Albums</dt><dd>{r.albums.map((a) => encryptedAlbumName(a) ?? a).join(", ")}</dd></div>
+          {/if}
+          {#if item.encrypted}
+            <div><dt><Icon name="lock" size={16} /> Encrypted</dt><dd>Only your key opens it; shown here, on this device.</dd></div>
           {/if}
           <div><dt><Icon name="inbox" size={16} /> Origin</dt><dd>{ORIGINS[r.origin] ?? r.origin}</dd></div>
           <div>

@@ -21,8 +21,10 @@ import {
   utimes,
   writeFile,
 } from "node:fs/promises";
-import { basename, extname, join, relative, sep } from "node:path";
-import { type FileSpace, FileSpaceError } from "./space.ts";
+import { basename, dirname, extname, join, relative, sep } from "node:path";
+import type { NameLine } from "@allod/seal";
+import { appendName, removeName } from "@allod/seal/node";
+import { encryptedDiskName, type FileSpace, FileSpaceError, nameLine } from "./space.ts";
 
 /** The bin's folder at the root of a place (hidden, like every name starting with a dot). */
 export const BIN_FOLDER = ".allod-bin";
@@ -41,6 +43,8 @@ export interface BinItem {
   /** Bytes of the file, or of everything in the folder. */
   size: number;
   dir: boolean;
+  /** An encrypted item's names line: its name is in it (see spec/encryption.md). */
+  encrypted?: NameLine;
 }
 
 const ID = /^[a-z0-9]{1,16}-[a-f0-9]{12}$/;
@@ -115,6 +119,11 @@ export class FileBin {
       typeof meta.deletedAt === "string" && !Number.isNaN(Date.parse(meta.deletedAt))
         ? meta.deletedAt
         : (await stat(dir)).mtime.toISOString();
+    let encrypted: NameLine | undefined;
+    try {
+      if (meta.encrypted) encrypted = nameLine(meta.encrypted);
+      if (encrypted && encryptedDiskName(encrypted) !== name) encrypted = undefined;
+    } catch {}
     return {
       dir,
       content,
@@ -126,6 +135,7 @@ export class FileBin {
         by: typeof meta.by === "string" ? meta.by : "",
         size: typeof meta.size === "number" ? meta.size : 0,
         dir: info.isDirectory(),
+        ...(encrypted && encrypted.dir === info.isDirectory() ? { encrypted } : {}),
       },
     };
   }
@@ -151,6 +161,8 @@ export class FileBin {
       size: await bytesOf(abs),
       dir: info.isDirectory(),
     };
+    const line = await this.space.encryptedAt(abs);
+    if (line) item.encrypted = line;
     let copied = false;
     try {
       await mkdir(join(dir, "content"), { recursive: true });
@@ -169,6 +181,7 @@ export class FileBin {
       throw new FileSpaceError("it can't be moved to the bin");
     }
     for (const p of [dir, join(dir, "content"), join(dir, "item.json")]) await this.space.adopt(p);
+    if (line) await removeName(dirname(abs), line.id).catch(() => {});
     return item;
   }
 
@@ -212,6 +225,18 @@ export class FileBin {
         throw new FileSpaceError(`a file is where its folder ${folder} was`, 409);
     }
     await this.space.resolve(toPosix(relative(this.space.root, join(dir, name))));
+    if (item.encrypted) {
+      // Its name on disk is its id, never taken by anything else: back as it was, line first.
+      const target = join(dir, name);
+      await appendName(dir, item.encrypted);
+      await moveAcross(content, target).catch(async (error: NodeJS.ErrnoException) => {
+        throw error.code === "EEXIST" || error.code === "ENOTEMPTY"
+          ? new FileSpaceError("it is there already", 409)
+          : new FileSpaceError("it can't be put back");
+      });
+      await rm(read.dir, { recursive: true, force: true });
+      return toPosix(relative(this.space.root, target));
+    }
     const ext = item.dir ? "" : extname(name);
     const stem = name.slice(0, name.length - ext.length);
     for (let n = 1; n < 1000; n++) {

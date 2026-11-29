@@ -361,6 +361,11 @@ export class PhotoIndex {
   }
 
   /** How many pictures have a vector of `model`, and how many photos there are. */
+  /** Forgets what a model saw in a picture (its file was encrypted, or is gone). */
+  removeVectors(sha256: string): void {
+    this.db.prepare("DELETE FROM vectors WHERE sha256 = ?").run(sha256);
+  }
+
   vectorCount(model: string): { vectors: number; photos: number } {
     const v = this.db
       .prepare(

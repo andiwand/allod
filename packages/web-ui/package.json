@@ -6,9 +6,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./tokens.css": "./src/tokens.css"
+    "./tokens.css": "./src/tokens.css",
+    "./keyring": "./src/seal/keyring.ts"
   },
   "dependencies": {
+    "@allod/seal": "workspace:*",
     "svelte": "^5.40.0"
   }
 }

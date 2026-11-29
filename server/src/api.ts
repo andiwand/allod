@@ -10,12 +10,26 @@ import { mkdir, readdir, readFile, stat, truncate, utimes } from "node:fs/promis
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { DocumentError, isDocument } from "@allod/documents-server";
-import { BIN_DAYS, FileBin, FileSpaceError } from "@allod/files-server";
+import { BIN_DAYS, FileBin, FileSpaceError, nameLine } from "@allod/files-server";
 import type { Message } from "@allod/messages-server";
 import type { GalleryItem } from "@allod/photos-server";
+import { type NameLine, openName } from "@allod/seal";
+import {
+  appendName as appendNameLine,
+  EntryKeys,
+  encryptedNameOf,
+  encryptionRule,
+} from "@allod/seal/node";
 import { appPasswordRoutes } from "./app-passwords.ts";
 import { AccessError, type Context, QuotaError } from "./context.ts";
+import { decryptedThumb, decryptToMemory, sendBytes, sendDecrypted, serverKey } from "./decrypt.ts";
 import { detect, detectNames, type Finding } from "./detect.ts";
+import {
+  crumbsOf,
+  filesEncryptionRoutes,
+  folderEncryption,
+  sealArrival,
+} from "./files-encryption.ts";
 import {
   HttpError,
   intParam,
@@ -27,7 +41,9 @@ import {
   sendFile,
   sendJson,
 } from "./http.ts";
+import { keyRoutes, sessionIdOf } from "./keys.ts";
 import { mailRoutes } from "./mail.ts";
+import { photosEncryptionRoutes } from "./photos-encryption.ts";
 import { type App, type Role, StateError, type User, verifyPassword } from "./state.ts";
 import { BROWSER_IMAGE, previewTools, thumbnail } from "./thumbs.ts";
 import { diskSpace } from "./usage.ts";
@@ -38,6 +54,8 @@ const QUIET = 15 * 60_000;
 
 interface Auth {
   user?: User;
+  /** The sign-in session (a hash of its token), for what is bound to it. */
+  session?: string;
 }
 
 function publicUser(u: User) {
@@ -192,7 +210,10 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   router.post("/api/logout", (req) => {
     const token = parseCookies(req.raw.headers.cookie)[SESSION_COOKIE];
-    if (token) ctx.state.deleteSession(token);
+    if (token) {
+      ctx.state.deleteSession(token);
+      ctx.keys.forgetSession(sessionIdOf(token));
+    }
     setCookie(req, "", 0);
     return { ok: true };
   });
@@ -208,6 +229,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       throw new HttpError(403, "the current password is wrong");
     }
     await ctx.state.updateUser(user.id, { password: String(body.next ?? "") });
+    ctx.keys.forgetUser(user.id);
     setCookie(req, ctx.state.createSession(user.id), 30 * 86400);
     return { ok: true };
   });
@@ -222,7 +244,10 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   });
 
   appPasswordRoutes(router, ctx, userOf);
+  keyRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
   mailRoutes(router, ctx, userOf);
+  filesEncryptionRoutes(router, ctx, userOf);
+  photosEncryptionRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
 
   // ---------- photos ----------
 
@@ -448,6 +473,13 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const lib = ctx.access(user, libraryId(req), true);
     const library = await ctx.photoLibrary(lib);
     const path = pathParam(req);
+    const sealed = /^encrypted\/([a-z2-7]{26})$/.exec(path);
+    if (sealed) {
+      // An encrypted photo: its files go (the server can't tell its pair; the app asks for each).
+      await library.encrypted.remove(sealed[1] as string);
+      ctx.usage.invalidate();
+      return { deleted: [path] };
+    }
     itemOrThrow(library, path);
     const deleted = await library.delete(path, {
       withPair: req.query.get("pair") !== "0",
@@ -617,20 +649,47 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     }
   };
   const filePath = (req: Request) => req.query.get("path") ?? "";
+  /** Decrypting on the server: the session's key, and an encrypted file's name and type. */
+  const sealedFile = async (
+    req: Request,
+    space: { root: string; encryptedAt: (abs: string) => Promise<NameLine | undefined> },
+    abs: string,
+  ) => {
+    const line = await space.encryptedAt(abs);
+    if (!line) return undefined;
+    const identity = serverKey(ctx, userOf(req), auth.get(req)?.session);
+    const key = await new EntryKeys(space.root, identity).get(line.k).catch(() => {
+      throw new HttpError(403, "this file isn't encrypted for your key");
+    });
+    return { identity, details: openName(key, line) };
+  };
 
   router.get("/api/files", async (req) => ({ places: await ctx.places(userOf(req)) }));
 
   router.get("/api/files/:id/list", async (req) => {
-    const { space } = await place(req);
+    const { space, kind } = await place(req);
     return files(async () => ({
       entries: await space.list(filePath(req)),
       writable: space.writable,
+      encryption: await folderEncryption(space, kind, await space.resolve(filePath(req))),
+      crumbs: await crumbsOf(space, filePath(req)),
     }));
   });
 
   router.get("/api/files/:id/file", async (req) => {
     const { space } = await place(req);
     const abs = await files(() => space.file(filePath(req)));
+    if (req.query.get("decrypt") === "1") {
+      // Decrypting on the server (the session chose it): on the fly, never on disk.
+      const sealed = await sealedFile(req, space, abs);
+      if (!sealed) throw new HttpError(400, "this file isn't encrypted");
+      await sendDecrypted(req, abs, sealed.identity, {
+        name: sealed.details.name,
+        type: sealed.details.type,
+        download: req.query.get("download") === "1",
+      });
+      return;
+    }
     const download = req.query.get("download") === "1" ? basename(abs) : undefined;
     await sendFile(req, abs, {
       cache: "private, no-cache",
@@ -669,9 +728,32 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const user = userOf(req);
     const { space } = await place(req);
     const abs = await files(() => space.file(filePath(req)));
-    if (!isDocument(abs)) throw new HttpError(415, "not a document");
+    // An encrypted document opens while the server holds the session's key, in memory only.
+    let sealedDoc: { name: string; bytes: Uint8Array } | undefined;
+    if (encryptedNameOf(basename(abs))) {
+      try {
+        const sealed = await sealedFile(req, space, abs);
+        if (!sealed || !isDocument(sealed.details.name)) throw new HttpError(415, "not a document");
+        sealedDoc = {
+          name: sealed.details.name,
+          bytes: await decryptToMemory(abs, sealed.identity, 200 * 1024 * 1024),
+        };
+      } catch (error) {
+        if (!(error instanceof HttpError) || error.status === 415) throw error;
+        sendPage(
+          req,
+          notice(
+            { type: "error", message: error.message },
+            error.status === 423
+              ? "Unlock again to open this encrypted document."
+              : `Sorry: ${error.message}.`,
+          ),
+        );
+        return;
+      }
+    } else if (!isDocument(abs)) throw new HttpError(415, "not a document");
     // The page is made in memory: a huge file is better downloaded.
-    if ((await stat(abs)).size > 200 * 1024 * 1024) {
+    if (!sealedDoc && (await stat(abs)).size > 200 * 1024 * 1024) {
       sendPage(
         req,
         notice(
@@ -689,8 +771,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
         : undefined;
     try {
       const r = await ctx.documents.render(
-        new Uint8Array(await readFile(abs)),
-        basename(abs),
+        sealedDoc?.bytes ?? new Uint8Array(await readFile(abs)),
+        sealedDoc?.name ?? basename(abs),
         password,
       );
       if (r.kind === "locked") {
@@ -726,6 +808,18 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   router.get("/api/files/:id/thumb", async (req) => {
     const { space } = await place(req);
     const abs = await files(() => space.file(filePath(req)));
+    if (encryptedNameOf(basename(abs))) {
+      // Made in memory while the server holds the session's key; else the browser makes its own.
+      const sealed =
+        req.query.get("decrypt") === "1" ? await sealedFile(req, space, abs) : undefined;
+      const made =
+        sealed && /^image\//.test(sealed.details.type)
+          ? await decryptedThumb(abs, sealed.identity, req.query.get("size") === "l" ? "l" : "s")
+          : undefined;
+      if (!made) throw new HttpError(404, "no preview for this file");
+      sendBytes(req, made, "image/webp");
+      return;
+    }
     const info = await stat(abs);
     const size = req.query.get("size") === "l" ? "l" : "s";
     // Cached outside the folder (it may be someone's, or read-only), by path and version.
@@ -737,8 +831,13 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   router.post("/api/files/:id/folder", async (req) => {
     const { space, changed } = await place(req);
-    const body = await readJson<{ path?: string; name?: string }>(req);
-    const path = await files(() => space.mkdir(String(body.path ?? ""), String(body.name ?? "")));
+    const body = await readJson<{ path?: string; name?: string; encrypted?: unknown }>(req);
+    const line = body.encrypted
+      ? await files(async () => nameLine(body.encrypted, true))
+      : undefined;
+    const path = await files(() =>
+      space.mkdir(String(body.path ?? ""), String(body.name ?? ""), line),
+    );
     changed();
     return { path };
   });
@@ -760,6 +859,12 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   /** Deleting moves to the place's bin; answers the item, to undo with a restore. */
   router.delete("/api/files/:id/item", async (req) => {
     const { space, changed } = await place(req);
+    if (req.query.get("forever") === "1") {
+      // Once it is encrypted (or decrypted) elsewhere: the bin would keep the other copy.
+      await files(() => space.remove(filePath(req)));
+      changed();
+      return { ok: true };
+    }
     const item = await files(() => new FileBin(space).trash(filePath(req), userOf(req).username));
     changed();
     return { ok: true, item };
@@ -812,8 +917,15 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   /** Finished uploads into a folder, keeping the folders they were dropped with. */
   router.post("/api/files/:id/upload", async (req) => {
     const user = userOf(req);
-    const { space, changed, owner } = await place(req);
-    const body = await readJson<{ path?: string; uploads?: string[] }>(req);
+    const { space, changed, owner, kind } = await place(req);
+    const body = await readJson<{
+      path?: string;
+      uploads?: string[];
+      /** Encrypted in the browser: the names line of each upload (named `<id>.age`). */
+      encrypted?: Record<string, unknown>;
+      /** Kept plain even in a folder that encrypts (the user decrypted it on purpose). */
+      plain?: boolean;
+    }>(req);
     const uploads = [...new Set(strings(body.uploads))].map((id) => {
       const upload = ctx.state.upload(id);
       if (!upload || upload.userId !== user.id) throw new HttpError(404, "no such upload");
@@ -829,9 +941,29 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       );
     const placed: string[] = [];
     try {
+      const into = String(body.path ?? "");
       for (const upload of uploads) {
         const rel = relative(ctx.uploadRoot(upload), upload.path).split(sep).join("/");
-        placed.push(await files(() => space.put(upload.path, String(body.path ?? ""), rel)));
+        const sealed = body.encrypted?.[upload.id];
+        if (sealed !== undefined) {
+          // Encrypted in the browser: its names line goes in first (never a file without it).
+          const line = await files(async () => nameLine(sealed, false));
+          if (basename(rel) !== `${line.id}.age`)
+            throw new HttpError(400, "an encrypted upload is named by its id");
+          const folder = await files(() => space.resolve(join(into, dirname(rel))));
+          await appendNameLine(folder, line);
+          placed.push(await files(() => space.put(upload.path, into, rel)));
+        } else {
+          const folder = await files(() => space.resolve(join(into, dirname(rel))));
+          const rule =
+            kind === "files" && space.writable && body.plain !== true
+              ? await encryptionRule(space.root, folder)
+              : undefined;
+          if (rule) {
+            // A plain upload into a folder that encrypts: encrypted here, on arrival.
+            placed.push(await files(() => sealArrival(ctx, space, into, rel, upload.path)));
+          } else placed.push(await files(() => space.put(upload.path, into, rel)));
+        }
         await ctx.deleteUpload(upload.id);
       }
     } finally {
@@ -1123,6 +1255,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     if (q !== undefined) patch.quotaBytes = q;
     if (body.disabled !== undefined) patch.disabled = body.disabled === true;
     const user = await ctx.state.updateUser(id, patch);
+    if (patch.disabled || patch.password) ctx.keys.forgetUser(id);
     ctx.usage.invalidate(`user:${id}`);
     return { user: publicUser(user) };
   });
@@ -1281,7 +1414,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     req.params = found.params;
     const token = parseCookies(req.raw.headers.cookie)[SESSION_COOKIE];
     const user = token ? ctx.state.sessionUser(token) : undefined;
-    auth.set(req, user ? { user } : {});
+    auth.set(req, user && token ? { user, session: sessionIdOf(token) } : {});
     if (req.method !== "GET" && req.method !== "HEAD" && req.raw.headers["x-allod"] !== "1") {
       throw new HttpError(403, "missing X-Allod header");
     }

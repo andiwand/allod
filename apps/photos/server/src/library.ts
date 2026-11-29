@@ -33,6 +33,7 @@ import { DateTime } from "luxon";
 import { parse as parseToml, stringify } from "smol-toml";
 import { type LibraryConfig, loadOrCreateConfig } from "./config.ts";
 import { isoWithOffset, type ResolvedTime, resolveCaptureTime } from "./dates.ts";
+import { ENCRYPTED_DIR, EncryptedPhotos, encryptsEverything, mediaTypeOf } from "./encrypted.ts";
 import { folderAlbum, JUNK } from "./folders.ts";
 import {
   type DuplicateQuestion,
@@ -82,6 +83,8 @@ export interface DeletedEntry {
   path: string;
   deletedAt: string;
   by?: string;
+  /** It was encrypted (its plain copy removed): no name or path is kept. */
+  encrypted?: true;
 }
 
 const ROLE_SUFFIX: Record<Role, string> = {
@@ -99,6 +102,11 @@ export interface LibraryWarning {
 export interface OpenOptions {
   /** Called for problems that don't stop the intake, such as a file system without hard links. */
   onWarning?: (warning: LibraryWarning) => void;
+  /**
+   * Makes a thumbnail as bytes (WebP), for photos encrypted as they come in (their thumbnails
+   * are encrypted too). Without it they get none until the browser makes them.
+   */
+  thumbnails?: (file: string, size: "s" | "l", name: string) => Promise<Uint8Array | undefined>;
 }
 
 /** Where a group's files go: a folder relative to the root and a base name without extension. */
@@ -115,6 +123,9 @@ export class PhotoLibrary {
   private readonly index: PhotoIndex;
   private readonly metadata: MetadataReader;
   private readonly onWarning: (warning: LibraryWarning) => void;
+  /** Encrypted photos (see encrypted.ts and spec/encryption.md). */
+  readonly encrypted: EncryptedPhotos;
+  thumbnails: OpenOptions["thumbnails"];
 
   private constructor(
     root: string,
@@ -129,6 +140,7 @@ export class PhotoLibrary {
     this.index = index;
     this.metadata = metadata;
     this.onWarning = onWarning;
+    this.encrypted = new EncryptedPhotos(root);
   }
 
   /** Opens (and if needed creates) the library at `root`. */
@@ -143,6 +155,7 @@ export class PhotoLibrary {
       new MetadataReader(),
       options.onWarning ?? (() => {}),
     );
+    library.thumbnails = options.thumbnails;
     if (index.isEmpty()) await library.rebuildIndex();
     await library.loadDeleted();
     await library.loadAlbumNames();
@@ -169,6 +182,19 @@ export class PhotoLibrary {
   }
 
   /** Gives an album a name in the app; its folder keeps its own. An empty name removes it. */
+  /**
+   * Removes an album's folder once nothing of it is left (its photos were encrypted into an
+   * encrypted album): its name shouldn't stay on disk. Its name given in the app goes too.
+   */
+  async removeAlbumFolder(path: string): Promise<void> {
+    if (this.folder || path.split("/").some((p) => !p || p === "." || p === "..")) return;
+    const dir = join(this.root, ALBUMS_DIR, ...path.split("/"));
+    const left = (await listDir(dir)).filter((n) => n !== ALBUM_FILE && !n.startsWith("."));
+    if (left.length) return;
+    await rm(dir, { recursive: true, force: true });
+    if (this.albumNames[path] !== undefined) await this.nameAlbum(path, "");
+  }
+
   async nameAlbum(path: string, name: string): Promise<void> {
     const trimmed = name.trim();
     if (trimmed && trimmed !== path.split("/").at(-1)) this.albumNames[path] = trimmed;
@@ -405,7 +431,7 @@ export class PhotoLibrary {
    */
   async delete(
     path: string,
-    options: { withPair?: boolean; by?: string; supersededBy?: string } = {},
+    options: { withPair?: boolean; by?: string; supersededBy?: string; encrypted?: boolean } = {},
   ): Promise<string[]> {
     const item = this.index.item(path);
     if (!item) throw new Error("no such file");
@@ -437,10 +463,11 @@ export class PhotoLibrary {
       }
       const entry: DeletedEntry = {
         sha256: target.sha256,
-        path: target.path,
+        path: options.encrypted ? ENCRYPTED_DIR : target.path,
         deletedAt: isoWithOffset(DateTime.now()),
       };
-      if (record?.originalName) entry.originalName = record.originalName;
+      if (options.encrypted) entry.encrypted = true;
+      else if (record?.originalName) entry.originalName = record.originalName;
       if (options.by) entry.by = options.by;
       if (options.supersededBy) entry.supersededBy = options.supersededBy;
       await appendFile(join(this.root, DELETED_FILE), `${JSON.stringify(entry)}\n`);
@@ -981,6 +1008,13 @@ export class PhotoLibrary {
     const [primary, ...rest] = kept;
     if (!primary) return results;
     const albums = mergeAlbums(kept.map((m) => m.hints.albums ?? []));
+    // A library that encrypts what comes in: new photos are encrypted here (copies of plain
+    // photos it has merge into those, as before).
+    if (
+      encryptsEverything(this.config.raw) &&
+      kept.every((m) => this.index.get(m.file.sha256) === undefined)
+    )
+      return [...results, ...(await this.ingestEncrypted(kept, sourceId, at, albums))];
     // Pairs know each other by their shared base name.
     const paired = kept.length > 1;
 
@@ -1048,6 +1082,69 @@ export class PhotoLibrary {
       const record = buildRecord(member, facts, time, origin, sourceId, at, albums);
       const path = await this.place(member, base, record, albums, sourceId, false, paired);
       results.push(result("added", path, record));
+    }
+    return results;
+  }
+
+  /**
+   * A group encrypted as it comes in: each member written as an encrypted photo for the
+   * library's recipients, with its record and thumbnails; nothing of it stays plain.
+   */
+  private async ingestEncrypted(
+    members: ItemMember[],
+    sourceId: string,
+    at: string,
+    albums: AlbumRef[],
+  ): Promise<IngestResult[]> {
+    const results: IngestResult[] = [];
+    const pair = members.length > 1 ? `pair-${randomUUID().slice(0, 8)}` : undefined;
+    let groupTime: ResolvedTime | undefined;
+    let origin: Origin = "unknown";
+    for (const [i, member] of members.entries()) {
+      const name = member.hints.originalName;
+      const facts = await this.metadata.read(member.file.path, name);
+      let time = this.resolveTime(member, facts);
+      if (i === 0) {
+        groupTime = time;
+        origin = classifyOrigin(
+          facts.device
+            ? { originalName: name, folders: member.hints.folders ?? [], device: facts.device }
+            : { originalName: name, folders: member.hints.folders ?? [] },
+        );
+        if (this.config.origins[origin] === "skip") {
+          return members.map((m) => ({
+            status: "skipped",
+            origin,
+            dateConfidence: time.confidence,
+            role: m.role,
+          }));
+        }
+      } else if (groupTime && rank(groupTime.confidence) > rank(time.confidence)) time = groupTime;
+      const record = buildRecord(member, facts, time, origin, sourceId, at, albums);
+      if (pair) record.pair = pair;
+      const area =
+        this.config.origins[origin] === "received"
+          ? "received"
+          : record.taken
+            ? "library"
+            : "undated";
+      const thumbs = {
+        s: await this.thumbnails?.(member.file.path, "s", name).catch(() => undefined),
+        l: await this.thumbnails?.(member.file.path, "l", name).catch(() => undefined),
+      };
+      const id = await this.encrypted.seal(
+        member.file.path,
+        {
+          kind: isVideoName(name) ? "video" : "photo",
+          area,
+          name,
+          type: mediaTypeOf(name),
+          size: member.file.size,
+          record,
+        },
+        { ...(thumbs.s ? { s: thumbs.s } : {}), ...(thumbs.l ? { l: thumbs.l } : {}) },
+      );
+      results.push(result("added", `${ENCRYPTED_DIR}/${id}`, record));
     }
     return results;
   }
@@ -1242,6 +1339,74 @@ export class PhotoLibrary {
     await writeFile(tmp, formatXmp(record));
     await rename(tmp, path);
     this.index.putItem(toPosix(relPath), record);
+  }
+
+  /**
+   * Encrypts a plain photo of the library (with its pair) for the library's recipients: its
+   * record goes along (albums renamed by `albums`, e.g. to an encrypted album's "#<id>"), and the
+   * plain file, sidecar, album links, thumbnails and search vector go, so nothing plain of it is
+   * left. Answers the new ids. The server has the photo plain already; it learns nothing new.
+   */
+  async encryptExisting(
+    path: string,
+    options: { albums?: Record<string, string>; by?: string } = {},
+  ): Promise<string[]> {
+    const item = this.index.item(path);
+    if (!item) throw new Error("no such photo");
+    const targets = [item, ...this.index.pairOf(item)];
+    const pair = targets.length > 1 ? `pair-${randomUUID().slice(0, 8)}` : undefined;
+    const ids: string[] = [];
+    for (const target of targets) {
+      const record = await this.readSidecar(target.path);
+      if (!this.writable(target.path, record))
+        throw new Error(
+          "this folder may not be changed by Allod, so its photos can't be encrypted",
+        );
+      record.albums = record.albums.map((a) => options.albums?.[a] ?? a);
+      if (pair) record.pair = pair;
+      else delete record.pair;
+      delete record.stack;
+      const abs = this.resolve(target.path);
+      const name = record.originalName || basename(target.path);
+      const cached = (size: "s" | "l") =>
+        join(
+          this.root,
+          CACHE_DIR,
+          "thumbs",
+          size,
+          target.sha256.slice(0, 2),
+          `${target.sha256}.webp`,
+        );
+      const thumb = async (size: "s" | "l") =>
+        (await readFile(cached(size)).then(
+          (b) => new Uint8Array(b),
+          () => undefined,
+        )) ?? (await this.thumbnails?.(abs, size, name).catch(() => undefined));
+      const [s, l] = [await thumb("s"), await thumb("l")];
+      // The file itself stays until the encrypted copy is whole: sealed from a second link.
+      const staged = join(this.root, CACHE_DIR, "tmp", randomUUID());
+      await link(abs, staged).catch(() => copyFile(abs, staged));
+      const id = await this.encrypted.seal(
+        staged,
+        {
+          kind: target.kind,
+          area: target.area,
+          name,
+          type: mediaTypeOf(name),
+          size: (await stat(abs)).size,
+          record,
+        },
+        { ...(s ? { s } : {}), ...(l ? { l } : {}) },
+      );
+      ids.push(id);
+      await this.delete(target.path, {
+        ...(options.by ? { by: options.by } : {}),
+        encrypted: true,
+      });
+      for (const size of ["s", "l"] as const) await rm(cached(size), { force: true });
+      this.index.removeVectors(target.sha256);
+    }
+    return ids;
   }
 
   /** Gallery items, newest first. See PhotoIndex.items. */

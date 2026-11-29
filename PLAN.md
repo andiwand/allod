@@ -184,21 +184,14 @@ Search is part of every app; models make it better.
 
 ## Privacy from the server's admin
 
-Planned, nothing built. Lets a user keep data from whoever runs the server, by encrypting on
-their own devices.
-
-- **Per library, by choice:** plain (default, as now) or sealed.
-- **Sealed:** files, sidecars and names encrypted (one key per file, wrapped with the library
-  key). The library key is wrapped with a passphrase-derived key (Argon2id) and a recovery key.
-  Lose both and the data is gone; Allod says so plainly.
-- **Work moves to the devices:** dates, thumbnails, copies and stacks (keyed hashes), tags,
-  faces and search (an encrypted index).
-- **Sharing** with per-account key pairs; removing someone means a new key for what follows.
-- **Web app weak spot:** the server serves its code. A checking extension or a downloadable web
-  app closes it; phone and desktop apps don't have the problem.
-- **The admin still sees** sizes, counts and change times, not content.
-- **Format:** age (X25519, ChaCha20-Poly1305), one file per file, readable outside Allod. Spec
-  before code.
+See [spec/encryption.md](spec/encryption.md). Built: keys (age, post-quantum hybrid, made in the
+browser; 24 recovery words; a passphrase), unlocking in the browser or on the server; Files
+(folder rules, encrypting in the browser while uploading, WebDAV encrypted on arrival,
+Encrypt/Decrypt, names encrypted); Photos (library rule, encrypted on arrival, encrypting
+chosen photos, albums or everything on the server, timeline and albums merged while unlocked);
+decrypting on the server on the fly. Next: tags and search by text for encrypted photos while
+the server holds the key; copies among encrypted photos; encrypting photo uploads in the
+browser; Mail and Messages; sharing; `allod seal open`.
 
 ## Technology
 

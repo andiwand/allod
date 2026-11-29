@@ -1,3 +1,5 @@
+import { encryptedFileUrl, encryptedThumbUrl, isEncryptedPath } from "./encrypted.svelte.ts";
+
 export interface GalleryItem {
   path: string;
   sha256: string;
@@ -18,6 +20,8 @@ export interface GalleryItem {
   stack?: string;
   /** How many versions its stack has. */
   stackSize?: number;
+  /** Encrypted (its path is "encrypted/<id>"): shown only while unlocked, opened on the device. */
+  encrypted?: boolean;
 }
 
 export interface Summary {
@@ -109,9 +113,16 @@ export interface PhotoRecord {
   tags: string[];
 }
 
+// Encrypted photos ("encrypted/<id>") are decrypted on the device: see encrypted.svelte.ts.
 export const thumbUrl = (lib: number, path: string, size: "s" | "l" = "s") =>
-  `/api/photos/${lib}/thumb?size=${size}&path=${encodeURIComponent(path)}`;
+  isEncryptedPath(path)
+    ? encryptedThumbUrl(lib, path, size)
+    : `/api/photos/${lib}/thumb?size=${size}&path=${encodeURIComponent(path)}`;
 export const viewUrl = (lib: number, path: string) =>
-  `/api/photos/${lib}/view?path=${encodeURIComponent(path)}`;
+  isEncryptedPath(path)
+    ? encryptedThumbUrl(lib, path, "l")
+    : `/api/photos/${lib}/view?path=${encodeURIComponent(path)}`;
 export const fileUrl = (lib: number, path: string, download = false) =>
-  `/api/photos/${lib}/file?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`;
+  isEncryptedPath(path)
+    ? encryptedFileUrl(lib, path, download)
+    : `/api/photos/${lib}/file?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`;
