@@ -12,6 +12,7 @@ import { createReadStream } from "node:fs";
 import { readdir, readFile, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
+  type ChatInfo,
   type ChatReport,
   type IncomingMessage,
   isoTime,
@@ -274,6 +275,15 @@ async function importChats(
     if (messages.length === 0) continue;
     const known = new Set(messages.map((m) => m.keyId));
     const participants = new Set<string>([me]);
+    const info: ChatInfo = {
+      service: "whatsapp",
+      title: chat.title,
+      id: chat.jid,
+      kind: chat.kind,
+      ...(options.me ? { me: options.me } : {}),
+    };
+    // Media of messages the archive has complete is not copied again on every new backup.
+    const complete = await library.complete(info);
     const incoming: IncomingMessage[] = [];
     let omitted = 0;
     try {
@@ -294,7 +304,7 @@ async function importChats(
         if (m.text) message.text = m.text;
         if (m.quotedKeyId && m.quotedKeyId !== m.keyId && known.has(m.quotedKeyId))
           message.replyTo = backupMessageId(chat.jid, m.quotedKeyId);
-        if (m.media) {
+        if (m.media && !complete(message.id)) {
           let file: StagedFile | undefined;
           if (m.media.path) {
             try {
@@ -317,19 +327,12 @@ async function importChats(
     }
     let matched = 0;
     const result = await library.importChat(
-      {
-        service: "whatsapp",
-        title: chat.title,
-        id: chat.jid,
-        kind: chat.kind,
-        participants: [...participants],
-        ...(options.me ? { me: options.me } : {}),
-      },
+      { ...info, participants: [...participants] },
       incoming,
       sourceId,
       {
         reconcile: (existing, wanted) => {
-          const folded = foldIntoExisting(existing, wanted, options.me);
+          const folded = foldIntoExisting(existing, wanted, options.me ? { me: options.me } : {});
           matched = folded.matched;
           return folded.messages;
         },

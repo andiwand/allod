@@ -11,11 +11,12 @@ import { execFile } from "node:child_process";
 import { createDecipheriv, createHmac, pbkdf2Sync } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open, readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
-import { Readable, Transform } from "node:stream";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { pipeline, Readable, Transform } from "node:stream";
 import { promisify } from "node:util";
 import {
   type AttachmentKind,
+  type ChatInfo,
   type ChatReport,
   type IncomingMessage,
   isoTime,
@@ -226,9 +227,15 @@ export async function attachmentStream(path: string, a: SignalAttachment): Promi
       done(null, take);
     },
   });
-  return createReadStream(path, { start: 16, end: size - 33 })
-    .pipe(decipher)
-    .pipe(cut);
+  // pipeline, not pipe: a read or padding error must fail the stream the caller reads.
+  return pipeline(createReadStream(path, { start: 16, end: size - 33 }), decipher, cut, () => {});
+}
+
+/** `path` (from the database) below `dir`, or undefined when it would leave it. */
+function inside(dir: string, path: string): string | undefined {
+  const full = resolve(dir, path);
+  const rel = relative(resolve(dir), full);
+  return rel && !rel.startsWith("..") && !isAbsolute(rel) ? full : undefined;
 }
 
 const hashId = (id: string) => messageId("signal", id);
@@ -297,6 +304,15 @@ export async function importSignalDesktop(
       const idBySent = new Map<number, string>();
       for (const m of messages) if (m.sent_at) idBySent.set(m.sent_at, hashId(m.id));
 
+      const info: ChatInfo = {
+        service: "signal",
+        title,
+        id: conv.groupId ?? conv.serviceId ?? conv.uuid ?? conv.id,
+        kind: conv.type === "group" ? "group" : "direct",
+        me: ourName,
+      };
+      // Attachments of messages the archive has complete are not decrypted again on every run.
+      const complete = await library.complete(info);
       const participants = new Set<string>();
       const incoming: IncomingMessage[] = [];
       let omitted = 0;
@@ -337,18 +353,27 @@ export async function importSignalDesktop(
         const quoted = m.quote?.id !== undefined ? idBySent.get(m.quote.id) : undefined;
         if (quoted) message.replyTo = quoted;
 
-        const files: { a: SignalAttachment; base: string; sticker: boolean }[] = [
-          ...(m.attachments ?? []).map((a) => ({ a, base: "attachments.noindex", sticker: false })),
-          ...(m.sticker?.data?.path
-            ? [{ a: m.sticker.data, base: "stickers.noindex", sticker: true }]
-            : []),
-        ];
+        const files: { a: SignalAttachment; base: string; sticker: boolean }[] = complete(
+          message.id,
+        )
+          ? []
+          : [
+              ...(m.attachments ?? []).map((a) => ({
+                a,
+                base: "attachments.noindex",
+                sticker: false,
+              })),
+              ...(m.sticker?.data?.path
+                ? [{ a: m.sticker.data, base: "stickers.noindex", sticker: true }]
+                : []),
+            ];
         const attachments: NonNullable<IncomingMessage["attachments"]> = [];
         for (const [i, { a, base, sticker }] of files.entries()) {
           let file: StagedFile | undefined;
-          if (a.path) {
+          const path = a.path ? inside(join(folder, base), a.path) : undefined;
+          if (path) {
             try {
-              file = await library.stage(await attachmentStream(join(folder, base, a.path), a));
+              file = await library.stage(await attachmentStream(path, a));
             } catch {
               file = undefined;
             }
@@ -365,19 +390,13 @@ export async function importSignalDesktop(
         }
         if (attachments.length) message.attachments = attachments;
         // Nothing to show (a payment, a story reply without text, …).
-        if (!message.text && !attachments.length && !message.omitted) continue;
+        if (!message.text && !attachments.length && !message.omitted && !complete(message.id))
+          continue;
         if (message.omitted) omitted++;
         incoming.push(message);
       }
       const result = await library.importChat(
-        {
-          service: "signal",
-          title,
-          id: conv.groupId ?? conv.serviceId ?? conv.uuid ?? conv.id,
-          kind: conv.type === "group" ? "group" : "direct",
-          participants: [...participants],
-          me: ourName,
-        },
+        { ...info, participants: [...participants] },
         incoming,
         sourceId,
       );

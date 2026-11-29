@@ -1,9 +1,11 @@
-// Folding a backup into a chat that came from chat exports. Export ids are hashes of what the
+// Folding WhatsApp's two kinds of import into one chat. Export ids are hashes of what the
 // export shows (no WhatsApp ids), so the same message from an export and from a backup has two
-// ids. A backup message is taken as the export's when both have the same minute, side (the
-// user or the other party) and text (for media: the caption, when the export has one), each
-// export message standing for at most one backup message: first by the same sender, then by any sender on that side. System lines
-// match any system line of the same minute. See "Imports merge" in spec/messages.md.
+// ids. An incoming message is taken as one the chat has when both have the same minute, side
+// (the user or someone else) and text (for media: the caption, when both have one), each message
+// already there standing for at most one incoming message: first by the same sender, then by
+// anyone on that side. System lines match any system line of the same minute. Used both ways: a
+// backup into a chat from exports, and an export into a chat from a backup. See "Exports and
+// backups" in spec/messages.md.
 
 import type { IncomingMessage, Message } from "@allod/messages-server";
 
@@ -37,26 +39,38 @@ const hasMedia = (m: { attachments?: unknown[]; omitted?: boolean }) =>
 
 export interface FoldResult {
   messages: IncomingMessage[];
-  /** Backup messages found as export messages already in the chat. */
+  /** Incoming messages found among the chat's messages under another id. */
   matched: number;
 }
 
+export interface FoldOptions {
+  /** The user's name, if known. */
+  me?: string;
+  /**
+   * The incoming messages say which are the user's (`fromMe`): true for backups, for exports
+   * only when the user said who they are. Default true.
+   */
+  knowsMe?: boolean;
+}
+
 /**
- * Drops incoming (backup) messages that the chat already has from an export under another id.
- * An export message whose media was left out takes the backup's media. Replies to a dropped
- * message point to the export's message instead. `me` is the user's name, if known.
+ * Drops incoming messages the chat already has under another id. A message there whose media
+ * was left out takes the incoming media, and one without a reply the incoming reply. Replies to
+ * a dropped message point to the one already there.
  */
 export function foldIntoExisting(
   existing: Message[],
   incoming: IncomingMessage[],
-  me?: string,
+  options: FoldOptions = {},
 ): FoldResult {
+  const { me, knowsMe: incomingKnowsMe = true } = options;
   const incomingIds = new Set(incoming.map((m) => m.id));
   const existingIds = new Set(existing.map((m) => m.id));
   const candidates = existing.filter((m) => !incomingIds.has(m.id));
   if (candidates.length === 0) return { messages: incoming, matched: 0 };
   // The export says who the user is; the backup's own messages take that name.
-  const exportMe = me ? undefined : candidates.find((c) => c.fromMe && c.sender)?.sender;
+  const exportMe =
+    me || !incomingKnowsMe ? undefined : candidates.find((c) => c.fromMe && c.sender)?.sender;
 
   const knowsMe = Boolean(me) || candidates.some((c) => c.fromMe);
   const sideOf = (c: Message): Side =>
@@ -64,27 +78,29 @@ export function foldIntoExisting(
   const buckets = new Map<string, Message[]>();
   for (const c of candidates) {
     const k = key(c, hasMedia(c));
-    buckets.set(k, [...(buckets.get(k) ?? []), c]);
+    const list = buckets.get(k);
+    if (list) list.push(c);
+    else buckets.set(k, [c]);
   }
 
   const match = new Map<IncomingMessage, Message>();
   const used = new Set<Message>();
-  const keyOf = new Map(incoming.map((m) => [m, key(m, hasMedia(m))]));
   // Pass 1: the same sender (or the user on both sides); pass 2: anyone on the same side.
   for (const strict of [true, false]) {
     for (const m of incoming) {
       if (match.has(m) || existingIds.has(m.id)) continue;
-      const list = buckets.get(keyOf.get(m) as string);
+      const list = buckets.get(key(m, hasMedia(m)));
       if (!list) continue;
-      const side: Side = m.fromMe ? "me" : "other";
+      const side: Side = m.fromMe ? "me" : incomingKnowsMe ? "other" : undefined;
       const found = list.find((c) => {
         if (used.has(c)) return false;
         if (m.kind === "system") return true;
-        if (hasMedia(m) && normalizeText(c.text) && normalizeText(c.text) !== normalizeText(m.text))
+        const caption = normalizeText(c.text);
+        if (hasMedia(m) && caption && normalizeText(m.text) && caption !== normalizeText(m.text))
           return false;
         const cs = sideOf(c);
-        if (strict) return cs === side && (side === "me" || sameSender(c.sender, m.sender));
-        return cs === undefined || cs === side;
+        if (cs !== undefined && side !== undefined && cs !== side) return false;
+        return !strict || (cs === "me" && side === "me") || sameSender(c.sender, m.sender);
       });
       if (found) {
         used.add(found);
@@ -108,15 +124,14 @@ export function foldIntoExisting(
       );
       continue;
     }
-    // The export's message stays; it gains the backup's media when the export lacked it, and
-    // the reply the export can't show.
+    // The message there stays; it gains the incoming media when it lacked it, and the reply an
+    // export can't show.
+    const reply = replyTo && !c.replyTo && replyTo !== c.id ? { replyTo } : {};
     if (c.omitted && m.attachments?.length) {
       const { attachments: _old, omitted: _omitted, ...kept } = c;
-      messages.push({
-        ...kept,
-        ...(replyTo && !c.replyTo ? { replyTo } : {}),
-        attachments: m.attachments,
-      });
+      messages.push({ ...kept, ...reply, attachments: m.attachments });
+    } else if (reply.replyTo) {
+      messages.push({ id: c.id, time: c.time, ...reply });
     }
   }
   return { messages, matched: match.size };

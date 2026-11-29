@@ -46,13 +46,16 @@ async function save() {
   }
 }
 
-async function setAutoTags(on: boolean) {
+async function setAutoTags(box: HTMLInputElement) {
   error = "";
   try {
-    autoTags = (await put<{ autoTags: boolean }>("/api/admin/settings", { autoTags: on })).autoTags;
+    autoTags = (await put<{ autoTags: boolean }>("/api/admin/settings", { autoTags: box.checked }))
+      .autoTags;
   } catch (e) {
     error = (e as Error).message;
   }
+  // The box shows what the server has, also when saving failed.
+  box.checked = autoTags;
 }
 
 const TOOLS: Record<string, string> = {
@@ -94,13 +97,13 @@ const TOOLS: Record<string, string> = {
         and more. Where it isn't sure, it asks under Photos → Needs you. The model (about 160 MB) is downloaded once
         from Hugging Face; your photos never leave the server.
       </p>
-      <label class="check"><input type="checkbox" checked={autoTags} onchange={(e) => setAutoTags((e.currentTarget as HTMLInputElement).checked)} /> Tag new photos after each import</label>
+      <label class="check"><input type="checkbox" checked={autoTags} onchange={(e) => setAutoTags(e.currentTarget)} /> Tag new photos after each import</label>
     </section>
 
     <section class="card box wide">
       <h3><Icon name="folder" size={18} /> Import folders</h3>
       <p class="muted">Folders on the server that admins can import from without uploading, one per line. With Docker, mount them into the container (for example <code>/import</code>).</p>
-      <textarea class="input area" bind:value={draft} rows="4" placeholder="/import"></textarea>
+      <textarea class="input area" bind:value={draft} oninput={() => (saved = false)} rows="4" placeholder="/import" aria-label="Import folders"></textarea>
       <div class="row">
         <button class="btn" onclick={save}>Save</button>
         {#if saved}<span class="ok"><Icon name="check" size={16} /> Saved</span>{/if}
@@ -112,7 +115,7 @@ const TOOLS: Record<string, string> = {
 <style>
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
     gap: 14px;
   }
   .box {

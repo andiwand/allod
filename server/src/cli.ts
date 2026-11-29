@@ -28,12 +28,13 @@ import { serve } from "./serve.ts";
 const HELP = `${pc.bold("allod")} – your data, owned outright
 
 ${pc.bold("Usage")}
-  allod serve [--data <folder>] [--port 8080]
+  allod serve [--data <folder>] [--config <folder>] [--import <folder>] [--port 8080] [--trust-proxy]
   allod users add <username> [--admin] [--name <name>] [--quota 50GB]
   allod users list
   allod photos import google-takeout <part>... --library <folder>
   allod photos import files <file, folder or zip>... --library <folder>
   allod photos scan --library <folder> [--folder <your photos> [--write]]
+  allod messages import telegram|signal|threema|whatsapp-backup … --library <folder>
   allod photos reindex --library <folder>
   allod messages import whatsapp <export>... --library <folder>
 
@@ -76,17 +77,18 @@ ${pc.bold("Import a WhatsApp backup, Telegram, Signal and Threema")}
   allod messages import whatsapp-backup <folder or database> --library <folder> [--key <hex>] [--me <name>]
                      The whole WhatsApp history: Android's WhatsApp folder and the 64-digit key of
                      the encrypted backup, or an unencrypted iPhone backup. Merges with exports.
-  allod messages import telegram <export folder or .zip> --library <folder>
+  allod messages import telegram <export folder or .zip> --library <folder> [--only <name>]
                      Telegram Desktop's export as JSON (all chats or one).
-  allod messages import signal [<Signal folder>] --library <folder> [--key <hex>]
+  allod messages import signal [<Signal folder>] --library <folder> [--key <hex>] [--only <name>]
                      Signal Desktop's data; the folder defaults to where Signal keeps it.
+  --only <name>      Telegram and Signal: import only chats whose names contain this.
   allod messages import threema <backup.zip> --library <folder> --password <p> [--me <name>]
                      A Threema data backup from Android.
 
 ${pc.bold("Photos as they are")}
   allod photos import files <file, folder or zip>... --library <folder>
                      Plain photos and videos; folders become albums.
-  allod photos scan --library <folder> --folder <your photos> [--write]
+  allod photos scan --library <folder> [--folder <your photos> [--write]]
                      Reads a folder of yours in place: nothing in it is renamed, moved or
                      written; imports go to its Imports/ subfolder; its folders are the albums.
                      Allod's own data stays in --library. With --write, deleting and keeping the

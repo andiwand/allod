@@ -1,7 +1,17 @@
 // What the running server holds: its folders, the state database, the open libraries (one
 // instance per library, shared by the web app and import jobs), usage, and the import queue.
 
-import { copyFile, link, mkdir, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
+import {
+  copyFile,
+  link,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+} from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { FileSpace } from "@allod/files-server";
 import { MessageLibrary } from "@allod/messages-server";
@@ -94,10 +104,13 @@ export class Context {
         finishedAt: new Date().toISOString(),
       });
     }
-    // Oldest first, as they were queued.
-    for (const job of this.state.jobs({ status: "queued", limit: 1000 }).reverse()) {
-      this.enqueue(job.id);
-    }
+    // Oldest first, as they were queued; scratch space left by a stop is cleared before.
+    const queued = this.state.jobs({ status: "queued", limit: 1000 }).reverse();
+    const keep = queued.flatMap((j) =>
+      typeof j.options.dropDir === "string" ? [j.options.dropDir] : [],
+    );
+    this.queue = this.clearTmp(new Set(keep));
+    for (const job of queued) this.enqueue(job.id);
   }
 
   async close(): Promise<void> {
@@ -174,13 +187,21 @@ export class Context {
     return places;
   }
 
-  /** A place as a folder to browse and change, with what to do after a change. */
-  async space(user: User, libraryId: number): Promise<{ space: FileSpace; changed: () => void }> {
+  /**
+   * A place as a folder to browse and change, with what to do after a change, and whose quota
+   * what is added counts against (someone's own Files folder).
+   */
+  async space(
+    user: User,
+    libraryId: number,
+  ): Promise<{ space: FileSpace; changed: () => void; owner?: User }> {
     const lib = this.access(user, libraryId);
     const writable = lib.role !== "read";
     if (lib.app === "files") {
+      const owner = lib.ownerId === null ? undefined : this.state.userById(lib.ownerId);
       return {
         space: new FileSpace(lib.path, { writable }),
+        ...(owner ? { owner } : {}),
         changed: () =>
           this.usage.invalidate(lib.ownerId === null ? undefined : `user:${lib.ownerId}`),
       };
@@ -335,11 +356,11 @@ export class Context {
   }
 
   /** A job without inputs (tagging, reading a folder); one waiting per library is enough. */
-  private queueJob(kind: string, userId: number, libraryId: number): Job {
+  private queueJob(kind: string, userId: number, libraryId: number, reuse = true): Job {
     const waiting = this.state
       .jobs({ status: "queued", limit: 1000 })
       .find((j) => j.kind === kind && j.libraryId === libraryId);
-    if (waiting) return waiting;
+    if (waiting && reuse) return waiting;
     const job = this.state.createJob({ userId, libraryId, kind, inputs: [] });
     this.enqueue(job.id);
     return job;
@@ -375,15 +396,8 @@ export class Context {
   ): Promise<Job | undefined> {
     const lib = this.state.libraryById(libraryId);
     if (lib?.app !== "photos") throw new StateError("not a Photos library");
-    if (inPlace) {
-      const info = await stat(inPlace.folder).catch(() => undefined);
-      if (!info?.isDirectory())
-        throw new StateError(`${inPlace.folder} is not a folder on the server`);
-      const inside = relative(lib.path, inPlace.folder);
-      if (inside === "" || (!inside.startsWith("..") && !isAbsolute(inside)))
-        throw new StateError("the folder can't be inside the library's own folder");
-    }
     await mkdir(lib.path, { recursive: true });
+    if (inPlace) await this.checkInPlace(lib, inPlace.folder);
     const config = await loadOrCreateConfig(lib.path);
     if (inPlace) {
       config.inPlace = {
@@ -393,8 +407,36 @@ export class Context {
       };
     } else delete config.inPlace;
     await saveConfig(lib.path, config);
-    await this.closePhotoLibrary(lib.path);
-    return inPlace ? this.queueJob("scan-folder", user.id, lib.id) : undefined;
+    // Jobs queued before use the library as it was; then it opens again, and the folder is read.
+    this.queue = this.queue.then(() => this.closePhotoLibrary(lib.path)).catch(() => {});
+    return inPlace ? this.queueJob("scan-folder", user.id, lib.id, false) : undefined;
+  }
+
+  /**
+   * A folder to read in place must be a folder, apart from the library's own one and from the
+   * folders Allod keeps (other Photos and Messages libraries, uploads, the data folder as a whole).
+   */
+  private async checkInPlace(lib: Library, folder: string): Promise<void> {
+    const real = await realpath(folder).catch(() => undefined);
+    if (!real || !(await stat(real)).isDirectory())
+      throw new StateError(`${folder} is not a folder on the server`);
+    const apart = async (path: string, message: string) => {
+      const other = await realpath(path).catch(() => resolve(path));
+      if (within(other, real) || within(real, other)) throw new StateError(message);
+    };
+    await apart(lib.path, "the folder and the library's own folder can't be inside each other");
+    for (const other of this.state.libraries()) {
+      if (other.id === lib.id || other.app === "files") continue;
+      await apart(other.path, `the folder overlaps the library "${other.name}"; give another one`);
+    }
+    for (const path of [
+      join(this.dataDir, ".uploads"),
+      join(this.dataDir, ".cache"),
+      this.configDir,
+    ])
+      await apart(path, "the folder overlaps Allod's own folders; give another one");
+    const data = await realpath(this.dataDir).catch(() => this.dataDir);
+    if (within(real, data)) throw new StateError("the folder can't hold the whole data folder");
   }
 
   /** What a library's allod.toml says about a folder read in place. */
@@ -412,11 +454,11 @@ export class Context {
     }
   }
 
+  /** Closes a library (no job may use it, see setInPlace); the next use opens it again. */
   private async closePhotoLibrary(path: string): Promise<void> {
     const open = this.photos.get(path);
     if (!open) return;
     this.photos.delete(path);
-    await this.queue;
     await (await open.catch(() => undefined))?.close();
   }
 
@@ -441,7 +483,7 @@ export class Context {
     // Files from a dropped folder, by where they were in it ("Trips/Italy/a.jpg").
     const dropped: { path: string; rel: string }[] = [];
     let bytes = 0;
-    for (const id of input.uploads ?? []) {
+    for (const id of new Set(input.uploads)) {
       const upload = this.state.upload(id);
       if (!upload || upload.userId !== user.id) throw new AccessError("no such upload");
       if (upload.received < upload.size)
@@ -469,14 +511,19 @@ export class Context {
     if (dropped.length > 0) {
       await mkdir(this.tmpDir(), { recursive: true });
       dropDir = await mkdtemp(join(this.tmpDir(), "drop-"));
-      const roots = new Set<string>();
-      for (const file of dropped) {
-        const target = join(dropDir, ...file.rel.split("/"));
-        await mkdir(dirname(target), { recursive: true });
-        await link(file.path, target).catch(() => copyFile(file.path, target));
-        roots.add(file.rel.split("/")[0] as string);
+      try {
+        const roots = new Set<string>();
+        for (const file of dropped) {
+          const target = join(dropDir, ...file.rel.split("/"));
+          await mkdir(dirname(target), { recursive: true });
+          await link(file.path, target).catch(() => copyFile(file.path, target));
+          roots.add(file.rel.split("/")[0] as string);
+        }
+        for (const root of roots) paths.push(join(dropDir, root));
+      } catch (error) {
+        await rm(dropDir, { recursive: true, force: true });
+        throw error;
       }
-      for (const root of roots) paths.push(join(dropDir, root));
     }
     // Secret options stay in memory; the job only notes which ones it had.
     const options: Record<string, unknown> = { uploads: input.uploads ?? [], secrets: [] };
@@ -532,6 +579,7 @@ export class Context {
       return;
     }
     this.state.updateJob(jobId, { status: "running", startedAt: new Date().toISOString() });
+
     this.log(`import #${jobId} ${kind.id} into ${lib.path}: started`);
     let saved = 0;
     const onProgress = (p: Progress) => {
@@ -578,6 +626,15 @@ export class Context {
     }
   }
 
+  /** Empties the scratch space, but for the dropped folders of jobs still to run. */
+  private async clearTmp(keep: Set<string>): Promise<void> {
+    const names = await readdir(this.tmpDir()).catch(() => []);
+    for (const name of names) {
+      const path = join(this.tmpDir(), name);
+      if (!keep.has(path)) await rm(path, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
   async deleteUpload(id: string): Promise<void> {
     const upload = this.state.upload(id);
     if (!upload) return;
@@ -590,6 +647,12 @@ export class Context {
   async idle(): Promise<void> {
     await this.queue;
   }
+}
+
+/** True if `path` is `folder` or lies below it. */
+function within(folder: string, path: string): boolean {
+  const rel = relative(folder, path);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
 export class AccessError extends Error {}

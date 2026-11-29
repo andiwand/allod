@@ -84,8 +84,9 @@ parts of an archive it has finished. It is a cache: if it is lost, the source re
 again, and the hash check skips what is already there. Only time is lost.
 
 Credentials (OAuth refresh tokens, Apple session cookies, device tokens; none exist yet) will be
-kept in the server's configuration (`ALLOD_CONFIG`, apart from the data), never in a library. Secrets given for one import (a backup password, a database key) are kept in memory
-for that import only, never stored.
+kept in the server's configuration (`ALLOD_CONFIG`, apart from the data), never in a library.
+Secrets given for one import (a backup password, a database key) are kept in memory for that
+import only, never stored.
 
 ## Push protocol (planned)
 
@@ -199,7 +200,8 @@ the normal intake (dates from the files, copies, tags).
   `WhatsApp Images`, …). Files at the top of an archive go to the archive's album, its name
   without what a download adds (`Summer-20240501T101010Z-001.zip` → "Summer").
 - **Pairs:** files with the same name in the same folder are one item (a Live Photo's picture
-  and video, RAW and JPEG).
+  and video, RAW and JPEG); loose files only within the folder they come from.
+- **Unreadable files** are reported (`errors`) and the rest is imported.
 - **Skipped:** hidden files, `__MACOSX/`, NAS thumbnail folders (`@eaDir`), and files that are
   no photo or video (counted as "ignored").
 - **Dates:** a file's modification time is only a hint (`dateGuess`); in the web app it is the
@@ -210,15 +212,18 @@ the normal intake (dates from the files, copies, tags).
 The web app's import page takes anything and asks the server what it is
 (`POST /api/imports/detect`), by names only, never by reading files:
 
-| Found | Import |
-| ----- | ------ |
-| `Google Photos/`, `*.supplemental-metadata.json` | `google-takeout` |
-| `msgstore*.db.crypt15/14`, `ChatStorage.sqlite`, `Manifest.db` at the top | `whatsapp-backup` |
-| `_chat.txt`, `WhatsApp Chat …txt` | `whatsapp-export` |
-| `result.json` | `telegram-export` |
-| `sql/db.sqlite` | `signal-desktop` |
-| `message_*.csv` | `threema-backup` |
+| Found | Import (source) |
+| ----- | --------------- |
+| `Google Photos/` (or `Google Fotos/`), `*.supplemental-metadata.json` | `google-takeout` |
+| `msgstore*.db` (`.crypt15`, `.crypt14` or decrypted), `ChatStorage.sqlite`, `Manifest.db` at the top | `whatsapp-backup` |
+| `_chat.txt`, `WhatsApp Chat …txt` | `whatsapp` (`whatsapp-export`) |
+| `result.json` | `telegram` (`telegram-export`) |
+| `sql/db.sqlite` | `signal` (`signal-desktop`) |
+| `message_*.csv`, `group_message_*.csv` | `threema` (`threema-backup`) |
 | photos and videos | `files` |
+
+The import names are what the API and the job queue use; the source ids (in brackets where they
+differ) are what the libraries record.
 
 An archive is looked at for its first 5,000 names. A dropped folder comes as many uploads, one per
 file, each knowing where it was in the folder; the server tells it by all its names together and,
@@ -332,7 +337,8 @@ the backup password, or the unpacked folder.
 
 - `contacts.csv` and `groups.csv` name people and groups; `message_<identity>.csv` is a direct
   chat, `group_message_<id>-<creator>.csv` a group (with the sender in `identity`).
-- Columns are read by name; times may be epoch milliseconds or text.
+- Columns are read by name; times may be epoch milliseconds or text (read in the archive's
+  `default_timezone` when they carry no offset).
 - Media in `message_media_<uid>` / `group_message_media_<uid>`, described by JSON in the body
   (file name, MIME type, caption).
 - The backup doesn't say who the user is: `--me` names them.

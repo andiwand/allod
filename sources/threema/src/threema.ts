@@ -13,14 +13,16 @@ import { createReadStream, openAsBlob } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import {
   type AttachmentKind,
+  type ChatInfo,
   type ChatReport,
   type IncomingMessage,
   isoTime,
   type MessageLibrary,
   messageId,
-  type StagedFile,
+  parseTime,
 } from "@allod/messages-server";
 import {
   BlobReader,
@@ -108,14 +110,24 @@ async function openBackup(
   if (entries.some((e) => e.encrypted) && !password) {
     throw new Error("this backup is protected: give the backup password");
   }
+  const options = password ? { password } : {};
+  const clear = (error: unknown) =>
+    /password/i.test((error as Error).message)
+      ? new Error("the backup password is wrong")
+      : (error as Error);
   const read = async (entry: FileEntry) => {
     try {
-      return await entry.getData(new Uint8ArrayWriter(), password ? { password } : {});
+      return await entry.getData(new Uint8ArrayWriter(), options);
     } catch (error) {
-      if (/password/i.test((error as Error).message))
-        throw new Error("the backup password is wrong");
-      throw error;
+      throw clear(error);
     }
+  };
+  // Media streams as it is decrypted: a video can be larger than the memory there is.
+  const stream = (entry: FileEntry) => {
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const out = Readable.fromWeb(readable as WebReadableStream<Uint8Array>);
+    entry.getData(writable, options).catch((error: unknown) => out.destroy(clear(error)));
+    return out;
   };
   for (const entry of entries) {
     if (entry.directory) continue;
@@ -123,7 +135,7 @@ async function openBackup(
     files.set(name, {
       name,
       text: async () => new TextDecoder().decode(await read(entry as FileEntry)),
-      stream: async () => Readable.from([Buffer.from(await read(entry as FileEntry))]),
+      stream: async () => stream(entry as FileEntry),
     });
   }
   return { files, close: () => reader.close() };
@@ -131,14 +143,15 @@ async function openBackup(
 
 const truthy = (v: string | undefined) => v === "1" || v?.toLowerCase() === "true";
 
-function timeOf(row: Record<string, string>): number {
+/** Epoch seconds or milliseconds, or ISO text (read in `zone` when it has no offset). */
+export function timeOf(row: Record<string, string>, zone: string): number {
   for (const key of ["posted_at", "created_at", "modified_at"]) {
-    const v = row[key];
+    const v = row[key]?.trim();
     if (!v) continue;
     const n = Number(v);
     if (Number.isFinite(n) && n > 0) return n < 1e12 ? n * 1000 : n;
-    const t = Date.parse(v);
-    if (Number.isFinite(t)) return t;
+    const t = parseTime(v, zone);
+    if (t !== undefined) return t;
   }
   return 0;
 }
@@ -247,74 +260,89 @@ export async function importThreemaBackup(
       const title = group ? (groups.get(key)?.name ?? key) : (contacts.get(key) ?? key);
       options.onProgress?.(index, chatFiles.length, title);
       const rows = parseCsv(await (files.get(fileName) as BackupFile).text());
+      const info: ChatInfo = {
+        service: "threema",
+        title,
+        id: key,
+        kind: group ? "group" : "direct",
+        me,
+      };
+      // Media of messages the archive has complete is not read again.
+      const complete = await library.complete(info);
       const participants = new Set<string>([me]);
       const incoming: IncomingMessage[] = [];
       let omitted = 0;
-      for (const row of rows) {
-        const uid = row.uid || row.apiid || "";
-        const ms = timeOf(row);
-        if (!uid || !ms) continue;
-        const type = (row.type ?? "TEXT").toUpperCase();
-        if (["DATE_SEPARATOR", "GROUP_CALL_STATUS"].includes(type)) continue;
-        const message: IncomingMessage = {
-          id: hashId(key, row.apiid || uid),
-          time: isoTime(ms, zone),
-        };
-        if (truthy(row.isstatusmessage) || type === "VOIP_STATUS") {
-          message.kind = "system";
-          message.text = type === "VOIP_STATUS" ? "📞 Call" : row.body || "Status";
-          incoming.push(message);
-          continue;
-        }
-        if (row.deleted_at) continue;
-        if (truthy(row.isoutbox)) {
-          message.fromMe = true;
-          message.sender = me;
-        } else {
-          const identity = group ? row.identity || "" : key;
-          message.sender = contacts.get(identity) ?? (identity || title);
-          participants.add(message.sender);
-        }
-        if (row.edited_at) message.edited = true;
-        if (row.quoted_message_apiid) message.replyTo = hashId(key, row.quoted_message_apiid);
-        if (type === "TEXT") {
-          if (row.body) message.text = row.body;
-        } else if (type === "LOCATION") {
-          const [lat, lon] = (row.body ?? "").split(",");
-          message.text =
-            lat && lon
-              ? `📍 https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}`
-              : "📍 Location";
-        } else if (type === "BALLOT") {
-          message.text = "📊 Poll";
-        } else {
-          const info = mediaInfo(row.body ?? "");
-          const caption = info.caption ?? row.caption;
-          if (caption) message.text = caption;
-          const media = files.get(`${group ? "group_" : ""}message_media_${uid}`);
-          let file: StagedFile | undefined;
-          if (media) file = await library.stage(await media.stream());
-          if (file) {
-            const name = info.name ?? `threema-${uid}.${EXT[type] ?? "bin"}`;
-            message.attachments = [{ name, file, kind: kindOf(type, info.mime) }];
-          } else {
-            message.omitted = true;
-            omitted++;
+      try {
+        for (const row of rows) {
+          const uid = row.uid || row.apiid || "";
+          const ms = timeOf(row, zone);
+          if (!uid || !ms) continue;
+          const type = (row.type ?? "TEXT").toUpperCase();
+          if (["DATE_SEPARATOR", "GROUP_CALL_STATUS"].includes(type)) continue;
+          const message: IncomingMessage = {
+            id: hashId(key, row.apiid || uid),
+            time: isoTime(ms, zone),
+          };
+          if (truthy(row.isstatusmessage) || type === "VOIP_STATUS") {
+            message.kind = "system";
+            message.text = type === "VOIP_STATUS" ? "📞 Call" : row.body || "Status";
+            incoming.push(message);
+            continue;
           }
+          if (row.deleted_at) continue;
+          if (truthy(row.isoutbox)) {
+            message.fromMe = true;
+            message.sender = me;
+          } else {
+            const identity = group ? row.identity || "" : key;
+            message.sender = contacts.get(identity) ?? (identity || title);
+            participants.add(message.sender);
+          }
+          if (row.edited_at) message.edited = true;
+          if (row.quoted_message_apiid) message.replyTo = hashId(key, row.quoted_message_apiid);
+          if (type === "TEXT") {
+            if (row.body) message.text = row.body;
+          } else if (type === "LOCATION") {
+            const [lat, lon] = (row.body ?? "").split(",");
+            message.text =
+              lat && lon
+                ? `📍 https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}`
+                : "📍 Location";
+          } else if (type === "BALLOT") {
+            message.text = "📊 Poll";
+          } else {
+            const meta = mediaInfo(row.body ?? "");
+            const caption = meta.caption ?? row.caption;
+            if (caption) message.text = caption;
+            if (complete(message.id)) {
+              incoming.push(message);
+              continue;
+            }
+            const media = files.get(`${group ? "group_" : ""}message_media_${uid}`);
+            // A damaged file is left out, not the whole backup.
+            const file = await media
+              ?.stream()
+              .then((stream) => library.stage(stream))
+              .catch(() => undefined);
+            if (file) {
+              const name = meta.name ?? `threema-${uid}.${EXT[type] ?? "bin"}`;
+              message.attachments = [{ name, file, kind: kindOf(type, meta.mime) }];
+            } else {
+              message.omitted = true;
+              omitted++;
+            }
+          }
+          incoming.push(message);
         }
-        incoming.push(message);
+      } catch (error) {
+        for (const m of incoming)
+          for (const a of m.attachments ?? []) await library.discard(a.file);
+        throw error;
       }
       for (const m of group ? (groups.get(key)?.members ?? []) : [])
         participants.add(contacts.get(m) ?? m);
       const result = await library.importChat(
-        {
-          service: "threema",
-          title,
-          id: key,
-          kind: group ? "group" : "direct",
-          participants: [...participants],
-          me,
-        },
+        { ...info, participants: [...participants] },
         incoming,
         sourceId,
       );

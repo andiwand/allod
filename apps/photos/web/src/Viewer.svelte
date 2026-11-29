@@ -18,7 +18,6 @@ let {
   more = false,
   index = $bindable(),
   canWrite = false,
-  hides = () => false,
   onClose,
   onStacked = () => {},
   onDeleted,
@@ -30,8 +29,6 @@ let {
   more?: boolean;
   index: number;
   canWrite?: boolean;
-  /** True if deleting a file only hides it (a folder read in place Allod may not change). */
-  hides?: (path: string) => boolean;
   onClose: () => void;
   /** A stack changed (another version on top, one taken out): the gallery shows other files. */
   onStacked?: () => void;
@@ -42,8 +39,14 @@ let {
 let info = $state(
   typeof localStorage !== "undefined" && localStorage.getItem("allod.info") === "1",
 );
-let detail: { record: PhotoRecord; pair: GalleryItem[]; stack: GalleryItem[] } | undefined =
-  $state();
+interface Detail {
+  record: PhotoRecord;
+  pair: GalleryItem[];
+  stack: GalleryItem[];
+  /** Allod may delete the file; if not, deleting only hides it. */
+  writable: boolean;
+}
+let detail: Detail | undefined = $state();
 /** The version of a stack looked at, if not the one the gallery shows. */
 let version: string | undefined = $state();
 let showEdited = $state(false);
@@ -61,7 +64,10 @@ const versions = $derived(detail?.stack ?? []);
 const shown = $derived(
   versions.find((v) => v.path === version) ?? (showEdited && edited ? edited : item),
 );
-const hiding = $derived(hides(item.path));
+/** What a delete takes: the version of a stack looked at, else the item (with its pair). */
+const target = $derived(versions.find((v) => v.path === version)?.path ?? item.path);
+/** In a folder read in place, a file Allod may not change is only hidden, not deleted. */
+const hiding = $derived(detail?.writable === false);
 
 // The details of the item shown; only when the item changes, not when more items load.
 const path = $derived(item.path);
@@ -72,9 +78,7 @@ $effect(() => {
   showEdited = false;
   version = undefined;
   playingLive = false;
-  get<{ record: PhotoRecord; pair: GalleryItem[]; stack: GalleryItem[] }>(
-    `/api/photos/${library}/item?path=${encodeURIComponent(current)}`,
-  )
+  get<Detail>(`/api/photos/${library}/item?path=${encodeURIComponent(current)}`)
     .then((d) => {
       if (untrack(() => path) === current) detail = d;
     })
@@ -128,6 +132,8 @@ function key(e: KeyboardEvent) {
 }
 
 function openDelete() {
+  // Hide or delete is known once the details are there.
+  if (!detail) return;
   error = "";
   confirmDelete = true;
 }
@@ -146,12 +152,19 @@ function pointerUp(e: PointerEvent) {
 
 async function remove() {
   deleting = true;
+  const path = target;
   try {
     const res = await del<{ deleted: string[] }>(
-      `/api/photos/${library}/item?path=${encodeURIComponent(item.path)}`,
+      `/api/photos/${library}/item?path=${encodeURIComponent(path)}`,
     );
     confirmDelete = false;
-    onDeleted(res.deleted);
+    if (path === item.path) onDeleted(res.deleted);
+    else if (detail) {
+      // One version of a stack: the viewer stays on the picture, the gallery counts again.
+      detail = { ...detail, stack: detail.stack.filter((v) => !res.deleted.includes(v.path)) };
+      version = undefined;
+      onStacked();
+    }
   } catch (e) {
     error = (e as Error).message;
   } finally {
@@ -212,13 +225,13 @@ async function stackAction(action: "cover" | "unstack") {
     </div>
     <div class="actions">
       {#if live}
-        <button class="pill" class:on={playingLive} aria-pressed={playingLive} onclick={() => (playingLive = !playingLive)}>
-          <Icon name="live" size={16} /> Live
+        <button class="pill" class:on={playingLive} aria-pressed={playingLive} aria-label="Play the Live Photo" onclick={() => (playingLive = !playingLive)}>
+          <Icon name="live" size={16} /> <span class="label">Live</span>
         </button>
       {/if}
       {#if edited}
-        <button class="pill" class:on={showEdited} aria-pressed={showEdited} onclick={() => (showEdited = !showEdited)}>
-          <Icon name="edit" size={16} /> {showEdited ? "Edited" : "Original"}
+        <button class="pill" class:on={showEdited} aria-pressed={showEdited} aria-label="Show the edited version" onclick={() => (showEdited = !showEdited)}>
+          <Icon name="edit" size={16} /> <span class="label">{showEdited ? "Edited" : "Original"}</span>
         </button>
       {/if}
       <a class="icon-btn" href={fileUrl(library, shown.path, true)} aria-label="Download the original" title="Download the original">
@@ -228,7 +241,7 @@ async function stackAction(action: "cover" | "unstack") {
         <Icon name="info" />
       </button>
       {#if canWrite}
-        <button class="icon-btn" onclick={openDelete} aria-label={hiding ? "Hide" : "Delete"} title={hiding ? "Hide" : "Delete"}>
+        <button class="icon-btn" onclick={openDelete} disabled={!detail} aria-label={hiding ? "Hide" : "Delete"} title={hiding ? "Hide" : "Delete"}>
           <Icon name={hiding ? "close" : "trash"} />
         </button>
       {/if}
@@ -348,12 +361,12 @@ async function stackAction(action: "cover" | "unstack") {
 <Dialog bind:open={confirmDelete} title={hiding ? "Hide this photo?" : "Delete for good?"} width={440}>
   {#if hiding}
     <p>
-      It stays in your folder, untouched; Allod no longer shows it{#if live || edited}, nor its
+      It stays in your folder, untouched; Allod no longer shows it{#if (live || edited) && target === item.path}, nor its
         {live ? "Live Photo video" : "edited version"}{/if}, and leaves it out when it reads the folder again.
     </p>
   {:else}
     <p>
-      The file, its details and its album links are removed from the library{#if live || edited}, together with its
+      The file, its details and its album links are removed from the library{#if (live || edited) && target === item.path}, together with its
         {live ? "Live Photo video" : "edited version"}{/if}. Allod keeps only a fingerprint, so no later import brings it back.
     </p>
   {/if}
@@ -408,8 +421,9 @@ async function stackAction(action: "cover" | "unstack") {
     background: var(--viewer);
     color: #f3ede4;
     display: grid;
-    grid-template-columns: 1fr auto;
-    grid-template-rows: auto 1fr;
+    /* minmax: a big photo must not widen the column past the screen. */
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr);
     animation: fade 0.2s var(--ease);
   }
   @keyframes fade {
@@ -438,6 +452,12 @@ async function stackAction(action: "cover" | "unstack") {
   .when {
     display: grid;
     line-height: 1.25;
+    min-width: 0;
+  }
+  .when strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .when span {
     font-size: 12.5px;
@@ -445,6 +465,7 @@ async function stackAction(action: "cover" | "unstack") {
   }
   .actions {
     margin-left: auto;
+    flex: none;
     display: flex;
     align-items: center;
     gap: 4px;
@@ -463,6 +484,8 @@ async function stackAction(action: "cover" | "unstack") {
     font-size: 12.5px;
     cursor: pointer;
     margin-right: 4px;
+    flex: none;
+    white-space: nowrap;
   }
   .pill.on {
     background: #f3ede4;
@@ -537,9 +560,19 @@ async function stackAction(action: "cover" | "unstack") {
       opacity: 0;
     }
   }
+  @media (max-width: 520px) {
+    header {
+      gap: 6px;
+      padding: 8px;
+    }
+    /* The pills keep their icon; what they say is in their state. */
+    .pill .label {
+      display: none;
+    }
+  }
   @media (max-width: 800px) {
     .viewer {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
     aside {
       position: absolute;
@@ -578,6 +611,7 @@ async function stackAction(action: "cover" | "unstack") {
     gap: 4px;
     justify-items: start;
     font-size: 14px;
+    overflow-wrap: anywhere;
   }
   dd small,
   .prov small {

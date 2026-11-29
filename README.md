@@ -8,9 +8,11 @@ for sync and sharing.</p>
 
 ---
 
-> Allod is early. What works today: importing a Google Photos Takeout into a clean, open photo
-> library; archiving chats from WhatsApp, Telegram, Signal and Threema; and a server with a web
-> app for both, ready for Docker. The plan is in [PLAN.md](PLAN.md). The name may change.
+> Allod is early. What works today: Photos (import a Google Takeout or any photos and videos
+> into a clean, open library, or read a photo folder you already have in place), the Messages
+> archive (WhatsApp, Telegram, Signal and Threema), Files, and a server with a web app for all
+> of them, ready for Docker. Calendar, Contacts, Notes, Documents and Mail are planned. The plan
+> is in [PLAN.md](PLAN.md). The name may change.
 
 An *allod* (allodium) was land held outright, owned in full. Allod applies that idea to your
 data. It gives you the everyday services you rely on, but:
@@ -26,17 +28,22 @@ data. It gives you the everyday services you rely on, but:
 - **Standards at the edges.** Wherever a standard protocol exists (CalDAV, CardDAV, IMAP,
   WebDAV), Allod will speak it, so other clients and services keep working with your data.
 
-| App       | What it is                                                       |
-| --------- | ---------------------------------------------------------------- |
-| Calendar  | Calendars and tasks (`.ics`), served over CalDAV                 |
-| Contacts  | Address book (`.vcf`), served over CardDAV                       |
-| Photos    | Photo and video library, backup from the phone, albums, sharing  |
-| Notes     | Markdown notes                                                   |
-| Documents | Office documents, built on [OpenDocument.core](https://github.com/opendocument-app/OpenDocument.core) |
-| Mail      | An archive of your mailboxes: searchable and restorable. Not a mail server |
-| Messages  | An archive of your chats (WhatsApp, Signal, Telegram, …). Not a messenger |
+| App       | What it is                                                       | Today |
+| --------- | ---------------------------------------------------------------- | ----- |
+| Photos    | Photo and video library, albums; later backup from the phone and sharing | works |
+| Messages  | An archive of your chats (WhatsApp, Signal, Telegram, Threema). Not a messenger | works |
+| Files     | The server's folders as they are: browse, add, tidy up           | works |
+| Calendar  | Calendars and tasks (`.ics`), served over CalDAV                 | planned |
+| Contacts  | Address book (`.vcf`), served over CardDAV                       | planned |
+| Notes     | Markdown notes                                                   | planned |
+| Documents | Office documents, built on [OpenDocument.core](https://github.com/opendocument-app/OpenDocument.core) | planned |
+| Mail      | An archive of your mailboxes: searchable and restorable. Not a mail server | planned |
 
 ## Bring your photos home
+
+The quickest way is the server with its web app (see [Run the server with
+Docker](#run-the-server-with-docker)): drop the Takeout on the import page. The same imports
+also run from the command line:
 
 1. Request a Takeout at [takeout.google.com](https://takeout.google.com): "Deselect all", then
    only **Google Photos**, `.zip` or `.tgz`, 50 GB parts. Download all parts when Google's email
@@ -49,6 +56,9 @@ data. It gives you the everyday services you rely on, but:
    corepack enable && pnpm install
    pnpm allod photos import google-takeout ~/Downloads/takeout-*.zip --library ~/Photos
    ```
+
+Not from Google? `pnpm allod photos import files <photos, folders or zips>... --library ~/Photos`
+takes photos and videos as they are; their folders become albums.
 
 What you get:
 
@@ -71,6 +81,20 @@ Photos/
 - Running the import again, or with more parts, is safe: nothing is imported twice.
 - Your backup must keep hard links (rsync `-H`, restic, Borg and Time Machine do).
 
+### Or keep the folder you have
+
+If your photos already live in folders you like, Allod can read them in place instead:
+
+```sh
+pnpm allod photos scan --library ~/allod-photos --folder ~/Pictures
+```
+
+Nothing in `~/Pictures` is renamed or moved, and Allod writes there only to put imports into
+its `Imports/` subfolder. Its folders are the albums. Allod's own data (sidecars, the index)
+stays in `--library`. Deleting a photo only hides it, unless you add `--write`. Run the command
+again without `--folder` to pick up what changed; the server reads its folders again on every
+start.
+
 ## Keep your WhatsApp chats
 
 In WhatsApp, open a chat → Export chat → Include media, and save the `.zip` (iPhone) or the
@@ -80,7 +104,7 @@ In WhatsApp, open a chat → Export chat → Include media, and save the `.zip` 
 pnpm allod messages import whatsapp ~/Downloads/WhatsApp\ Chat*.zip --library ~/Messages --me "Your Name"
 ```
 
-Exports stop at 40,000 messages per chat. For everything, use the backup: on Android, turn
+Exports hold at most 10,000 messages with media (40,000 without). For everything, use the backup: on Android, turn
 on the end-to-end encrypted backup (Chats → Chat backup), note its 64-digit key, and copy the
 phone's `Android/media/com.whatsapp/WhatsApp` folder; on an iPhone, make an unencrypted backup in
 Finder or iTunes. Chats you already imported from exports are merged, not doubled:
@@ -106,22 +130,28 @@ export of the same chat adds only what is new.
 
 `allod serve` runs the server with its web app:
 
-- **Photos:** a timeline of your photos and videos, albums, a viewer that shows where each
-  photo came from.
+- **Photos:** a timeline of your photos and videos, albums, tags, stacks (versions of one
+  picture kept together), a viewer that shows where each photo came from, and "Needs you" for
+  what Allod isn't sure of.
 - **Messages:** your chats from every service, one conversation even when it spans WhatsApp
   and Signal.
-- **Files:** your own folder, folders an admin gives you, and your photo folders, to browse and
-  add to.
+- **Files:** your own folder, folders an admin gives you, and the folders of your Photos
+  libraries, to browse, add to and tidy up.
 - **Import:** drop anything in (photos, folders, zips, a Takeout, chat exports and backups) and
   it works out what it is; admins can also pick from the server's folders.
 - **Admin:** users, quotas, shared libraries and folders.
 
-The first visit asks for a setup code the server prints in its log. The web app needs the server and an account, even on one
-computer; the files stay usable without either.
+Install it on a phone or computer like an app: in Chrome or Edge, use the install button in the
+address bar (or "Allod on this device" under your name); on an iPhone, Share → Add to Home
+Screen. It then opens in its own window; your photos and files still come from your server.
+
+The first visit asks for a setup code that the server prints in its log. The web app needs the
+server and an account, even on one computer; the files stay usable without either.
 
 ```sh
 pnpm build                              # builds the web app once
 pnpm allod serve --data ~/allod/data    # then open http://localhost:8080; accounts go to ~/allod/config
+pnpm allod users add anna --admin --data ~/allod/data   # or add users from the command line
 ```
 
 Video previews need `ffmpeg`, iPhone photos (HEIC) `heif-convert` (or `sips` on a Mac); the
@@ -136,7 +166,7 @@ With [`compose.yaml`](compose.yaml):
 mkdir -p data config import && sudo chown 1000:1000 data config   # the container runs as uid 1000
 docker compose up -d                                 # the web app on http://<server>:8080
 docker compose logs allod | grep code                # the setup code for the first admin
-cp ~/Downloads/takeout-*.zip import/                 # then Import → From the server, as admin
+cp ~/Downloads/takeout-*.zip import/                 # then Import → From the server's folders, as admin
 ```
 
 - **Your data** is in `data/users/<name>/`, as plain files; shared libraries wherever an admin
@@ -144,20 +174,22 @@ cp ~/Downloads/takeout-*.zip import/                 # then Import → From the 
 - **The server's configuration** (accounts with password hashes, sessions, import jobs,
   settings) is in `config/`, kept apart. Back it up too, but don't hand it on.
 - **Backups** must keep hard links (albums): rsync `-H`, restic, Borg and Time Machine do.
-- **Time zone:** set `TZ` in `compose.yaml` before the first import. New libraries read photo
-  and WhatsApp times without a zone in it.
+- **Time zone:** set `TZ` in `compose.yaml` before the first import. New libraries use it for
+  photo and WhatsApp times that carry no zone.
 - **Import folders:** `import/` is offered to admins in the web app. Admin → Server can change
   the list; once saved there, it replaces `ALLOD_IMPORT`.
-- **Photo folders you already have** can be read in place (Admin → Libraries → An existing photo
-  folder): nothing in them is renamed or moved, their folders are the albums, and imports go to
-  an `Imports/` subfolder. Mount them into the container, read-only if Allod shouldn't add
-  anything (`- /srv/photos:/photos:ro`).
+- **Photo folders you already have** can be read in place: mount them into the container
+  (`- /srv/photos:/photos` in `compose.yaml`, with `:ro` if Allod shouldn't add anything), then
+  in Admin → Libraries create a library (or edit one) and fill in "An existing photo folder".
+  Nothing in it is renamed or moved, its folders are the albums, and imports go to its
+  `Imports/` subfolder. Allod's own data stays in the library's folder.
 - **Who owns the files.** A mounted folder keeps the owners and permissions it has on the server;
   Docker can't map them per volume. So pick how Allod runs:
   - *As one user* (default uid 1000, or `PUID`/`PGID` with `user: "0:0"`): what it writes belongs
-    to that user. Simple when one person's photos are involved.
-  - *As root* (`user: "0:0"` without `PUID`): files Allod adds to a folder read in place take that
-    folder's owner and group, so every user's folder stays theirs, whatever their uid.
+    to that user. Simple when one person's photos are involved. With `PUID`, Allod gives `/data`
+    and `/config` to that user on start; your mounted folders are left as they are.
+  - *As root* (`user: "0:0"` without `PUID`): files Allod adds to a folder read in place or a Files
+    folder take that folder's owner and group, so every user's folder stays theirs, whatever their uid.
   - *As a service account sharing a group* with the folders' owners: `group_add: ["<gid>"]` and
     `UMASK: "002"`, with the folders group-writable and setgid (`chmod -R g+rwX` and
     `find … -type d -exec chmod g+s {} +` on the server). New files keep the folder's group and

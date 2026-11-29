@@ -218,6 +218,36 @@ describe("versions of one picture", () => {
     expect(library.items({ primaryOnly: true }).map((i) => i.path)).toEqual([q?.a]);
     expect(library.item(q?.a as string)?.stack).toBeUndefined();
   });
+
+  it("gives a better copy the worse one's place in its stack", async () => {
+    await add("twin", "camera-roll");
+    await add("original", "phone");
+    const [q] = library.questions().duplicates;
+    await library.answerDuplicate(q?.key as string, "stack");
+    const mono = await add("mono", "phone");
+    const cover = library.stackOf(library.item(mono?.path as string) as never)[0]?.path;
+    const colour = [q?.a, q?.b].find((p) => p !== cover);
+    // The keeper a single photo, the worse copy the cover of a stack.
+    await library.unstack(colour as string);
+    expect(library.stackOf(library.item(mono?.path as string) as never)).toHaveLength(2);
+    await library.supersede(cover as string, colour as string);
+    const shown = library.items({ primaryOnly: true });
+    expect(shown.map((i) => [i.path, i.stackSize])).toEqual([[colour, 2]]);
+  });
+
+  it("keeps a stack in the gallery when its cover's file is gone", async () => {
+    await add("twin", "camera-roll");
+    await add("original", "phone");
+    const [q] = library.questions().duplicates;
+    await library.answerDuplicate(q?.key as string, "stack");
+    const cover = library.items({ primaryOnly: true })[0]?.path as string;
+    await rm(join(root, cover));
+    await rm(join(root, ".allod", "index.sqlite"));
+    await library.rebuildIndex();
+    expect(library.items({ primaryOnly: true }).map((i) => i.path)).toEqual([
+      cover === q?.a ? q?.b : q?.a,
+    ]);
+  });
 });
 
 describe("tags", () => {

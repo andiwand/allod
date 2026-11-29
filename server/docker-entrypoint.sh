@@ -18,4 +18,7 @@ if [ "$(id -u)" = "0" ] && [ -n "${PUID:-}" ]; then
   extra=$(id -G | tr ' ' '\n' | grep -vx 0 | grep -vx "$gid" | paste -sd, -)
   exec setpriv --reuid="$PUID" --regid="$gid" --groups="$gid${extra:+,$extra}" -- "$@"
 fi
+if [ "$(id -u)" != "0" ] && [ -n "${PUID:-}" ] && [ "$(id -u)" != "$PUID" ]; then
+  echo "PUID=$PUID is ignored: the container runs as uid $(id -u). Start it as root (user: \"0:0\") for PUID to work." >&2
+fi
 exec "$@"

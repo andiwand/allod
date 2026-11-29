@@ -20,7 +20,13 @@ let dialog: HTMLDialogElement | undefined = $state();
 
 $effect(() => {
   if (!dialog) return;
-  if (open && !dialog.open) dialog.showModal();
+  if (open && !dialog.open) {
+    dialog.showModal();
+    // Straight into the first field, if there is one.
+    dialog
+      .querySelector<HTMLElement>(".body :is(input:not([type=hidden]), select, textarea)")
+      ?.focus();
+  }
   if (!open && dialog.open) dialog.close();
 });
 </script>
@@ -92,6 +98,8 @@ $effect(() => {
     padding: 12px 24px 20px;
     overflow: auto;
     display: grid;
+    /* Long names inside shrink to the dialog, not widen it. */
+    grid-template-columns: minmax(0, 1fr);
     gap: 16px;
   }
   footer {

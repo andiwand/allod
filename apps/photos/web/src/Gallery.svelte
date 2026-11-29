@@ -13,7 +13,6 @@ let {
   tag,
   years = [],
   canWrite = false,
-  hides,
   onChange,
 }: {
   library: number;
@@ -22,7 +21,6 @@ let {
   tag?: string;
   years?: { year: number; count: number }[];
   canWrite?: boolean;
-  hides?: (path: string) => boolean;
   onChange?: () => void;
 } = $props();
 
@@ -57,7 +55,7 @@ async function load(reset = false, before?: number) {
     items = reset ? res.items : [...items, ...res.items];
     done = res.items.length < PAGE;
   } catch (e) {
-    error = (e as Error).message;
+    if (gen === generation) error = (e as Error).message;
   } finally {
     if (gen === generation) loading = false;
   }
@@ -94,7 +92,12 @@ const groups = $derived.by(() => {
   const out: { key: string; label: string; rows: Row[]; count: number }[] = [];
   if (width === 0) return out;
   let current:
-    | { key: string; label: string; entries: { item: GalleryItem; index: number }[] }
+    | {
+        key: string;
+        day: string;
+        label: string;
+        entries: { item: GalleryItem; index: number }[];
+      }
     | undefined;
   const flush = () => {
     if (current) {
@@ -107,10 +110,16 @@ const groups = $derived.by(() => {
     }
   };
   items.forEach((item, index) => {
-    const key = item.taken ? item.taken.slice(0, 10) : "none";
-    if (!current || current.key !== key) {
+    const day = item.taken ? item.taken.slice(0, 10) : "none";
+    if (current?.day !== day) {
       flush();
-      current = { key, label: item.taken ? formatDay(item.taken) : "No date", entries: [] };
+      // A day can come back (times from other time zones sort between): the key stays unique.
+      current = {
+        key: `${day}@${index}`,
+        day,
+        label: item.taken ? formatDay(item.taken) : "No date",
+        entries: [],
+      };
     }
     current.entries.push({ item, index });
   });
@@ -193,7 +202,6 @@ function removed(paths: string[]) {
     more={!done}
     bind:index={open}
     {canWrite}
-    {...hides ? { hides } : {}}
     onClose={() => (open = null)}
     onDeleted={removed}
     onStacked={() => {
@@ -207,12 +215,6 @@ function removed(paths: string[]) {
 <style>
   .gallery {
     position: relative;
-    padding-right: 54px;
-  }
-  @media (max-width: 700px) {
-    .gallery {
-      padding-right: 0;
-    }
   }
   section {
     margin-bottom: 18px;

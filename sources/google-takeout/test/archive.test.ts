@@ -1,6 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { entryPath } from "@allod/archive";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { openPart } from "../src/index.ts";
 import { type TakeoutFiles, writeTgz, writeZip } from "./fixtures.ts";
@@ -44,6 +45,28 @@ describe("archives", () => {
       expect(seen[2]).toEqual(["b/3.jpg", 10]);
     });
   }
+
+  for (const kind of ["zip", "tgz"] as const) {
+    it(`ends with the visitor's error (.${kind})`, async () => {
+      const path = join(work, `fails.${kind}`);
+      await (kind === "zip" ? writeZip : writeTgz)(files, path);
+      const part = await openPart(path);
+      await expect(
+        part.forEach(async (_e, open) => {
+          open();
+          throw new Error("stop");
+        }),
+      ).rejects.toThrow("stop");
+    });
+  }
+
+  it("keeps tar entries inside the part", () => {
+    expect(entryPath("./a/b.jpg")).toBe("a/b.jpg");
+    expect(entryPath("a//./b.jpg")).toBe("a/b.jpg");
+    for (const bad of ["../x.jpg", "a/../../x", "/etc/passwd", "C:/x", "."]) {
+      expect(entryPath(bad)).toBeUndefined();
+    }
+  });
 
   it("fails on a broken .tgz instead of stopping quietly", async () => {
     const path = join(work, "broken.tgz");

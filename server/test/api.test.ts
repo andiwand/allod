@@ -737,6 +737,84 @@ describe("files", () => {
   });
 });
 
+describe("files: quotas and names", () => {
+  it("counts what others put into someone's own folder against that person's quota", async () => {
+    const annaFiles = (
+      (await anna.call("GET", "/api/files")).data.places as { id: number; name: string }[]
+    ).find((p) => p.name === "My files")?.id as number;
+    const me = (await admin.call("GET", "/api/me")).data.user as { id: number };
+    await admin.call("PUT", `/api/admin/libraries/${annaFiles}/members`, {
+      userId: me.id,
+      role: "write",
+    });
+    // Anna may use 50 kB; the admin has no quota of their own.
+    const bytes = new Uint8Array(60_000);
+    const up = (await admin.call("POST", "/api/uploads", { name: "big.bin", size: bytes.length }))
+      .data.upload as { id: string };
+    await admin.call("PUT", `/api/uploads/${up.id}`, bytes, {
+      "content-range": `bytes 0-${bytes.length - 1}/${bytes.length}`,
+    });
+    const put = await admin.call("POST", `/api/files/${annaFiles}/upload`, {
+      path: "",
+      uploads: [up.id],
+    });
+    expect(put.status).toBe(507);
+    expect(put.data.error).toMatch(/quota/);
+    await admin.call("DELETE", `/api/uploads/${up.id}`);
+    await admin.call("PUT", `/api/admin/libraries/${annaFiles}/members`, {
+      userId: me.id,
+      role: null,
+    });
+  });
+
+  it("downloads files with any name", async () => {
+    const own = (
+      (await admin.call("GET", "/api/files")).data.places as { id: number; name: string }[]
+    ).find((p) => p.name === "My files")?.id as number;
+    const bytes = Buffer.from("<script>alert(1)</script>");
+    const up = (
+      await admin.call("POST", "/api/uploads", { name: "it's (1).html", size: bytes.length })
+    ).data.upload as { id: string };
+    await admin.call("PUT", `/api/uploads/${up.id}`, new Uint8Array(bytes), {
+      "content-range": `bytes 0-${bytes.length - 1}/${bytes.length}`,
+    });
+    const put = await admin.call("POST", `/api/files/${own}/upload`, { uploads: [up.id] });
+    const path = (put.data.paths as string[])[0] as string;
+    const file = await admin.call("GET", `/api/files/${own}/file?path=${encodeURIComponent(path)}`);
+    expect(file.headers.get("content-disposition")).toBe(
+      "attachment; filename*=UTF-8''it%27s%20%281%29.html",
+    );
+    expect(file.headers.get("content-security-policy")).toContain("sandbox");
+  });
+});
+
+describe("folders read in place: where they may be", () => {
+  it("refuses folders that overlap the library or Allod's own folders", async () => {
+    const { photos } = await libraries(anna);
+    const annaPhotos = (
+      (await admin.call("GET", "/api/admin/libraries")).data.libraries as {
+        id: number;
+        path: string;
+      }[]
+    ).find((l) => l.id === photos)?.path as string;
+    await mkdir(join(work, "wrap", "lib"), { recursive: true });
+    for (const [path, folder, error] of [
+      [join(work, "data", "x1"), annaPhotos, /overlaps the library/],
+      [join(work, "lib-x2"), join(work, "data"), /overlaps|whole data/],
+      [join(work, "wrap", "lib"), join(work, "wrap"), /inside each other/],
+    ] as const) {
+      const made = await admin.call("POST", "/api/admin/libraries", {
+        app: "photos",
+        name: "Nope",
+        path,
+        inPlace: { folder },
+      });
+      expect(made.status).toBe(400);
+      expect(made.data.error).toMatch(error);
+    }
+  });
+});
+
 describe("tags and questions", () => {
   it("tags photos on request, asks about unsure tags, and keeps the answers", async () => {
     const { photos } = await libraries(admin);
@@ -965,6 +1043,35 @@ describe("hardening", () => {
     await second.idle();
     expect(second.state.job(job.id)).toMatchObject({ status: "failed" });
     expect(second.state.job(job.id)?.error).toMatch(/start it again/);
+    await second.close();
+  });
+
+  it("clears scratch space left by a stop, but keeps what queued jobs still need", async () => {
+    const dataDir = join(work, "scratch");
+    const first = new Context({ dataDir, runJobs: false, log: () => {} });
+    const user = await first.createUser({ username: "cleo", password: "long enough" });
+    const lib = first.state.librariesFor(user.id).find((l) => l.app === "photos");
+    const stale = join(first.tmpDir(), "unpack-stale");
+    const drop = join(first.tmpDir(), "drop-kept");
+    await mkdir(stale, { recursive: true });
+    await mkdir(join(drop, "Trip"), { recursive: true });
+    const sharp = (await import("sharp")).default;
+    await sharp({ create: { width: 20, height: 20, channels: 3, background: "#357" } })
+      .jpeg()
+      .toFile(join(drop, "Trip", "a.jpg"));
+    const job = first.state.createJob({
+      userId: user.id,
+      libraryId: lib?.id as number,
+      kind: "files",
+      inputs: [join(drop, "Trip")],
+      options: { uploads: [], secrets: [], dropDir: drop },
+    });
+    await first.close();
+    const second = new Context({ dataDir, log: () => {} });
+    await second.idle();
+    expect(existsSync(stale)).toBe(false);
+    expect(second.state.job(job.id)).toMatchObject({ status: "done", summary: { added: 1 } });
+    expect(existsSync(drop)).toBe(false);
     await second.close();
   });
 

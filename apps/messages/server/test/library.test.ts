@@ -131,6 +131,61 @@ describe("the archive", () => {
     expect(await tmpFiles(library)).toEqual([]);
   });
 
+  it("lets a known message gain the reply it lacked", async () => {
+    const library = await archive("reply");
+    const chat = { service: "test", title: "Dana" };
+    await library.importChat(
+      chat,
+      [text("a", "2024-05-01T10:00:00Z"), text("b", "2024-05-01T10:01:00Z")],
+      "export",
+    );
+    const r = await library.importChat(
+      chat,
+      [text("b", "2024-05-01T10:01:00Z", { replyTo: "a", text: "changed" })],
+      "backup",
+    );
+    expect(r).toMatchObject({ added: 0, existing: 1 });
+    const [, b] = await library.chatMessages("test/Dana");
+    expect(b).toMatchObject({ id: "b", text: "b", replyTo: "a" });
+  });
+
+  it("finds its folder again after an import that failed half way", async () => {
+    const library = await archive("failed");
+    const chat = { service: "test", title: "Emil" };
+    const photo = await stage(library, "photo");
+    await rm(photo.path);
+    await expect(
+      library.importChat(
+        chat,
+        [
+          text("a", "2024-05-01T10:00:00Z", {
+            attachments: [{ name: "p.jpg", file: photo, kind: "image" }],
+          }),
+        ],
+        "test",
+      ),
+    ).rejects.toThrow();
+    await library.importChat(chat, [text("a", "2024-05-01T10:00:00Z")], "test");
+    expect(await readdir(join(library.root, "test"))).toEqual(["Emil"]);
+  });
+
+  it("tells which messages a new import can't change", async () => {
+    const library = await archive("complete");
+    const chat = { service: "test", title: "Finn", id: "finn" };
+    await library.importChat(
+      chat,
+      [
+        text("a", "2024-05-01T10:00:00Z"),
+        text("b", "2024-05-01T10:01:00Z", { omitted: true }),
+        text("c", "2024-05-01T10:02:00Z"),
+      ],
+      "test",
+    );
+    await library.deleteMessages("test/Finn", ["c"]);
+    const complete = await library.complete(chat);
+    expect(["a", "b", "c", "d"].map(complete)).toEqual([true, false, true, false]);
+  });
+
   it("keeps media another message still shows when deleting", async () => {
     const library = await archive("delete");
     const chat = { service: "test", title: "Cleo" };

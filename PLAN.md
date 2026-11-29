@@ -1,7 +1,7 @@
 # Plan
 
 The idea, its borders, the technology we suggest, and an order of work. Written on 2026-11-22
-from the first design discussion, updated on 2026-11-29 (Photos first, sources, layout).
+from the first design discussion, updated on 2026-11-29 (Photos first, sources, layout, folders read in place, Files).
 Everything here can still change, the name too.
 
 ## The idea
@@ -132,12 +132,14 @@ Details in [`spec/photos.md`](spec/photos.md).
 - Metadata that is not in the file (albums, descriptions, the original name, where it came from)
   goes into an XMP sidecar next to it (`<file>.xmp`).
 - Live Photos, RAW+JPEG and edited versions keep one shared base name.
+- **Stacks:** versions of one picture (a colour photo and its black and white edit, two crops)
+  stay together, one of them in the gallery. Built 2026-11-29, see "Stacks" in `spec/photos.md`.
 - **Or the user's own folder, read in place:** a library can show an existing photo folder as
   it is (its folders are the albums, imports go to a subfolder, Allod's notes stay outside it).
   Built 2026-11-29, see "A folder read in place" in `spec/photos.md`.
 - **No false dates.** Every capture time has a confidence. Upload or copy times are never
-  taken as capture times; such files go to `library/undated/` and a "Fix dates" view on the
-  website instead of piling up on one day in the timeline.
+  taken as capture times; such files go to `library/undated/` instead of piling up on one day
+  in the timeline. A "Fix dates" view on the website is planned.
 - **Own photos apart from received media.** Each file gets an origin (camera, messenger,
   screenshot, download). Rules decide where each goes: by default WhatsApp and Telegram media
   and downloads land in `received/`, outside the timeline, to keep or delete. The Messages
@@ -152,8 +154,8 @@ Details in [`spec/photos.md`](spec/photos.md).
 - **Automatic tags:** phone, camera, people, meme, internet, animal, landscape, …, from
   metadata and a local CLIP model (see "Automatic tags" in `spec/photos.md`). Built 2026-11-29,
   with better copies and the "Needs you" page.
-- Backup from the phone (the hard part on iOS: background limits), albums, a map, timeline,
-  sharing, shared albums.
+- Built: a timeline, albums and a viewer on the website. Planned: backup from the phone (the
+  hard part on iOS: background limits), a map, sharing, shared albums.
 - Search by text ("dog on a beach"), text in images, faces and duplicates, through the model
   slots in "Search and AI".
 - **From Google:** since March 2025 the Google Photos API can't read a user's existing library,
@@ -184,10 +186,11 @@ Details in [`spec/photos.md`](spec/photos.md).
 - Reuse [OpenDocument.core](https://github.com/opendocument-app/OpenDocument.core): it turns
   ODF, OOXML, PDF and more into HTML. It gives Documents its viewer and light editing, and the
   text for search.
-- Documents are plain files in a folder (like a drive). Sync and sharing come from the shared packages and the server.
+- Documents are plain files in a folder (like a drive). Sync and sharing come from the shared
+  packages and the server.
 - **Files** (built 2026-11-29, see [`spec/files.md`](spec/files.md)): folders on the server as
-  they are — each user's own, folders an admin maps to people, and the folders of their Photos
-  libraries — to browse, add to and tidy up. Documents will add viewing and search on top.
+  they are (each user's own, folders an admin maps to people, and the folders of their Photos
+  libraries), to browse, add to and tidy up. Documents will add viewing and search on top.
 - **The same library previews and indexes attachments** in Mail, Messages and Notes. A PDF in a
   2014 email becomes viewable and searchable.
 - Import from Google Drive: Takeout, or continuous through the Drive API while moving (Google
@@ -307,6 +310,7 @@ Allod/                       one folder per app; any of them can be used alone
   photos/albums/<album>/…    hard links into library/
   notes/**/*.md
   documents/**
+  files/**                   a user's own folder in Files (on the server: users/<name>/files/)
   mail/<account>/<folder>/{cur,new}/…eml
   messages/<service>/<chat>/messages.jsonl + media/
   <app>/.allod/              index, thumbnails, sync state (disposable)
@@ -333,7 +337,7 @@ folder of `.ics` files.
 - Speaks the Allod sync protocol plus the standards: CalDAV, CardDAV, WebDAV (documents, notes),
   and serves the web front end.
 - Users and devices, share links, server-to-server sharing. *Built 2026-11-29:* accounts with
-  quotas, each user's own libraries plus shared ones with read/write members, special folders,
+  quotas, each user's own libraries plus shared ones with read/write members, Files places,
   uploads and import jobs on the website (upload, or pick from the server for admins). Accounts,
   jobs and settings are the server's configuration, in their own folder (`ALLOD_CONFIG`), apart
   from the data; user data stays plain files.
@@ -384,7 +388,7 @@ decrypting it on their own devices (client-side, end-to-end). Planned; nothing o
 - **What sealed means:** files and sidecars are stored encrypted (one key per file, wrapped with
   the library's key; names encrypted too). The library key never reaches the server unwrapped:
   it is wrapped with a key derived from the user's passphrase (Argon2id) and with a recovery key
-  the user prints or keeps. Lose both, and the data is gone — said plainly when sealing.
+  the user prints or keeps. Lose both, and the data is gone; Allod says so plainly when sealing.
 - **What moves to the devices:** the server can't look into sealed files, so the clients do what
   it does now: dates, thumbnails, copies and stacks (by keyed hashes, so the server can't tell
   which photos are the same), tags and faces (the local models run on the phone or in the
@@ -396,7 +400,7 @@ decrypting it on their own devices (client-side, end-to-end). Planned; nothing o
   send one that steals the passphrase. The phone and desktop apps don't have that problem
   (their code comes from a store or a signed release); for the browser, a small extension that
   checks the web app against the signed release, or a downloadable web app, closes it.
-- **What the admin still sees:** how much each user stores, how many files, when they change —
+- **What the admin still sees:** how much each user stores, how many files, when they change;
   not what they are. Backups of sealed libraries stay sealed.
 - **Formats:** sealed files are age-encrypted (X25519, ChaCha20-Poly1305), one file per file,
   so that tools outside Allod can open them with the user's key. The spec comes before the code.
@@ -448,27 +452,28 @@ spec/                 ✓ formats and protocols: the contract every part follows
 packages/             ✓ shared code: archive (folder/zip/tgz reader), web-ui (look, client)
 apps/
   photos/
-    server/           the Photos part of the server: intake, layout, search, API (TypeScript)
-    web/              the Photos web UI (TypeScript)
+    server/           ✓ the Photos part of the server: intake, layout, tags, API (TypeScript)
+    web/              ✓ the Photos web UI (TypeScript)
     ios/              the Photos iPhone app (Swift)
     android/          the Photos Android app (Kotlin)
+  messages/           ✓ server/ and web/
+  files/              ✓ server/ and web/: the server's folders as they are
   calendar/           the same shape for every app; each part only once it is needed
   contacts/
   notes/
   documents/
   mail/
-  messages/
 sources/              ✓ one package per source: files, google-takeout, whatsapp, telegram, signal,
                       threema; later google-drive-takeout, google-photos-web, icloud-web, …
 browser-extension/    runs the web sources in the user's browser (TypeScript, Chrome and
                       Firefox); the adapters themselves live in sources/
-server/               the Allod server: hosts the server parts of the enabled apps, users,
-                      devices, sharing, the AI model slots
+server/               ✓ the Allod server: hosts the server parts of the enabled apps, users,
+                      imports, the web app's shell (server/web/); later devices, sharing, the
+                      AI model slots
 desktop/              later: the local server with the web UI in a window
 brand/                ✓ logos, colours, type
-website/              ✓ the project's homepage (GitHub Pages)
+website/              ✓ the project's homepage (GitHub Pages; not the apps' web UI)
 Dockerfile, compose   ✓ the server image (ghcr.io) and how to run it
-website/              the project's homepage (not the apps' web UI)
 ```
 
 - **Workspaces.** All TypeScript (server parts, web UIs, sources, packages, the server) is one
@@ -493,8 +498,9 @@ with its web UI comes first, the phone apps with Photos (step 5), desktop later.
    [`spec/sources.md`](spec/sources.md) (import, pull, push). Drafted; the language is
    TypeScript (see "Technology").
 2. **Photos from Takeout.** A server command that turns a Google Photos Takeout into the
-   configured layout. Useful alone: it gets the library off Google. *Started 2026-11-29:*
-   `allod photos import google-takeout` (see README).
+   configured layout. Useful alone: it gets the library off Google. *Built 2026-11-29:*
+   `allod photos import google-takeout` (see README); since then also plain photos, folders
+   and zips (`allod photos import files`) and folders read in place (`allod photos scan`).
 3. **Photos on the web.** A gallery (timeline, albums, undated, received, viewer with details)
    served by the server, with thumbnails in the cache. *Built 2026-11-29*, together with the
    Messages web app, imports on the website and the admin pages.
@@ -503,8 +509,9 @@ with its web UI comes first, the phone apps with Photos (step 5), desktop later.
    iCloud web).
 5. **Phone app.** Camera-roll backup for iOS and Android as a push source.
 6. **Photo search and review.** Automatic tags (metadata and local models), better copies
-   replacing re-encoded ones, and the "Needs you" page for what Allod isn't sure of; then
-   keyword search over descriptions and places, search by text (image embeddings), OCR, faces.
+   replacing re-encoded ones, stacks, and the "Needs you" page for what Allod isn't sure of
+   (*built 2026-11-29*); then keyword search over descriptions and places, search by text
+   (image embeddings), OCR, faces.
 7. **Mail archive**, on the same source model (IMAP with IDLE, Gmail), with keyword and meaning
    search from the start. The second app, so also: search across apps, asking questions (LLM
    slot) and the MCP server.
@@ -512,10 +519,11 @@ with its web UI comes first, the phone apps with Photos (step 5), desktop later.
    and a good test of "one app alone".
 9. **Notes.** Small, and the first app where conflicts matter.
 10. **Messages archive.** One service at a time, starting with what has an official export.
-    *Started 2026-11-29:* WhatsApp chat exports, Telegram, Signal Desktop, Threema, the web app
-    with conversations across services. Next: WhatsApp's full backups; voice messages get
-    transcribed.
-11. **Documents.** Wrap OpenDocument.core as an app with a file browser, sync and sharing.
+    *Started 2026-11-29:* WhatsApp chat exports and full backups, Telegram, Signal Desktop,
+    Threema, the web app with conversations across services. Next: voice messages get
+    transcribed; Signal's Android backup, iMessage.
+11. **Documents.** Wrap OpenDocument.core as an app on top of Files (built 2026-11-29), with
+    sync and sharing.
 
 ## Directions for later
 

@@ -124,6 +124,7 @@ export function sendJson(res: ServerResponse, status: number, body: unknown): vo
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  ".webmanifest": "application/manifest+json",
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
@@ -194,7 +195,12 @@ export async function sendFile(
     if (!INLINE.test(type)) download ??= basename(path);
   }
   if (download) {
-    headers["content-disposition"] = `attachment; filename*=UTF-8''${encodeURIComponent(download)}`;
+    // RFC 5987: encodeURIComponent leaves ' ( ) * as they are, which a header value can't have.
+    const name = encodeURIComponent(download).replace(
+      /['()*]/g,
+      (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+    headers["content-disposition"] = `attachment; filename*=UTF-8''${name}`;
   }
   if (req.raw.headers["if-none-match"] === etag) {
     req.res.writeHead(304, headers);

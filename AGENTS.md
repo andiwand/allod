@@ -8,8 +8,9 @@ Orientation for agents: what this is, the rules, and the conventions. The plan i
 Allod is a set of open-source, local-first apps that replace everyday Google services: Calendar
 (with tasks), Contacts, Photos, Notes, Documents, and two archives, Mail and Messages. Every app
 works offline on one device with no account; a self-hosted server adds sync and sharing. The
-project is early: Photos (Takeout import, web gallery), the Messages archive (WhatsApp,
-Telegram, Signal, Threema) and the server with its web app exist. MIT licence. The name may
+project is early: Photos (Takeout and plain-file imports, folders read in place, tags, stacks,
+the web gallery), the Messages archive (WhatsApp, Telegram, Signal, Threema), Files (the
+server's folders as they are) and the server with its web app exist. MIT licence. The name may
 change.
 
 The first app is Photos: its server part and web UI in TypeScript, phone apps in Swift and

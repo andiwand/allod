@@ -268,11 +268,14 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   router.get("/api/photos/:id/item", async (req) => {
     const { photos: library } = await photos(req);
     const item = itemOrThrow(library, pathParam(req));
+    const record = await library.record(item.path);
     return {
       item,
-      record: await library.record(item.path),
+      record,
       pair: library.pairOf(item),
       stack: library.stackOf(item),
+      // False in a folder read in place where Allod may not change files: deleting only hides.
+      writable: library.writable(item.path, record),
     };
   });
 
@@ -641,18 +644,27 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   /** Finished uploads into a folder, keeping the folders they were dropped with. */
   router.post("/api/files/:id/upload", async (req) => {
     const user = userOf(req);
-    const { space, changed } = await place(req);
+    const { space, changed, owner } = await place(req);
     const body = await readJson<{ path?: string; uploads?: string[] }>(req);
+    const uploads = [...new Set(strings(body.uploads))].map((id) => {
+      const upload = ctx.state.upload(id);
+      if (!upload || upload.userId !== user.id) throw new HttpError(404, "no such upload");
+      if (upload.received < upload.size)
+        throw new HttpError(409, `${upload.name} is still uploading`);
+      return upload;
+    });
+    // Into someone else's own folder, it counts against their quota.
+    if (owner && owner.id !== user.id && space.writable)
+      await ctx.checkQuota(
+        owner,
+        uploads.reduce((n, u) => n + u.size, 0),
+      );
     const placed: string[] = [];
     try {
-      for (const id of strings(body.uploads)) {
-        const upload = ctx.state.upload(id);
-        if (!upload || upload.userId !== user.id) throw new HttpError(404, "no such upload");
-        if (upload.received < upload.size)
-          throw new HttpError(409, `${upload.name} is still uploading`);
+      for (const upload of uploads) {
         const rel = relative(ctx.uploadRoot(upload), upload.path).split(sep).join("/");
         placed.push(await files(() => space.put(upload.path, String(body.path ?? ""), rel)));
-        await ctx.deleteUpload(id);
+        await ctx.deleteUpload(upload.id);
       }
     } finally {
       if (placed.length) changed();

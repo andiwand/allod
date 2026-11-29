@@ -95,6 +95,9 @@ describe("a folder read in place", () => {
     ).toEqual(["live-video", "original"]);
     const s = library.summary();
     expect(s.albums.map((a) => a.name).sort()).toEqual(["Garden", "Trips/Italy"]);
+    expect(s.albums.find((a) => a.name === "Trips/Italy")?.cover).toBe(
+      "folder/Trips/Italy/IMG_1.jpg",
+    );
     expect(s.inPlace).toMatchObject({ folder, imports: "Imports", write: false });
     // Undated photos stay where they are, and show as undated.
     expect(library.items({ area: "undated" }).map((i) => i.path)).toEqual([
@@ -165,10 +168,78 @@ describe("a folder read in place", () => {
     await library.answerTag("folder/Garden/DCIM/rose.jpg", "plant", true);
     await rename(join(folder, "Garden"), join(folder, "Flowers"));
     const summary = await library.scanFolder();
-    expect(summary).toMatchObject({ moved: 1, gone: 1, added: 0 });
+    expect(summary).toMatchObject({ moved: 1, gone: 0, added: 0 });
     const rose = await library.record("folder/Flowers/DCIM/rose.jpg");
     expect(rose.tags).toContain("plant");
     expect(rose.albums).toEqual(["Flowers"]);
+  });
+
+  it("reads a file edited in place again, keeping what the user said", async () => {
+    await library.scanFolder();
+    const path = "folder/2023/2023-08/beach.jpg";
+    await library.answerTag(path, "landscape", true);
+    const before = library.item(path)?.sha256;
+    await photo(join(folder, "2023", "2023-08", "beach.jpg"), 7, "2023:08:10 10:00:00");
+    expect(await library.scanFolder()).toMatchObject({ changed: 1, added: 0, gone: 0 });
+    const item = library.item(path);
+    expect(item?.sha256).not.toBe(before);
+    expect(item?.tags).toContain("landscape");
+    expect(library.stats().files).toBe(4);
+  });
+
+  it("keeps a user's own files in the imports folder, unless allowed", async () => {
+    await photo(join(folder, "Imports", "mine.jpg"), 4, "2022:01:01 12:00:00");
+    await library.scanFolder();
+    await library.delete("folder/Imports/mine.jpg");
+    expect(await tree(folder)).toContain("Imports/mine.jpg");
+    expect(library.item("folder/Imports/mine.jpg")).toBeUndefined();
+  });
+
+  it("keeps a stack in the gallery when its cover is gone from the folder", async () => {
+    await library.scanFolder();
+    await library.stack(["folder/Garden/DCIM/rose.jpg"], "folder/2023/2023-08/beach.jpg");
+    expect(library.items({ primaryOnly: true })).toHaveLength(2);
+    await rm(join(folder, "2023"), { recursive: true });
+    expect(await library.scanFolder()).toMatchObject({ gone: 1 });
+    expect(library.items({ primaryOnly: true }).map((i) => i.path)).toContain(
+      "folder/Garden/DCIM/rose.jpg",
+    );
+    // Moved, a version stays in its stack.
+    await library.stack(["folder/Garden/DCIM/rose.jpg"], "folder/Trips/Italy/IMG_1.jpg");
+    await rename(join(folder, "Garden"), join(folder, "Flowers"));
+    expect(await library.scanFolder()).toMatchObject({ moved: 1, gone: 0 });
+    expect(library.item("folder/Flowers/DCIM/rose.jpg")?.stack).toBe(
+      library.item("folder/Trips/Italy/IMG_1.jpg")?.sha256,
+    );
+  });
+
+  it("keeps a moved file's albums from imports", async () => {
+    await library.scanFolder();
+    const staged = await library.stage(
+      Readable.from([await readFile(join(folder, "Garden", "DCIM", "rose.jpg"))]),
+    );
+    await library.ingest(
+      {
+        members: [
+          {
+            role: "original",
+            file: staged,
+            hints: { originalName: "rose.jpg", albums: [{ path: "Roses" }] },
+          },
+        ],
+      },
+      "google-takeout",
+    );
+    expect((await library.record("folder/Garden/DCIM/rose.jpg")).albums).toEqual([
+      "Garden",
+      "Roses",
+    ]);
+    await rename(join(folder, "Garden"), join(folder, "Flowers"));
+    await library.scanFolder();
+    expect((await library.record("folder/Flowers/DCIM/rose.jpg")).albums.sort()).toEqual([
+      "Flowers",
+      "Roses",
+    ]);
   });
 
   it("rebuilds its index from the sidecars, and leaves everything alone when the drive is gone", async () => {

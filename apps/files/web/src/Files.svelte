@@ -53,7 +53,7 @@ let {
   navigate,
 }: { placeId?: string; path?: string; navigate: (path: string) => void } = $props();
 
-let places: Place[] = $state([]);
+let places: Place[] | undefined = $state();
 let entries: Entry[] | undefined = $state();
 let writable = $state(false);
 let error = $state("");
@@ -66,6 +66,14 @@ let newName = $state("");
 let removing: Entry | undefined = $state();
 let making = $state(false);
 let folderName = $state("");
+let moving: Entry | undefined = $state();
+let moveTo = $state("");
+let moveDirs: Entry[] | undefined = $state();
+/** A folder (its path) something is dragged over, to move it there. */
+let over: string | undefined = $state();
+let previewClose: HTMLButtonElement | undefined = $state();
+/** Where focus was before the preview, to go back to. */
+let previewFrom: HTMLElement | null = null;
 
 function load(key: string): string | null {
   try {
@@ -80,7 +88,7 @@ function save(key: string, value: string) {
   } catch {}
 }
 
-const place = $derived(places.find((p) => String(p.id) === placeId) ?? places[0]);
+const place = $derived(places?.find((p) => String(p.id) === placeId) ?? places?.[0]);
 const crumbs = $derived(path.split("/").filter(Boolean));
 const base = $derived(place ? `/files/${place.id}` : "/files");
 const at = (p: string) => `${base}${p ? `/${p.split("/").map(encodeURIComponent).join("/")}` : ""}`;
@@ -100,6 +108,7 @@ async function loadPlaces() {
   try {
     places = (await get<{ places: Place[] }>("/api/files")).places;
   } catch (e) {
+    places = [];
     error = (e as Error).message;
   }
 }
@@ -118,6 +127,7 @@ async function refresh() {
     writable = res.writable;
     error = "";
   } catch (e) {
+    if (id !== place?.id || at !== path) return;
     entries = [];
     error = (e as Error).message;
   }
@@ -132,9 +142,20 @@ $effect(() => {
 
 function open(e: Entry) {
   if (e.dir) navigate(at(e.path));
-  else if (isImage(e) || isVideo(e)) preview = e;
-  else window.open(fileUrl(e), "_blank", "noopener");
+  else if (isImage(e) || isVideo(e)) {
+    previewFrom = document.activeElement as HTMLElement | null;
+    preview = e;
+  } else window.open(fileUrl(e), "_blank", "noopener");
 }
+
+function closePreview() {
+  preview = undefined;
+  previewFrom?.focus();
+}
+
+$effect(() => {
+  previewClose?.focus();
+});
 
 // ---------- adding ----------
 
@@ -170,9 +191,8 @@ function pump() {
 }
 
 async function send(item: Sending) {
-  const update = (patch: Partial<Sending>) => {
-    sending = sending.map((s) => (s.key === item.key ? { ...s, ...patch } : s));
-  };
+  // `item` is the list's own (reactive) entry: changing it changes only its row.
+  const update = (patch: Partial<Sending>) => Object.assign(item, patch);
   const controller = new AbortController();
   controllers.set(item.key, controller);
   let info: UploadInfo | undefined;
@@ -193,15 +213,18 @@ async function send(item: Sending) {
   }
 }
 
-const active = $derived(sending.filter((s) => !s.done || s.error));
+const active = $derived(sending.filter((s) => !s.done));
 const total = $derived(sending.reduce((n, s) => n + s.file.size, 0));
 const sent = $derived(sending.reduce((n, s) => n + s.received, 0));
 const failed = $derived(sending.filter((s) => s.error));
 
+/** Files from outside the browser, not a row of this page being moved. */
+const outside = (e: DragEvent) => writable && !!e.dataTransfer?.types.includes("Files");
+
 function onDrop(e: DragEvent) {
   e.preventDefault();
   dragging = 0;
-  if (!writable || !e.dataTransfer) return;
+  if (!outside(e) || !e.dataTransfer) return;
   droppedFiles(e.dataTransfer).then(add, (err: Error) => (error = err.message));
 }
 
@@ -230,6 +253,74 @@ async function rename() {
   }
 }
 
+// ---------- moving ----------
+
+const parentOf = (p: string) => p.split("/").slice(0, -1).join("/");
+/** Not where it is already, and a folder not into itself. */
+const canMove = (e: Entry | undefined, to: string) =>
+  !!e && to !== parentOf(e.path) && to !== e.path && !to.startsWith(`${e.path}/`);
+
+async function move(e: Entry, to: string) {
+  if (!place || !canMove(e, to)) return;
+  try {
+    await post(`/api/files/${place.id}/move`, { path: e.path, to, name: e.name });
+    moving = undefined;
+    await refresh();
+  } catch (err) {
+    error = (err as Error).message;
+  }
+}
+
+async function browseMove(to: string) {
+  const id = place?.id;
+  moveTo = to;
+  moveDirs = undefined;
+  try {
+    const res = await get<{ entries: Entry[] }>(`/api/files/${id}/list${qs({ path: to })}`);
+    if (moveTo === to) moveDirs = res.entries.filter((e) => e.dir);
+  } catch (err) {
+    error = (err as Error).message;
+    moveDirs = [];
+  }
+}
+
+function startMove(e: Entry) {
+  error = "";
+  moving = e;
+  browseMove(parentOf(e.path));
+}
+
+// Dragging a row onto a folder (or a folder above, in the path) moves it there.
+let dragged: Entry | undefined;
+function dragStart(ev: DragEvent, e: Entry) {
+  if (!writable || !ev.dataTransfer) return;
+  dragged = e;
+  ev.dataTransfer.effectAllowed = "move";
+  ev.dataTransfer.setData("text/plain", e.name);
+}
+const dropOn = (to: string) => ({
+  ondragover: (ev: DragEvent) => {
+    if (!canMove(dragged, to)) return;
+    ev.preventDefault();
+    over = to;
+  },
+  ondragleave: () => {
+    if (over === to) over = undefined;
+  },
+  ondrop: (ev: DragEvent) => {
+    const e = dragged;
+    if (!e || !canMove(e, to)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    over = undefined;
+    move(e, to);
+  },
+});
+function dragEnd() {
+  dragged = undefined;
+  over = undefined;
+}
+
 async function remove() {
   if (!place || !removing) return;
   try {
@@ -240,24 +331,24 @@ async function remove() {
     error = (e as Error).message;
   }
 }
-
-const label = (p: Place) => p.name;
 </script>
+
+<svelte:window onkeydown={(e) => preview && e.key === "Escape" && closePreview()} />
 
 <div
   class="page"
   role="region"
   aria-label="Files"
-  ondragenter={(e) => { if (writable) { e.preventDefault(); dragging++; } }}
-  ondragover={(e) => { if (writable) e.preventDefault(); }}
-  ondragleave={() => (dragging = Math.max(0, dragging - 1))}
+  ondragenter={(e) => { if (outside(e)) { e.preventDefault(); dragging++; } }}
+  ondragover={(e) => { if (outside(e)) e.preventDefault(); }}
+  ondragleave={(e) => { if (outside(e)) dragging = Math.max(0, dragging - 1); }}
   ondrop={onDrop}
 >
   <aside class="places" aria-label="Places">
-    {#each places as p (p.id)}
+    {#each places ?? [] as p (p.id)}
       <button class="placebtn" class:on={p.id === place?.id} onclick={() => navigate(`/files/${p.id}`)}>
         <img src="/brand/apps/{p.kind === 'photos' ? 'photos' : 'files'}.svg" alt="" width="20" height="20" />
-        <span>{label(p)}</span>
+        <span>{p.name}</span>
         {#if !p.writable}<small title="You can look, not change">view</small>{/if}
       </button>
     {/each}
@@ -267,13 +358,14 @@ const label = (p: Place) => p.name;
     <header class="head">
       <div class="titles">
         <select class="select places-select" value={place?.id} onchange={(e) => navigate(`/files/${(e.currentTarget as HTMLSelectElement).value}`)} aria-label="Place">
-          {#each places as p (p.id)}<option value={p.id}>{label(p)}</option>{/each}
+          {#each places ?? [] as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
         </select>
         <nav class="crumbs" aria-label="Folder">
-          <button class="crumb" onclick={() => navigate(at(""))}>{place?.name ?? "Files"}</button>
+          <button class="crumb" class:over={over === ""} onclick={() => navigate(at(""))} {...dropOn("")}>{place?.name ?? "Files"}</button>
           {#each crumbs as c, i (i)}
             <Icon name="right" size={14} />
-            <button class="crumb" onclick={() => navigate(at(crumbs.slice(0, i + 1).join("/")))}>{c}</button>
+            {@const to = crumbs.slice(0, i + 1).join("/")}
+            <button class="crumb" class:over={over === to} onclick={() => navigate(at(to))} {...dropOn(to)}>{c}</button>
           {/each}
         </nav>
         <p class="subtitle">
@@ -303,18 +395,18 @@ const label = (p: Place) => p.name;
 
     {#if error}<p class="error-box">{error}</p>{/if}
 
-    {#if places.length === 0 && !error}
-      <div class="skeleton" style="height: 200px; border-radius: 16px"></div>
+    {#if places?.length === 0}
+      {#if !error}<Empty mark="/brand/apps/files.svg" title="No folders for you yet">Ask an admin to give you one.</Empty>{/if}
     {:else if entries === undefined}
       <div class="skeleton" style="height: 200px; border-radius: 16px"></div>
-    {:else if entries.length === 0}
+    {:else if entries.length === 0 && !error}
       <Empty mark="/brand/apps/files.svg" title={crumbs.length ? "This folder is empty" : "Nothing here yet"}>
         {#if writable}Drop files or whole folders anywhere on this page; they keep their names and folders.{:else}There is nothing in this folder.{/if}
       </Empty>
     {:else if grid}
       <ul class="grid">
         {#each entries as e (e.path)}
-          <li class="tile">
+          <li class="tile" class:over={over === e.path} draggable={writable} ondragstart={(ev) => dragStart(ev, e)} ondragend={dragEnd} {...e.dir ? dropOn(e.path) : {}}>
             <button class="open" onclick={() => open(e)} title={e.name}>
               <span class="pic">
                 {#if isImage(e) || isVideo(e)}
@@ -331,7 +423,7 @@ const label = (p: Place) => p.name;
     {:else}
       <ul class="list">
         {#each entries as e (e.path)}
-          <li class="row">
+          <li class="row" class:over={over === e.path} draggable={writable} ondragstart={(ev) => dragStart(ev, e)} ondragend={dragEnd} {...e.dir ? dropOn(e.path) : {}}>
             <button class="open" onclick={() => open(e)}>
               <span class="ico">
                 {#if isImage(e) || isVideo(e)}
@@ -340,14 +432,19 @@ const label = (p: Place) => p.name;
                   <Icon name={e.dir ? "folder" : "file"} size={20} />
                 {/if}
               </span>
-              <span class="name">{e.name}</span>
+              <span class="name" title={e.name}>{e.name}</span>
               <small class="meta">{e.dir ? "" : bytes(e.size)}</small>
               <small class="meta when">{when(e.modified)}</small>
             </button>
             <span class="acts">
-              {#if !e.dir}<a class="icon-btn" href={fileUrl(e, true)} download aria-label="Download {e.name}" title="Download"><Icon name="download" size={17} /></a>{/if}
+              {#if e.dir}
+                <span class="icon-btn spacer" aria-hidden="true"></span>
+              {:else}
+                <a class="icon-btn" href={fileUrl(e, true)} download aria-label="Download {e.name}" title="Download"><Icon name="download" size={17} /></a>
+              {/if}
               {#if writable}
                 <button class="icon-btn" aria-label="Rename {e.name}" title="Rename" onclick={() => { renaming = e; newName = e.name; }}><Icon name="edit" size={17} /></button>
+                <button class="icon-btn" aria-label="Move {e.name}" title="Move to…" onclick={() => startMove(e)}><Icon name="move" size={17} /></button>
                 <button class="icon-btn" aria-label="Delete {e.name}" title="Delete" onclick={() => (removing = e)}><Icon name="trash" size={17} /></button>
               {/if}
             </span>
@@ -379,11 +476,11 @@ const label = (p: Place) => p.name;
 
 {#if preview}
   {@const shown = preview}
-  <div class="preview" role="dialog" aria-label={shown.name} tabindex="-1" onkeydown={(e) => e.key === "Escape" && (preview = undefined)}>
+  <div class="preview" role="dialog" aria-modal="true" aria-label={shown.name}>
     <header>
       <strong>{shown.name}</strong>
       <a class="icon-btn" href={fileUrl(shown, true)} download aria-label="Download"><Icon name="download" /></a>
-      <button class="icon-btn" aria-label="Close" onclick={() => (preview = undefined)}><Icon name="close" /></button>
+      <button class="icon-btn" aria-label="Close (Esc)" bind:this={previewClose} onclick={closePreview}><Icon name="close" /></button>
     </header>
     {#if isVideo(shown)}
       <!-- svelte-ignore a11y_media_has_caption -->
@@ -401,6 +498,33 @@ const label = (p: Place) => p.name;
   {#snippet actions()}
     <button class="btn ghost" onclick={() => (making = false)}>Cancel</button>
     <button class="btn" type="submit" form="mk" disabled={!folderName.trim()}>Make it</button>
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={() => !!moving, (v) => !v && (moving = undefined)} title="Move to…" width={440}>
+  <p class="where">Where should <strong>{moving?.name}</strong> go?</p>
+  <nav class="mcrumbs" aria-label="Folder">
+    <button class="btn quiet small" onclick={() => browseMove("")}>{place?.name}</button>
+    {#each moveTo.split("/").filter(Boolean) as c, i (i)}
+      <Icon name="right" size={14} />
+      <button class="btn quiet small" onclick={() => browseMove(moveTo.split("/").slice(0, i + 1).join("/"))}>{c}</button>
+    {/each}
+  </nav>
+  <ul class="dirs">
+    {#if moveDirs === undefined}
+      <li class="skeleton" style="height: 40px; border-radius: 9px"></li>
+    {:else}
+      {#each moveDirs.filter((d) => d.path !== moving?.path) as d (d.path)}
+        <li><button class="dir" onclick={() => browseMove(d.path)}><Icon name="folder" size={18} /><span>{d.name}</span><Icon name="right" size={16} /></button></li>
+      {:else}
+        <li class="muted">No folders in here.</li>
+      {/each}
+    {/if}
+  </ul>
+  {#if error}<p class="error-box">{error}</p>{/if}
+  {#snippet actions()}
+    <button class="btn ghost" onclick={() => (moving = undefined)}>Cancel</button>
+    <button class="btn" disabled={!canMove(moving, moveTo)} onclick={() => moving && move(moving, moveTo)}>Move here</button>
   {/snippet}
 </Dialog>
 
@@ -603,6 +727,64 @@ const label = (p: Place) => p.name;
   .row:focus-within .acts {
     opacity: 1;
   }
+  .row.over .open,
+  .tile.over .pic,
+  .crumb.over {
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+  .where {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .mcrumbs {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px;
+    color: var(--muted);
+  }
+  .dirs {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    max-height: 300px;
+    overflow: auto;
+  }
+  .dirs .muted {
+    color: var(--muted);
+    padding: 8px 10px;
+  }
+  .dir {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 10px;
+    border: 0;
+    border-radius: 9px;
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .dir:hover {
+    background: var(--hover);
+  }
+  .dir span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .spacer {
+    visibility: hidden;
+  }
   @media (hover: none) {
     .acts {
       opacity: 1;
@@ -674,6 +856,12 @@ const label = (p: Place) => p.name;
     gap: 8px;
     z-index: 20;
   }
+  @media (max-width: 820px) {
+    /* Above the app's tab bar. */
+    .sending {
+      bottom: calc(76px + env(safe-area-inset-bottom));
+    }
+  }
   .shead {
     display: flex;
     align-items: center;
@@ -688,7 +876,7 @@ const label = (p: Place) => p.name;
   .preview {
     position: fixed;
     inset: 0;
-    z-index: 50;
+    z-index: 100;
     background: #0e0c0b;
     display: grid;
     grid-template-rows: auto 1fr;

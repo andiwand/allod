@@ -1,10 +1,15 @@
-import { createCipheriv, pbkdf2Sync } from "node:crypto";
+import { createCipheriv, createHmac, pbkdf2Sync, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Message, MessageLibrary } from "@allod/messages-server";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { decryptSafeStorage, importSignalDesktop, signalKey } from "../src/index.ts";
+import {
+  attachmentStream,
+  decryptSafeStorage,
+  importSignalDesktop,
+  signalKey,
+} from "../src/index.ts";
 import { KEY, makeProfile } from "./fixtures.ts";
 
 let work: string;
@@ -78,7 +83,34 @@ describe("signal desktop", () => {
       'id = "g1"',
     );
 
-    expect((await importSignalDesktop(library, profile)).added).toBe(0);
+    // Again: nothing new, the same messages known.
+    const again = await importSignalDesktop(library, profile);
+    expect(again.chats.map((c) => [c.title, c.added, c.existing, c.media])).toEqual([
+      ["Mara", 0, 6, 0],
+      ["Climbing crew", 0, 2, 0],
+    ]);
+  });
+
+  it("fails a damaged attachment instead of hanging", async () => {
+    const root = join(work, "archive-3");
+    await mkdir(root, { recursive: true });
+    const library = await MessageLibrary.open(root);
+    // The MAC fits, but what it covers is no valid AES-CBC data (bad padding).
+    const localKey = randomBytes(64);
+    const iv = randomBytes(16);
+    const cipher = createCipheriv("aes-256-cbc", localKey.subarray(0, 32), iv).setAutoPadding(
+      false,
+    );
+    const body = Buffer.concat([iv, cipher.update(Buffer.alloc(32)), cipher.final()]);
+    const mac = createHmac("sha256", localKey.subarray(32)).update(body).digest();
+    const path = join(work, "damaged");
+    await writeFile(path, Buffer.concat([body, mac]));
+    const stream = await attachmentStream(path, {
+      version: 2,
+      localKey: localKey.toString("base64"),
+    });
+    await expect(library.stage(stream)).rejects.toThrow(/decrypt/);
+    expect(await readdir(join(root, ".allod", "tmp"))).toEqual([]);
   });
 
   it("says so when the key is wrong", async () => {

@@ -27,6 +27,7 @@ new colour from the earth palette below and a glyph drawn the same way.
 | Indigo     | `#5A5F9E` | `#3B3F78`     | Documents |
 | Plum       | `#8B4F74` | `#663253`     | Mail |
 | Teal       | `#2F8A8A` | `#176666`     | Messages |
+| Umber      | `#9A6B45` | `#714A2B`     | Files |
 | Paper      | `#F4EEE3` |               | light background |
 | Soil       | `#15120E` |               | dark background |
 | Ink        | `#1E1A15` |               | text on paper |

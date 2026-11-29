@@ -6,7 +6,7 @@
 
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
-import { basename } from "node:path";
+import { basename, dirname } from "node:path";
 import type { Readable } from "node:stream";
 import { type ArchivePart, openPart } from "@allod/archive";
 import {
@@ -45,6 +45,8 @@ export interface FilesSummary {
   /** Files that are no photo or video. */
   ignored: number;
   albums: number;
+  /** Files that could not be read (the others were imported). */
+  errors: { path: string; message: string }[];
 }
 
 /** An archive's own name, without what a download adds ("-20240501T101010Z-001"). */
@@ -64,6 +66,8 @@ interface Entry {
   /** Folder of the file, "/" between parts ("" for none). */
   folder: string;
   name: string;
+  /** Where the file really is, when that isn't `folder`: files pair only within one place. */
+  place?: string;
 }
 
 /** Where files come from: an archive or folder, or the loose files given directly. */
@@ -102,8 +106,11 @@ function looseFiles(paths: string[], folders: Record<string, string>): Part {
     async forEach(visit) {
       for (const path of paths) {
         const info = await stat(path);
+        const folder = folders[path];
         await visit(
-          { folder: folders[path] ?? "", name: basename(path) },
+          folder === undefined
+            ? { folder: "", name: basename(path), place: dirname(path) }
+            : { folder, name: basename(path) },
           () => createReadStream(path),
           info.mtime,
         );
@@ -112,7 +119,8 @@ function looseFiles(paths: string[], folders: Record<string, string>): Part {
   };
 }
 
-const keyOf = (e: Entry) => `${e.folder}\u0000${e.name.replace(/\.[^.]*$/, "").toLowerCase()}`;
+const keyOf = (e: Entry) =>
+  `${e.place ?? e.folder}\u0000${e.name.replace(/\.[^.]*$/, "").toLowerCase()}`;
 const ROLE_ORDER: Record<Role, number> = { original: 0, raw: 1, edited: 2, "live-video": 3 };
 
 export async function importFiles(
@@ -146,6 +154,7 @@ export async function importFiles(
     worse: 0,
     ignored: strays,
     albums: 0,
+    errors: [],
   };
   const albums = new Set<string>();
 
@@ -178,20 +187,29 @@ export async function importFiles(
   };
   for (const [i, part] of parts.entries()) {
     const byKey = groups[i] as Map<string, Entry[]>;
-    const staged = new Map<string, { entry: Entry; file: StagedFile }[]>();
+    const staged = new Map<string, { entry: Entry; file?: StagedFile }[]>();
     try {
       await part.forEach(async (entry, open, mtime) => {
         const key = keyOf(entry);
         const members = byKey.get(key);
-        if (!members?.some((m) => m.name === entry.name && m.folder === entry.folder)) return;
-        const file = await library.stage(open(), mtime);
-        const got = [...(staged.get(key) ?? []), { entry, file }];
+        if (!members?.some((m) => m.name === entry.name)) return;
+        const got = staged.get(key) ?? [];
         staged.set(key, got);
         done++;
         options.onProgress?.(done, summary.files, entry.name);
+        try {
+          got.push({ entry, file: await library.stage(open(), mtime) });
+        } catch (error) {
+          // A file that can't be read (a damaged entry) is reported; the rest goes on.
+          const where = entry.folder ? `${entry.folder}/${entry.name}` : entry.name;
+          summary.errors.push({ path: `${part.name}:${where}`, message: (error as Error).message });
+          got.push({ entry });
+        }
         if (got.length < members.length) return;
         staged.delete(key);
-        const hasImage = got.some((g) => !isVideoName(g.entry.name) && !isRawName(g.entry.name));
+        const files = got.filter((g): g is { entry: Entry; file: StagedFile } => !!g.file);
+        if (files.length === 0) return;
+        const hasImage = files.some((g) => !isVideoName(g.entry.name) && !isRawName(g.entry.name));
         const roleOf = (name: string): Role =>
           isVideoName(name) && hasImage
             ? "live-video"
@@ -201,7 +219,7 @@ export async function importFiles(
         const folder = [part.base, entry.folder].filter(Boolean).join("/");
         const album = useAlbums ? albumOf(folder) : undefined;
         if (album) albums.add(album);
-        const ordered = got.sort(
+        const ordered = files.sort(
           (a, b) => ROLE_ORDER[roleOf(a.entry.name)] - ROLE_ORDER[roleOf(b.entry.name)],
         );
         const results = await library.ingest(
@@ -224,7 +242,8 @@ export async function importFiles(
       });
     } finally {
       // An item whose files didn't all arrive (a broken archive) is not left in the cache.
-      for (const list of staged.values()) for (const s of list) await library.discard(s.file);
+      for (const list of staged.values())
+        for (const s of list) if (s.file) await library.discard(s.file);
     }
   }
   summary.albums = albums.size;

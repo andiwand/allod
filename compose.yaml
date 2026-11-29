@@ -4,7 +4,7 @@
 # Imports: upload in the web app, or put exports into ./import and pick them there (as admin).
 services:
   allod:
-    image: ghcr.io/andiwand/allod:latest # or a version, e.g. :0.1.0; :main follows every commit
+    image: ghcr.io/andiwand/allod:latest # or a version, e.g. :0.4.0; :main follows every commit
     # build: .   # to build the image from this checkout instead
     restart: unless-stopped
     ports:
@@ -23,8 +23,9 @@ services:
       # Your time zone: new libraries read photo and WhatsApp times without a zone in it.
       TZ: Etc/UTC
       # Who owns what Allod writes (see README → Run the server with Docker): by default uid 1000.
-      # With `user: "0:0"` below, PUID/PGID make it run as that user; without them it runs as root,
-      # and files it adds to your folders take each folder's owner.
+      # With `user: "0:0"` below, PUID/PGID make it run as that user (it then owns /data and
+      # /config); without them it runs as root, and files it adds to your folders take each
+      # folder's owner.
       # PUID: "1000"
       # PGID: "1000"
       # UMASK: "002"   # new files group-writable, for a service account sharing a group

@@ -160,6 +160,12 @@ h3 {
   color: var(--muted);
   margin-top: 4px;
 }
+/* A long name or path without spaces breaks rather than run off the page. */
+.title,
+.subtitle,
+code {
+  overflow-wrap: anywhere;
+}
 code,
 .mono {
   font-family: var(--mono);
@@ -351,8 +357,14 @@ code,
   padding: 3px;
   border-radius: 999px;
   background: var(--hover);
+  /* On a narrow screen the pills scroll sideways instead of breaking into two lines. */
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 .tabs button {
+  flex: none;
+  white-space: nowrap;
   height: 32px;
   padding: 0 14px;
   border: 0;

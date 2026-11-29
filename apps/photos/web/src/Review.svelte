@@ -31,13 +31,15 @@ async function load() {
     const next = await get<Questions>(`/api/photos/${id}/questions`);
     if (id === library) questions = next;
   } catch (e) {
-    error = (e as Error).message;
+    if (id === library) error = (e as Error).message;
   }
 }
 
 $effect(() => {
   void library;
   questions = undefined;
+  error = "";
+  tagging = false;
   untrack(load);
 });
 
@@ -61,6 +63,7 @@ async function tagNow() {
     await post(`/api/photos/${library}/tag`);
   } catch (e) {
     error = (e as Error).message;
+    tagging = false;
   }
 }
 
@@ -206,7 +209,7 @@ const empty = $derived(
   }
   .pair {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 18px;
     padding: 18px;
   }
@@ -236,6 +239,8 @@ const empty = $derived(
   .facts {
     display: grid;
     gap: 2px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
   .facts small {
     color: var(--muted);
@@ -254,7 +259,7 @@ const empty = $derived(
   }
   .tags {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
     gap: 14px;
   }
   .tagq {
@@ -290,7 +295,7 @@ const empty = $derived(
   }
   @media (max-width: 700px) {
     .pair {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 </style>

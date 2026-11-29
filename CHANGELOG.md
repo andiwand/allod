@@ -1,26 +1,54 @@
 # Changelog
 
+## Unreleased
+
+- **Install it like an app.** The web app can be installed on phones and computers (a PWA):
+  its own window and icon, shortcuts to Photos, Messages, Files and Import, and it opens offline
+  with a kind word instead of the browser's error. Your data is never kept by it; it always
+  comes from your server.
+- **Files:** move files and folders ("Move to…", or drag them onto a folder or a breadcrumb).
+- **Review and fixes** across the server, the photo library, the importers and the web app:
+  - Hidden files in a shared folder (like `.ssh`) can no longer be opened by typing their path;
+    links can't lead out of a folder, not even through folders that don't exist yet.
+  - What others add to someone's own folder counts towards that person's quota.
+  - Reading a folder in place no longer stops after a photo in it was edited; your own files in
+    its `Imports/` folder are only hidden, never deleted, unless Allod may change files there.
+  - Stacks stay whole when a better copy arrives, when the cover's file is missing, and when a
+    file is moved.
+  - WhatsApp: a chat export imported after a backup (or a second export with media) no longer
+    doubles messages; replies from a backup are kept; a new backup doesn't copy all media again.
+  - Signal no longer hangs on a damaged attachment; Threema reads times in your time zone and
+    streams media instead of loading it whole.
+  - Plain photo imports go on past an unreadable file, and pair files only within one folder.
+  - The timeline no longer breaks when a day shows up twice (photos from other time zones);
+    dropping thousands of files on the import page stays fast.
+  - Phone layouts: the viewer, the tabs, dialogs and the admin pages fit narrow screens.
+
+
 ## 0.4.0 — 2026-11-29
 
-- **Photo folders you already have, read in place.** Point a library at an existing folder:
-  Allod shows it as it is — nothing renamed, moved or written into it — with its folders as
-  albums. Imports go to its `Imports/` subfolder. Allod's notes about each photo stay in the
-  library's own folder. Deleting only hides, unless you allow Allod to change files there.
-  Reads again on start, on request, or with `allod photos scan`.
+- **Photo folders you already have, read in place.** Point a library at an existing folder
+  (Admin → Libraries, or `allod photos scan --folder`). Allod shows it as it is, with its folders
+  as albums: nothing is renamed or moved, and only imports are written there, into its
+  `Imports/` subfolder. Allod's notes about each photo (sidecars) stay in the library's own
+  folder. Deleting only hides a photo, unless you allow Allod to change files there. The folder
+  is read again on start, on request ("Look for new files"), or with `allod photos scan`.
 - **Album names in the app.** Rename an album without renaming its folder.
-- **Running the container your way:** as uid 1000 (default), as your user (`PUID`/`PGID`), as
-  root (files added to a folder take its owner), or as a service account sharing a group
-  (`group_add`, `UMASK`).
-- `allod photos import files` imports plain photos, folders and zips from the command line.
 - **Files.** Folders on the server as they are: everyone's own folder, folders an admin maps to
   people (to look at or to change), and the folders of their Photos libraries. Drop files or
   whole folders on the page to add them; new folders, renaming, deleting, downloads and
   previews.
+- **Running the container your way:** as uid 1000 (default), as your user (`PUID`/`PGID`), as
+  root (files added to a folder take its owner), or as a service account sharing a group
+  (`group_add`, `UMASK`). See the README.
+- `allod photos import files` imports plain photos, folders and zips from the command line.
 - **Stacks.** Versions of one picture stay together, one of them in the gallery and the
   others a click away. A black and white version and its colour photo are stacked on their own;
   for other copies, "Needs you" now also offers "Keep both as versions".
 - Long album names no longer push album cards into each other.
 - The years next to the timeline no longer cover the photos.
+- The plan now describes keeping a library private from the server's admin (end-to-end
+  encryption; planned, see PLAN.md).
 
 ## 0.3.0 — 2026-11-29
 

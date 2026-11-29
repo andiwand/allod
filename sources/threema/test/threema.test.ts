@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { type Message, MessageLibrary } from "@allod/messages-server";
 import { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { importThreemaBackup, parseCsv } from "../src/index.ts";
+import { importThreemaBackup, parseCsv, timeOf } from "../src/index.ts";
 
 let work: string;
 beforeAll(async () => {
@@ -234,6 +234,14 @@ describe("threema backups", () => {
     expect(
       (await importThreemaBackup(library, path, { password: "correct horse", me: "Jonas" })).added,
     ).toBe(0);
+  });
+
+  it("reads text times in the archive's zone", () => {
+    const zone = "Europe/Vienna";
+    expect(timeOf({ posted_at: "2024-08-16 20:10:00" }, zone)).toBe(Date.UTC(2024, 7, 16, 18, 10));
+    expect(timeOf({ posted_at: "2024-08-16T18:10:00Z" }, zone)).toBe(Date.UTC(2024, 7, 16, 18, 10));
+    expect(timeOf({ posted_at: "1723831800000" }, zone)).toBe(1723831800000);
+    expect(timeOf({ posted_at: "soon" }, zone)).toBe(0);
   });
 
   it("asks for the password, and says when it is wrong", async () => {

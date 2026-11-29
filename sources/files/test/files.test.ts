@@ -1,7 +1,7 @@
 // Plain photos and videos: loose files, folders and zips; albums from folders; pairs kept together.
 
 import { createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PhotoLibrary } from "@allod/photos-server";
@@ -101,5 +101,32 @@ describe("importing files", () => {
     expect(library.items({ album: "Garden" })).toHaveLength(1);
     const again = await importFiles(library, inputs);
     expect(again).toMatchObject({ added: 0, duplicates: 2 });
+  });
+
+  it("reports a file it can't read and imports the rest", async () => {
+    const dir = join(work, "unreadable");
+    await mkdir(dir);
+    await writeFile(join(dir, "c.jpg"), await jpeg(7));
+    await writeFile(join(dir, "d.jpg"), await jpeg(8));
+    await chmod(join(dir, "d.jpg"), 0o000);
+    const r = await importFiles(library, [join(dir, "c.jpg"), join(dir, "d.jpg")]);
+    expect(r).toMatchObject({ files: 2, added: 1, errors: [{ path: "files:d.jpg" }] });
+  });
+
+  it("doesn't pair loose files of the same name from different folders", async () => {
+    for (const [dir, seed] of [
+      ["one", 5],
+      ["two", 6],
+    ] as const) {
+      await mkdir(join(work, dir));
+      await writeFile(join(work, dir, "IMG_5.jpg"), await jpeg(seed));
+    }
+    const r = await importFiles(library, [
+      join(work, "one", "IMG_5.jpg"),
+      join(work, "two", "IMG_5.jpg"),
+    ]);
+    expect(r).toMatchObject({ files: 2, added: 2 });
+    const items = library.items({}).filter((i) => i.path.includes("IMG_5"));
+    expect(items.map((i) => i.pair)).toEqual([undefined, undefined]);
   });
 });

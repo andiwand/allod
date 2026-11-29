@@ -53,12 +53,6 @@ const total = $derived(
 );
 const canWrite = $derived(library.role !== "read");
 const inPlace = $derived(summary?.inPlace);
-/** In a folder read in place Allod may not change, deleting only hides. */
-const hides = (path: string) =>
-  !!inPlace &&
-  path.startsWith("folder/") &&
-  !inPlace.write &&
-  !path.startsWith(`folder/${inPlace.imports}/`);
 const albumTitle = (name: string) =>
   summary?.albums.find((a) => a.name === name)?.title ?? name.split("/").at(-1) ?? name;
 
@@ -87,6 +81,11 @@ async function scan() {
 
 let renaming = $state(false);
 let draftName = $state("");
+// Another album: its own name, not the one being typed.
+$effect(() => {
+  void album;
+  renaming = false;
+});
 async function rename() {
   if (!album) return;
   try {
@@ -108,7 +107,8 @@ async function rename() {
         </button>
         {#if renaming}
           <form class="rename" onsubmit={(e) => { e.preventDefault(); rename(); }}>
-            <input class="input" bind:value={draftName} aria-label="Album name" />
+            <!-- svelte-ignore a11y_autofocus -->
+            <input class="input" bind:value={draftName} aria-label="Album name" autofocus onkeydown={(e) => e.key === "Escape" && (renaming = false)} />
             <button class="btn small">Save</button>
             <button type="button" class="btn quiet small" onclick={() => (renaming = false)}>Cancel</button>
           </form>
@@ -245,7 +245,6 @@ async function rename() {
       tag={view === "tag" ? tag : undefined}
       years={view === "timeline" ? summary.years : []}
       {canWrite}
-      {hides}
       onChange={refresh}
     />
   {/if}
@@ -254,6 +253,9 @@ async function rename() {
 <style>
   .inplace code {
     font-size: 12px;
+  }
+  .titles {
+    min-width: 0;
   }
   .subtitle .btn {
     margin-left: 6px;
@@ -268,12 +270,13 @@ async function rename() {
   .rename .input {
     font: 500 22px var(--display);
     max-width: 360px;
+    min-width: 0;
   }
   .tagbar {
     display: flex;
     gap: 6px;
     overflow-x: auto;
-    padding: 0 54px 6px 0;
+    padding: 0 0 6px;
     scrollbar-width: none;
   }
   .tagchip {
@@ -311,6 +314,8 @@ async function rename() {
   }
   .controls {
     display: flex;
+    min-width: 0;
+    max-width: 100%;
     gap: 10px;
     align-items: center;
     flex-wrap: wrap;
@@ -324,7 +329,7 @@ async function rename() {
     gap: 14px;
     align-items: flex-start;
     padding: 14px 18px;
-    margin: 6px 54px 8px 0;
+    margin: 6px 0 8px;
     border-radius: var(--radius);
     background: var(--surface);
     border: 1px solid var(--line);

@@ -6,6 +6,7 @@ import { constants } from "node:fs";
 import {
   chown,
   copyFile,
+  link,
   lstat,
   mkdir,
   readdir,
@@ -14,7 +15,7 @@ import {
   rm,
   stat,
 } from "node:fs/promises";
-import { basename, dirname, extname, join, relative, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface Entry {
   name: string;
@@ -48,6 +49,12 @@ export function validName(name: string): boolean {
 
 const toPosix = (path: string) => (sep === "/" ? path : path.split(sep).join("/"));
 
+/** True if `path` is `folder` or lies below it. */
+function inside(folder: string, path: string): boolean {
+  const rel = relative(folder, path);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
 export class FileSpace {
   readonly root: string;
   readonly writable: boolean;
@@ -55,29 +62,34 @@ export class FileSpace {
   private readonly hide: RegExp | undefined;
 
   constructor(root: string, options: { writable: boolean; hide?: RegExp }) {
-    this.root = root;
+    this.root = resolve(root);
     this.writable = options.writable;
     this.hide = options.hide;
   }
 
-  /** The absolute path of `path` in the space; refuses anything that leads outside it. */
+  /**
+   * The absolute path of `path` in the space; refuses anything that leads outside it, and hidden
+   * files and folders (they aren't listed, so they aren't reachable either).
+   */
   async resolve(path: string): Promise<string> {
     const parts = path.split("/").filter((p) => p !== "" && p !== ".");
     if (parts.some((p) => p === ".." || p.includes("\0") || p.includes("\\"))) {
       throw new FileSpaceError("not a path in this folder");
     }
-    const abs = join(this.root, ...parts);
-    // Links may point anywhere: what exists must really be inside.
-    const real = await realpath(abs).catch(() => undefined);
+    if (!parts.every((p) => this.visible(p))) throw new FileSpaceError("no such file", 404);
     const realRoot = await realpath(this.root).catch(() => {
       throw new FileSpaceError("this folder is not there; is the drive mounted?", 404);
     });
-    const check = real ?? (await realpath(dirname(abs)).catch(() => undefined));
-    if (check) {
-      const rel = relative(realRoot, check);
-      if (rel.startsWith("..") || rel.startsWith(sep))
-        throw new FileSpaceError("not a path in this folder");
+    // Links may point anywhere: the deepest part that exists must really be inside (what doesn't
+    // exist yet can't be a link).
+    const abs = join(this.root, ...parts);
+    let existing = abs;
+    let real = await realpath(existing).catch(() => undefined);
+    while (!real && existing !== this.root) {
+      existing = dirname(existing);
+      real = await realpath(existing).catch(() => undefined);
     }
+    if (!real || !inside(realRoot, real)) throw new FileSpaceError("not a path in this folder");
     return abs;
   }
 
@@ -123,10 +135,17 @@ export class FileSpace {
     if (!this.writable) throw new FileSpaceError("you can only look at this folder", 403);
   }
 
+  private mustName(name: string, what: "file" | "folder"): void {
+    if (!name.trim()) throw new FileSpaceError(`the ${what} needs a name`);
+    if (!validName(name)) throw new FileSpaceError(`${name} is not a name a ${what} can have`);
+    if (!this.visible(name))
+      throw new FileSpaceError(`a ${what} called ${name} would be hidden; choose another name`);
+  }
+
   /** Makes a folder in `path`; returns its path. */
   async mkdir(path: string, name: string): Promise<string> {
     this.mustWrite();
-    if (!validName(name)) throw new FileSpaceError("not a name a folder can have");
+    this.mustName(name, "folder");
     const abs = join(await this.resolve(path), name);
     try {
       await mkdir(abs);
@@ -142,14 +161,14 @@ export class FileSpace {
   /** Renames or moves `path` to the folder `to` (default: where it is) as `name`; no overwriting. */
   async move(path: string, to: string | undefined, name: string): Promise<string> {
     this.mustWrite();
-    if (!validName(name)) throw new FileSpaceError("not a name a file can have");
+    this.mustName(name, "file");
     const from = await this.resolve(path);
     if (from === this.root) throw new FileSpaceError("the folder itself can't be moved");
+    if (!(await lstat(from).catch(() => undefined))) throw new FileSpaceError("no such file", 404);
     const target = join(to === undefined ? dirname(from) : await this.resolve(to), name);
     await this.resolve(toPosix(relative(this.root, target)));
     if (target === from) return toPosix(relative(this.root, target));
-    if (!relative(from, target).startsWith(".."))
-      throw new FileSpaceError("a folder can't go into itself");
+    if (inside(from, target)) throw new FileSpaceError("a folder can't go into itself");
     if (await lstat(target).catch(() => undefined))
       throw new FileSpaceError(`${name} exists already`, 409);
     await rename(from, target).catch(() => {
@@ -175,11 +194,12 @@ export class FileSpace {
   async put(source: string, path: string, rel: string): Promise<string> {
     this.mustWrite();
     const parts = rel.split("/").filter(Boolean);
-    if (parts.length === 0 || !parts.every(validName))
-      throw new FileSpaceError(`not a name a file can have: ${rel}`);
+    if (parts.length === 0) throw new FileSpaceError("the file has no name");
+    for (const part of parts) this.mustName(part, "file");
     let dir = await this.resolve(path);
     for (const folder of parts.slice(0, -1)) {
-      dir = join(dir, folder);
+      // Checked before each step: a folder that is there may be a link that leads outside.
+      dir = await this.resolve(toPosix(relative(this.root, join(dir, folder))));
       const made = await mkdir(dir).then(
         () => true,
         (error: NodeJS.ErrnoException) => {
@@ -197,7 +217,11 @@ export class FileSpace {
       const target = join(dir, n === 1 ? name : `${stem} (${n})${ext}`);
       if (await lstat(target).catch(() => undefined)) continue;
       try {
-        await copyFile(source, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+        // A link is a move that never overwrites; across disks it is a copy.
+        await link(source, target).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "EEXIST") throw error;
+          return copyFile(source, target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+        });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
         throw error;

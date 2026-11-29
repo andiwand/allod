@@ -95,6 +95,8 @@ let browsePath: string | null = $state(null);
 let roots: string[] = $state([]);
 let entries: Entry[] = $state([]);
 let picked: string[] = $state([]);
+/** Walking a dropped folder: thousands of files take a moment to list. */
+let reading = $state(false);
 
 const uploading = $derived(pending.some((p) => p.file && !p.done && !p.error));
 const uploaded = $derived(pending.filter((p) => p.done && p.info));
@@ -112,6 +114,13 @@ const allDone = $derived(
 const controllers = new Map<string, AbortController>();
 /** A few files at a time: a dropped folder can hold thousands. */
 const PARALLEL = 3;
+/** Rows shown in the list of files; the rest are counted. */
+const LISTED = 200;
+const listed = $derived(
+  pending.length <= LISTED
+    ? pending
+    : [...failed, ...pending.filter((p) => !p.error)].slice(0, LISTED),
+);
 
 async function init() {
   const res = await get<{ kinds: Kind[]; canBrowse: boolean }>("/api/imports/kinds");
@@ -155,34 +164,30 @@ $effect(() => () => {
 
 function add(files: Picked[]) {
   error = "";
-  // Hidden files and macOS leftovers are never wanted.
-  const wanted = files.filter(
-    ({ file, folder }) => !file.name.startsWith(".") && !folder.includes("__MACOSX"),
+  // The same file chosen again after a reload resumes its upload.
+  const halfDone = new Map(
+    pending.filter((p) => !p.file && !p.done).map((p) => [`${p.name}:${p.size}`, p]),
   );
-  for (const { file, folder } of wanted) {
-    // The same file chosen again after a reload resumes its upload.
-    const match = pending.find(
-      (p) => !p.file && p.name === file.name && p.size === file.size && !p.done,
-    );
+  const fresh: Pending[] = [];
+  for (const { file, folder } of files) {
+    const match = halfDone.get(`${file.name}:${file.size}`);
     if (match) {
-      pending = pending.map((p) =>
-        p.key === match.key ? { ...p, file, folder, error: undefined } : p,
-      );
+      halfDone.delete(`${file.name}:${file.size}`);
+      Object.assign(match, { file, folder, error: undefined });
     } else {
-      pending = [
-        ...pending,
-        {
-          key: `${folder}/${file.name}:${file.size}:${Math.random()}`,
-          file,
-          folder,
-          name: file.name,
-          size: file.size,
-          received: 0,
-          done: false,
-        },
-      ];
+      fresh.push({
+        key: `${folder}/${file.name}:${file.size}:${Math.random()}`,
+        file,
+        folder,
+        name: file.name,
+        size: file.size,
+        received: 0,
+        done: false,
+      });
     }
   }
+  // One change for the whole drop, however many files it has.
+  pending = [...pending, ...fresh];
   pump();
 }
 
@@ -196,17 +201,21 @@ function pump() {
 async function run(item: Pending) {
   const file = item.file;
   if (!file) return;
-  const update = (patch: Partial<Pending>) => {
-    pending = pending.map((p) => (p.key === item.key ? { ...p, ...patch } : p));
-  };
+  // `item` is the list's own (reactive) entry: changing it changes only its row.
+  const update = (patch: Partial<Pending>) => Object.assign(item, patch);
   const controller = new AbortController();
   controllers.set(item.key, controller);
   update({ error: undefined });
   try {
     // Keep the upload's id as soon as it exists, so a retry goes on with it.
-    let info = pending.find((p) => p.key === item.key)?.info;
+    let info = item.info;
     if (!info) {
       info = await createUpload(file, item.folder);
+      // Removed while it was being announced: the server forgets it too.
+      if (controller.signal.aborted) {
+        await del(`/api/uploads/${encodeURIComponent(info.id)}`).catch(() => {});
+        return;
+      }
       update({ info });
     }
     info = await upload(file, info, (received) => update({ received }), controller.signal);
@@ -230,7 +239,7 @@ async function run(item: Pending) {
 }
 
 function retry(item: Pending) {
-  pending = pending.map((p) => (p.key === item.key ? { ...p, error: undefined } : p));
+  item.error = undefined;
   pump();
 }
 
@@ -241,15 +250,30 @@ async function remove(item: Pending) {
 }
 
 async function clearAll() {
-  for (const p of [...pending]) await remove(p);
+  const all = pending;
+  for (const c of controllers.values()) c.abort();
+  pending = [];
+  // A few at a time, not thousands of requests at once.
+  const ids = all.flatMap((p) => (p.info ? [p.info.id] : []));
+  const next = async (): Promise<void> => {
+    const id = ids.pop();
+    if (id === undefined) return;
+    await del(`/api/uploads/${encodeURIComponent(id)}`).catch(() => {});
+    return next();
+  };
+  await Promise.all(Array.from({ length: PARALLEL * 2 }, next));
 }
 
+let browseAsk = 0;
 async function browse(path: string | null) {
   error = "";
+  const ask = ++browseAsk;
   try {
     const res = await get<{ path: string | null; roots: string[]; entries: Entry[] }>(
       `/api/admin/browse${qs({ path })}`,
     );
+    // Quick clicks: only the last folder asked for is shown.
+    if (ask !== browseAsk) return;
     browsePath = res.path;
     roots = res.roots;
     entries = res.entries;
@@ -375,7 +399,10 @@ function onDrop(e: DragEvent) {
   e.preventDefault();
   dragging = 0;
   if (step !== "drop" || !e.dataTransfer) return;
-  droppedFiles(e.dataTransfer).then(add, (err: Error) => (error = err.message));
+  reading = true;
+  droppedFiles(e.dataTransfer)
+    .then(add, (err: Error) => (error = err.message))
+    .finally(() => (reading = false));
 }
 </script>
 
@@ -411,7 +438,7 @@ function onDrop(e: DragEvent) {
           Threema. Allod works out what it is. Nothing is changed where it came from, and nothing is imported twice.
         </small>
         <span class="buttons">
-          <span class="btn">Choose files</span>
+          <span class="btn">{reading ? "Reading the folder…" : "Choose files"}</span>
         </span>
       </label>
       <div class="more">
@@ -431,7 +458,7 @@ function onDrop(e: DragEvent) {
             <span class="grow">
               <strong>{plural(pending.length, "file")} · {bytes(totalBytes)}</strong>
               <small>
-                {#if uploading}Uploading, {bytes(sentBytes)} of {bytes(totalBytes)}. Big files go in pieces and resume if the connection drops.
+                {#if uploading}Uploading, {count(uploaded.length)} of {count(pending.length)} done. Big files go in pieces and resume if the connection drops.
                 {:else if failed.length}{plural(failed.length, "file")} didn't make it.
                 {:else if waiting.length}{plural(waiting.length, "upload")} from before, half done: choose the same files again to go on.
                 {:else}All uploaded.{/if}
@@ -443,7 +470,7 @@ function onDrop(e: DragEvent) {
           <details open={pending.length <= 6 || failed.length > 0}>
             <summary>Files</summary>
             <ul class="files">
-              {#each pending as p (p.key)}
+              {#each listed as p (p.key)}
                 <li>
                   <Icon name={p.done ? "check" : p.error ? "alert" : "file"} size={18} />
                   <span class="grow">
@@ -455,6 +482,7 @@ function onDrop(e: DragEvent) {
                   <button class="icon-btn" onclick={() => remove(p)} aria-label="Remove {p.name}"><Icon name="close" size={16} /></button>
                 </li>
               {/each}
+              {#if pending.length > listed.length}<li class="muted">and {plural(pending.length - listed.length, "more file")}</li>{/if}
             </ul>
           </details>
         </div>
@@ -503,7 +531,7 @@ function onDrop(e: DragEvent) {
   {:else if step === "found"}
     <section class="stage">
       <h2>{groups.length ? "Here's what Allod found" : "Nothing Allod can import"}</h2>
-      {#each groups as g, i (g.kind)}
+      {#each groups as g, i (i)}
         {@const kind = kindOf(g.kind)}
         {@const targets = targetsOf(g.kind)}
         {#if kind}
@@ -773,6 +801,9 @@ function onDrop(e: DragEvent) {
     gap: 4px;
     min-width: 0;
   }
+  .files li > small {
+    white-space: nowrap;
+  }
   .fname {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -838,8 +869,10 @@ function onDrop(e: DragEvent) {
   }
   .crumbs code {
     color: var(--muted);
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .browser li {
     display: flex;

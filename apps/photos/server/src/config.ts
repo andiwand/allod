@@ -88,14 +88,20 @@ export function parseConfig(text: string): LibraryConfig {
     if (!isRecord(inPlace)) throw new ConfigError("[in_place] must be a table");
     if (typeof inPlace.folder !== "string" || !inPlace.folder.trim())
       throw new ConfigError("in_place.folder: the folder to read");
+    // A plain path below the folder: "/Imports/", "./Imports" and "Imports" are one folder,
+    // so that the imports folder is recognised by its path (only imports there are Allod's).
     const imports = inPlace.imports ?? "Imports";
-    if (typeof imports !== "string" || !imports.trim() || imports.split(/[\\/]/).includes(".."))
+    const parts =
+      typeof imports === "string"
+        ? imports.split(/[\\/]/).filter((p) => p.trim() && p !== ".")
+        : [];
+    if (parts.length === 0 || parts.includes(".."))
       throw new ConfigError('in_place.imports: a subfolder, like "Imports"');
     if (inPlace.write !== undefined && typeof inPlace.write !== "boolean")
       throw new ConfigError("in_place.write: true or false");
     config.inPlace = {
       folder: inPlace.folder,
-      imports: imports.replace(/^[\\/]+|[\\/]+$/g, ""),
+      imports: parts.join("/"),
       write: inPlace.write === true,
     };
   }

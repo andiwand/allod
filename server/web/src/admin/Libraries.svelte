@@ -147,7 +147,7 @@ async function remove() {
       <div class="info">
         <strong>{l.name}</strong>
         <small>{l.ownerId !== null ? `${owner(l)?.displayName ?? "?"}'s` : "Shared"} · {l.app}</small>
-        <code>{l.path}</code>
+        <code title={l.path}>{l.path}</code>
         {#if l.inPlace}<small>Reads <code>{l.inPlace.folder}</code> in place{l.inPlace.write ? "; may change files there" : ""}</small>{/if}
         {#if l.members.length}
           <div class="members">
@@ -189,7 +189,6 @@ async function remove() {
       <label class="field"><span>Name</span><input class="input" bind:value={form.name} /></label>
       <label class="field"><span>Folder on the server</span><input class="input" bind:value={form.path} /><small>Moving the folder is up to you; this only tells Allod where it is.</small></label>
       {#if lib.app === "photos"}{@render inPlaceFields()}{/if}
-      {#if formError}<p class="error-box">{formError}</p>{/if}
       <button class="btn ghost small" type="submit">Save</button>
     </form>
     <div class="form">
@@ -245,9 +244,12 @@ async function remove() {
   .check span {
     display: grid;
   }
-  .check small,
+  .check small {
+    color: var(--muted);
+  }
   .info small code {
     color: var(--muted);
+    white-space: normal;
   }
   .bar-top {
     display: flex;
@@ -263,7 +265,7 @@ async function remove() {
   }
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
     gap: 12px;
   }
   .lib {
@@ -301,6 +303,7 @@ async function remove() {
     justify-items: start;
   }
   .form > .field,
+  .form > .inplace,
   .form > .member {
     width: 100%;
   }
@@ -310,6 +313,7 @@ async function remove() {
   }
   .member {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
   }
@@ -318,6 +322,7 @@ async function remove() {
   }
   .member .select {
     width: auto;
-    flex: 1;
+    flex: 1 1 140px;
+    min-width: 0;
   }
 </style>

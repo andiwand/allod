@@ -95,7 +95,8 @@ export interface ImportOptions {
    * Sees the chat's messages before the merge and returns what to merge in place of the
    * incoming ones: a source uses it to drop (or fold into the existing message) what is already
    * there under another id, e.g. a backup's copy of a message imported from a chat export.
-   * Staged media of messages it drops is discarded.
+   * Staged media of messages it drops is discarded. A message it returns under a known id only
+   * adds what that one lacks: its left-out media, or its reply.
    */
   reconcile?: (existing: Message[], incoming: IncomingMessage[]) => IncomingMessage[];
 }
@@ -183,6 +184,16 @@ export function messageId(...parts: (string | number | boolean)[]): string {
 /** Milliseconds since 1970 as ISO 8601 with the offset `zone` has then. */
 export function isoTime(ms: number, zone: string): string {
   return DateTime.fromMillis(ms, { zone }).toISO({ suppressMilliseconds: true }) ?? "";
+}
+
+/**
+ * Milliseconds since 1970 of an ISO or SQL time ("2024-05-01 14:30:00"), read in `zone` when it
+ * has no offset.
+ */
+export function parseTime(text: string, zone: string): number | undefined {
+  const iso = DateTime.fromISO(text, { zone });
+  const t = iso.isValid ? iso : DateTime.fromSQL(text, { zone });
+  return t.isValid ? t.toMillis() : undefined;
 }
 
 export function attachmentKind(name: string): AttachmentKind {
@@ -697,6 +708,17 @@ export class MessageLibrary {
   }
 
   /**
+   * Which messages of a chat a new import can't change (there with their media, or deleted): a
+   * source need not read or stage their media again.
+   */
+  async complete(chat: ChatInfo): Promise<(id: string) => boolean> {
+    const there = new Set<string>();
+    for (const m of await this.readMessages(await this.chatFolder(chat)))
+      if (!m.omitted) there.add(m.id);
+    return (id) => there.has(id) || this.deletedIds.has(id);
+  }
+
+  /**
    * Merges a chat into the archive: new messages are added, known ones (same id) kept as they
    * are, media stored once per content.
    */
@@ -751,6 +773,9 @@ export class MessageLibrary {
     }
     const mediaDir = join(folder, MEDIA_DIR);
     await mkdir(mediaDir, { recursive: true });
+    // chat.toml first: a folder without one would not be found again after a failure here, and
+    // the next run would make a second folder ("Anna_2").
+    await this.writeChatInfo(folder, chat, sourceId);
 
     const byId = new Map((await this.readMessages(folder)).map((m) => [m.id, m]));
     if (options.reconcile) wanted = options.reconcile([...byId.values()], wanted);
@@ -763,8 +788,12 @@ export class MessageLibrary {
     let media = 0;
     for (const message of wanted) {
       const old = byId.get(message.id);
-      // A known message stays as it is, unless the export it came from lacked its media.
-      if (old && !(old.omitted && message.attachments?.length)) continue;
+      // A known message stays as it is, unless the export it came from lacked its media (or
+      // the reply, which a backup knows and an export doesn't).
+      if (old && !(old.omitted && message.attachments?.length)) {
+        if (message.replyTo && !old.replyTo) byId.set(old.id, { ...old, replyTo: message.replyTo });
+        continue;
+      }
       const attachments: Attachment[] = [...(old?.attachments ?? [])];
       for (const a of message.attachments ?? []) {
         let stored = mediaByHash.get(a.file.sha256);
@@ -795,7 +824,6 @@ export class MessageLibrary {
       join(folder, MESSAGES_FILE),
       all.map((m) => JSON.stringify(m)).join("\n") + (all.length > 0 ? "\n" : ""),
     );
-    await this.writeChatInfo(folder, chat, sourceId);
     return { folder, added, deleted, existing: wanted.length - added, media, total: all.length };
   }
 

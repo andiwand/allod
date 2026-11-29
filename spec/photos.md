@@ -176,7 +176,8 @@ Standard fields where they exist:
 | capture time      | `exif:DateTimeOriginal`, `photoshop:DateCreated` |
 | description       | `dc:description` |
 | title             | `dc:title` |
-| place             | `exif:GPSLatitude`, `exif:GPSLongitude`, `exif:GPSAltitude` |
+| place             | `exif:GPSLatitude`, `exif:GPSLongitude`, `exif:GPSAltitude` (and `exif:GPSAltitudeRef`) |
+| size as shown     | `exif:PixelXDimension`, `exif:PixelYDimension` |
 | people, keywords  | `dc:subject`, `mwg-rs:Regions` for faces (later) |
 | favourite, rating | `xmp:Rating` (favourite = 5) |
 
@@ -197,6 +198,9 @@ name) for the rest:
 | `allod:role`         | `original`, `edited`, `live-video`, `raw` |
 | `allod:provenance`   | list of (source id, id at the source, time of intake) |
 | `allod:archived`, `allod:hidden` | Google's archive and iCloud's hidden flags |
+| `allod:phash`        | perceptual hash of the picture, to find copies (see "Duplicates") |
+| `allod:notSame`      | hashes of files the user said are a different picture |
+| `allod:tags`, `allod:tagScores`, `allod:tagsRejected` | automatic tags (see "Automatic tags") |
 | `allod:mono`         | `true` for a black and white (or toned) picture |
 | `allod:stack`        | versions of one picture kept together: the hash of the version the gallery shows |
 
@@ -257,14 +261,14 @@ again; its sidecar only gains a provenance entry and any albums.
 - **Same picture:** every photo gets a perceptual hash at intake (`allod:phash`, a 64-bit
   difference hash; from the camera's embedded preview for HEIC and RAW). Two single photos (not
   part of a pair) taken within 2 seconds of each other, whose hashes differ in at most 6 bits
-  and whose shapes match, are taken for the same picture — unless the user said they aren't
+  and whose shapes match, are taken for the same picture, unless the user said they aren't
   (`allod:notSame`, the other file's hash).
 - **Which one to keep:** clearly better is 40 %+ more pixels; or the same size and the
   camera's own format (HEIC, RAW) with camera details against a JPEG; or the same size and a
   file at least 1.6× larger that still has its camera details. Anything else is unclear.
 - **Clear:** the better copy stays (or takes the other's place, when it comes later). It gets
-  everything the other knew — albums (with their links), people, descriptions, place, rating,
-  provenance, a more trustworthy date — and the other goes, its fingerprint in `deleted.jsonl`
+  everything the other knew (albums with their links, people, descriptions, place, rating,
+  provenance, a more trustworthy date), and the other goes, its fingerprint in `deleted.jsonl`
   with `"supersededBy": "<hash of the better copy>"`, so it doesn't come back with a later
   import. The import reports it ("replaced", "worse copy").
 - **Unclear:** both stay, and the user is asked on the "Needs you" page.
@@ -284,7 +288,9 @@ own, where it is; their sidecars share `allod:stack`, the hash of the version th
 (the cover). The others are a click away in the viewer, which can show another one on top or
 take one out. Stacks come from black and white versions found at intake or by the copy search,
 and from the answer "Keep both as versions" on the "Needs you" page. When the cover is deleted,
-the next version takes its place; a stack of one is no stack.
+the next version takes its place; a stack of one is no stack. When the cover's file is missing
+(gone from a folder read in place, or offline), the next version shows. A better copy that
+replaces a version takes its place in the stack.
 
 ## Deleting
 
@@ -341,17 +347,22 @@ write = false              # may Allod delete and replace files in the folder?
   `albums.toml`, the index. Paths in the library are `folder/Trips/Italy/IMG_1.jpg`.
 - **Reading it** (`allod photos scan`, on server start, and "Look for new files"): new and
   changed files get a sidecar; a file whose sidecar is newer than it is not read again. A file
-  moved within the folder keeps its sidecar's details (found by its hash). Files no longer there
+  moved within the folder keeps its sidecar's details (found by its hash), its stack and its
+  albums from imports; only its folder's album changes. Files no longer there
   leave the gallery, but their sidecars stay, so a file that comes back keeps everything. An
   empty or missing folder (an unmounted drive) changes nothing.
+- **Which folder:** it can't overlap the library's own folder, another Photos or Messages
+  library, or Allod's own folders, nor contain the data folder. A change of the setting takes
+  effect after the jobs already waiting.
 - **Albums are folders:** a file's album is the path of its nearest folder that isn't generic
   (`Trips/Italy/DCIM` → `Trips/Italy`; see `files` in spec/sources.md). Names given in the app
   are kept in `albums.toml`; the folder keeps its own. Albums from imports (a Takeout's) live
   only in the sidecars; there is no `albums/` folder of links.
 - **Areas:** received media (messenger, download origins) shows as received, files without a
-  trustworthy date as undated — wherever they are in the folder.
+  trustworthy date as undated, wherever they are in the folder.
 - **Imports** go to `<imports>/<year>/<original name>` (`<imports>/Undated/…`), with `_2` for a
-  name that is taken. Those files are Allod's: deleting them deletes them.
+  name that is taken. Files Allod imported there are its own: deleting them deletes them. A file
+  the user already had in that folder is treated like any other of theirs.
 - **Deleting and better copies:** with `write = false`, deleting a file in the folder only hides
   it (its fingerprint in `deleted.jsonl`, its sidecar gone); the file stays and later reads leave
   it out. A better copy then hides the worse one. With `write = true`, both work as in a library
@@ -375,7 +386,7 @@ One page collects what Allod isn't sure of, for the user to decide:
   camera, date, where each came from) and which one looks better. Keep one (it gets everything
   the other knew; the other is deleted for good with its fingerprint), keep both as versions (a
   stack, see "Stacks"), or say they are different pictures (`allod:notSame`).
-- **Tags to check:** "Is this a landscape?" — yes adds the tag, no rejects it for good.
+- **Tags to check:** "Is this a landscape?" Yes adds the tag, no rejects it for good.
 - **Undated photos:** a link to them (fixing dates on that page is planned).
 
 The answers go into the sidecars and `deleted.jsonl`; the open questions themselves are a cache

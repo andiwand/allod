@@ -144,7 +144,6 @@ export interface Provenance {
   at: IsoDateTime;
 }
 
-/** "deleted": the user deleted this content before; its fingerprint keeps it out. */
 /**
  * "deleted": the user deleted this content before; its fingerprint keeps it out. "replaced": the
  * file was a better copy of one in the library and took its place. "worse": the library has a

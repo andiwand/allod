@@ -1,7 +1,7 @@
 # Files
 
 Files shows folders on the server as they are: to browse, add to, rename, move and delete in.
-There is no format of its own — a folder is the truth, and Files is a window onto it. Planned
+There is no format of its own: a folder is the truth, and Files is a window onto it. Planned
 parts are marked as such.
 
 ## Places
@@ -10,7 +10,7 @@ A user sees these places:
 
 - **My files:** their own folder, `users/<name>/files/` below the data folder. Every account has
   one; accounts from before Files get theirs when the server starts. It counts towards the
-  user's quota.
+  user's quota, also what others with access add to it.
 - **Folders an admin gives them:** a Files library is a folder anywhere on the server (Admin →
   Libraries → Library or folder → Files), shared with the people the admin adds, who can look
   ("can view") or change ("can add and delete"). It doesn't count towards anyone's quota.
@@ -26,7 +26,8 @@ A user sees these places:
 - **Add:** files and whole folders dropped on the page (or chosen) are uploaded in pieces, like
   imports, then put into the folder under their own names, with the folders they were dropped
   with. A taken name gets " (2)", " (3)", …; nothing is overwritten.
-- **New folder, rename, move** (within a place); a taken name is refused.
+- **New folder, rename, move** (within a place: "Move to…", or drag onto a folder or a
+  breadcrumb); a taken name is refused.
 - **Delete** a file, or a folder with everything in it: for good; there is no bin (planned).
 - **Download**, and **preview** photos and videos (thumbnails for HEIC and RAW too, cached in
   `<data>/.cache/files`, never in the folder).
@@ -34,7 +35,9 @@ A user sees these places:
 ## Safety
 
 Every path is relative to its place and checked after resolving links: a symbolic link that leads
-out of the place can't be opened or written through. Files are served as downloads or in a
+out of the place can't be opened or written through. Hidden files and folders (names starting
+with `.`) are not only left out of listings but can't be reached at all, and new names can't
+start with a dot. Files are served as downloads or in a
 sandbox, never as pages of the app. Run as root, what Allod creates in a place gets the owner
 and group of the place's folder.
 

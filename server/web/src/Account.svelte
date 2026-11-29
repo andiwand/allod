@@ -1,5 +1,6 @@
 <script lang="ts">
-import { bytes, Dialog, post, type User } from "@allod/web-ui";
+import { bytes, Dialog, Icon, post, type User } from "@allod/web-ui";
+import { install } from "./install.svelte.ts";
 
 let {
   open = $bindable(false),
@@ -42,6 +43,20 @@ async function change(e: SubmitEvent) {
     <strong>{bytes(usedBytes)}{user.quotaBytes ? ` of ${bytes(user.quotaBytes)}` : ""}</strong>
     {#if user.quotaBytes}<div class="bar"><i style:width="{Math.min(100, (usedBytes / user.quotaBytes) * 100)}%"></i></div>{/if}
   </div>
+  {#if install.way}
+    <div class="install">
+      <img src="/icons/icon-192.png" alt="" width="40" height="40" />
+      <span>
+        <strong>Allod on this device</strong>
+        {#if install.way === "ios"}
+          <small>In Safari, tap Share, then “Add to Home Screen”. Allod then opens like an app.</small>
+        {:else}
+          <small>Opens like an app, in its own window, from your home screen or dock.</small>
+        {/if}
+      </span>
+      {#if install.way === "prompt"}<button class="btn small" onclick={() => install.prompt()}><Icon name="download" size={16} /> Install</button>{/if}
+    </div>
+  {/if}
   <form onsubmit={change} class="pw">
     <h3>Change password</h3>
     <label class="field"><span>Current password</span><input class="input" type="password" bind:value={current} autocomplete="current-password" required /></label>
@@ -57,6 +72,27 @@ async function change(e: SubmitEvent) {
 </Dialog>
 
 <style>
+  .install {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px;
+    border-radius: 12px;
+    background: var(--surface-2);
+    margin-bottom: 16px;
+  }
+  .install img {
+    border-radius: 9px;
+    flex: none;
+  }
+  .install span {
+    flex: 1;
+    display: grid;
+    gap: 2px;
+  }
+  .install small {
+    color: var(--muted);
+  }
   .who {
     margin: -10px 0 0;
     color: var(--muted);

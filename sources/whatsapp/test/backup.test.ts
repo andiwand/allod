@@ -20,6 +20,7 @@ import {
   encryptBackup,
   field,
   GROUP,
+  IOS_PHOTO,
   makeAndroidFolder,
   makeIosFolder,
   makeItunesBackup,
@@ -350,6 +351,61 @@ describe("merging with chat exports", () => {
     expect(await messagesOf(folder)).toHaveLength(5);
   });
 
+  it("doesn't double a backup's messages when an export comes after it", async () => {
+    const library = await archive("export-after");
+    const container = join(work, "export-after-ios");
+    await makeIosFolder(container);
+    await importWhatsAppBackup(library, container);
+    const txt = join(work, "export-after", "WhatsApp Chat with Anna.txt");
+    await mkdir(join(work, "export-after"), { recursive: true });
+    await writeFile(txt, EXPORT);
+    // Without --me: the user's "Hello Anna" is matched by its text alone.
+    const r = await importWhatsAppExport(library, txt);
+    expect(r).toMatchObject({ matched: 3, added: 1 });
+    const after = await messagesOf(join(library.root, "whatsapp", "Anna"));
+    expect(after.map((m) => [m.sender, m.text])).toEqual([
+      ["Anna", "Hi there"],
+      ["Me", "Hello Anna"],
+      ["Anna", "Look!"],
+      ["Me", "Nice"],
+      ["Anna", "This message was deleted"],
+    ]);
+    expect(after[2]?.attachments?.[0]?.kind).toBe("image");
+  });
+
+  it("fills in media a first export left out from a second one", async () => {
+    const library = await archive("export-twice");
+    const dir = join(work, "export-twice");
+    await mkdir(dir, { recursive: true });
+    const txt = join(dir, "WhatsApp Chat with Anna.txt");
+    await writeFile(txt, EXPORT);
+    await importWhatsAppExport(library, txt);
+    await writeFile(join(dir, "IMG-20240501-WA0003.jpg"), PHOTO);
+    await writeFile(
+      txt,
+      EXPORT.replace("<Media omitted>", "IMG-20240501-WA0003.jpg (file attached)"),
+    );
+    const r = await importWhatsAppExport(library, txt);
+    expect(r).toMatchObject({ added: 0, media: 1 });
+    const after = await messagesOf(join(library.root, "whatsapp", "Anna"));
+    expect(after).toHaveLength(4);
+    expect(after[2]).toMatchObject({ sender: "Anna", attachments: [{ kind: "image" }] });
+    expect(after[2]?.omitted).toBeUndefined();
+  });
+
+  it("doesn't read the media of messages it has again", async () => {
+    const library = await archive("again");
+    const container = join(work, "again-ios");
+    await makeIosFolder(container);
+    await importWhatsAppBackup(library, container);
+    // The phone has since lost the photo: the archive keeps it, and nothing counts as left out.
+    await rm(join(container, "Message", IOS_PHOTO));
+    const r = await importWhatsAppBackup(library, container);
+    expect(r.chats[0]).toMatchObject({ added: 0, omitted: 0 });
+    const anna = await messagesOf(join(library.root, "whatsapp", "Anna"));
+    expect(anna[2]?.attachments?.[0]?.kind).toBe("image");
+  });
+
   it("matches by minute, side and text, the same sender first", () => {
     const old = (id: string, time: string, sender: string, text: string, fromMe = false) =>
       ({ id, time, sender, text, ...(fromMe ? { fromMe } : {}) }) as Message;
@@ -380,6 +436,20 @@ describe("merging with chat exports", () => {
     expect(r.messages[2]?.replyTo).toBe("e3");
     // Nothing to fold into: unchanged.
     expect(foldIntoExisting([], incoming).messages).toBe(incoming);
+  });
+
+  it("gives a matched message the reply the export couldn't show", () => {
+    const existing = [
+      { id: "e1", time: "2024-05-01T14:30:00+02:00", sender: "Anna", text: "where?" },
+      { id: "e2", time: "2024-05-01T14:31:00+02:00", sender: "Ben", text: "here" },
+    ] as Message[];
+    const incoming: IncomingMessage[] = [
+      { id: "b1", time: "2024-05-01T14:30:05+02:00", sender: "Anna", text: "where?" },
+      { id: "b2", time: "2024-05-01T14:31:05+02:00", sender: "Ben", text: "here", replyTo: "b1" },
+    ];
+    const r = foldIntoExisting(existing, incoming);
+    expect(r.matched).toBe(2);
+    expect(r.messages).toEqual([{ id: "e2", time: existing[1]?.time, replyTo: "e1" }]);
   });
 
   it("knows phone numbers however they are written", () => {

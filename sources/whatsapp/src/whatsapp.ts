@@ -14,6 +14,7 @@ import {
   type StagedFile,
 } from "@allod/messages-server";
 import { DateTime } from "luxon";
+import { foldIntoExisting } from "./dedupe.ts";
 import { chatTitleFromName, type DateOrder, type ParsedMessage, parseChat } from "./parse.ts";
 
 export const SOURCE_TYPE = "whatsapp-export";
@@ -36,6 +37,8 @@ export interface WhatsAppSummary extends ChatImportResult {
   dateOrderGuessed: boolean;
   /** Media named in the chat but missing from the export. */
   missingMedia: string[];
+  /** Messages the chat already had under other ids (from a backup or an older export). */
+  matched: number;
 }
 
 async function readAll(stream: Readable): Promise<string> {
@@ -136,6 +139,8 @@ export async function importWhatsAppExport(
   }
   const participants = parsed.senders;
   // Media named twice is staged once; the archive stores it once and discards what is left.
+  // What the chat has from a backup (under WhatsApp's ids) is not added a second time.
+  let matched = 0;
   const result = await library.importChat(
     {
       service: "whatsapp",
@@ -146,9 +151,21 @@ export async function importWhatsAppExport(
     },
     incoming,
     sourceId,
+    {
+      reconcile: (existing, wanted) => {
+        const folded = foldIntoExisting(
+          existing,
+          wanted,
+          options.me ? { me: options.me } : { knowsMe: false },
+        );
+        matched = folded.matched;
+        return folded.messages;
+      },
+    },
   );
   return {
     ...result,
+    matched,
     title,
     messages: parsed.messages.length,
     attachments: staged.size,

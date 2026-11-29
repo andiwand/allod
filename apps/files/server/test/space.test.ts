@@ -1,5 +1,6 @@
 // A folder as it is: listing, adding, renaming, deleting; nothing outside it reachable.
 
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +18,8 @@ beforeAll(async () => {
   await writeFile(join(root, "Taxes", "2024.pdf"), "pdf");
   await writeFile(join(root, "notes.txt"), "hi");
   await writeFile(join(root, ".hidden"), "x");
+  await mkdir(join(root, ".ssh"));
+  await writeFile(join(root, ".ssh", "id_ed25519"), "key");
   await writeFile(join(root, "IMG_1.jpg.xmp"), "x");
   await writeFile(join(work, "secret.txt"), "not anna's");
   await symlink(join(work, "secret.txt"), join(root, "link.txt"));
@@ -39,6 +42,25 @@ describe("a folder as it is", () => {
     await expect(space.file("link.txt")).rejects.toThrow(/not a path/);
     await expect(space.list("outside")).rejects.toThrow(/not a path/);
     await expect(space.mkdir("outside", "x")).rejects.toThrow(/not a path/);
+    // Also through folders that don't exist yet, and folders a dropped folder would make.
+    await expect(space.resolve("outside/new/deeper")).rejects.toThrow(/not a path/);
+    await expect(space.move("Taxes/2024.pdf", "outside/new", "2024.pdf")).rejects.toThrow(
+      /not a path/,
+    );
+    const upload = join(work, "drop.txt");
+    await writeFile(upload, "x");
+    await expect(space.put(upload, "", "outside/Made/drop.txt")).rejects.toThrow(/not a path/);
+    expect(existsSync(join(work, "Made"))).toBe(false);
+  });
+
+  it("keeps hidden files out of reach, and out of new names", async () => {
+    await expect(space.file(".ssh/id_ed25519")).rejects.toThrow(/no such file/);
+    await expect(space.list(".ssh")).rejects.toThrow(/no such file/);
+    await expect(space.remove(".hidden")).rejects.toThrow(/no such file/);
+    await expect(space.file("IMG_1.jpg.xmp")).rejects.toThrow(/no such file/);
+    await expect(space.mkdir("", ".config")).rejects.toThrow(/hidden/);
+    await expect(space.move("notes.txt", undefined, ".notes.txt")).rejects.toThrow(/hidden/);
+    await expect(space.move("missing.txt", undefined, "found.txt")).rejects.toThrow(/no such/);
   });
 
   it("makes folders, renames, moves, takes uploads and deletes", async () => {

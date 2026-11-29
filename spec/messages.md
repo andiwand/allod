@@ -86,23 +86,27 @@ One JSON object per line, sorted by `time`, then `id`:
 WhatsApp's chat exports carry no message ids, so their ids are hashes of what the export shows;
 backups (`whatsapp-backup`) have WhatsApp's own key ids. The same message from both would come
 in twice. So a backup finds the chat by its jid (`id` in `chat.toml`), else by title, and
-before merging folds what the chat already has under other ids:
+before merging folds what the chat already has under other ids. An export folds the same way
+into a chat that came from a backup, or from another export:
 
 - A backup message is the same as one already there when both fall into the **same minute**
   (exports show minutes), are on the **same side** (the user or someone else; unknown when the
   export was imported without `--me`), and have the **same text** (whitespace and direction
-  marks aside). Media messages match media messages; their caption only has to match when the
-  export kept one. A system line matches any system line of the same minute.
+  marks aside). Media messages match media messages; their caption only has to match when both
+  copies have one. A system line matches any system line of the same minute.
 - Each message already there stands for at most one backup message: identical messages in one
   minute ("ok", "ok") are matched one to one, the same sender first, then anyone on that side.
 - A matched message keeps its export id and text; when the export left its media out, it gets
-  the backup's. Replies to it point to its export id. Without `--me`, the backup's own messages
+  the backup's, and the backup's reply, if it has none. Replies to it point to its export id. Without `--me`, the backup's own messages
   take the user's name from the export.
 - Backup ids hash the chat's jid and WhatsApp's key id, so Android and iPhone backups of the
   same chat give the same ids, and a second backup adds only what is new.
 
 What can't match stays twice: messages from a different time zone than the archive's
-`default_timezone`, edited messages, locations, and system lines worded differently.
+`default_timezone`, edited messages, locations, and system lines worded differently. A message
+deleted from a chat imported from an export can come back with a backup (under WhatsApp's id).
+
+Media of messages the archive already has in full is not read again from a later backup.
 
 ## Conversations across services
 

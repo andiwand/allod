@@ -63,11 +63,19 @@ const SCHEMA_VERSION = 4;
 /** Which file of a pair the gallery shows: the lowest rank in the pair. */
 const RANK: Record<Role, number> = { original: 0, edited: 1, raw: 2, "live-video": 3 };
 
-/** Only the first file of each pair: no file of its pair in its folder ranks before it. */
+/**
+ * Only the first file of each pair (no file of its pair in its folder ranks before it), and of
+ * each stack its cover. A stack whose cover isn't indexed (its file is gone, or offline in a
+ * folder read in place) shows its first version instead, as PhotoIndex.stack orders them, so
+ * that the others don't vanish with it.
+ */
 function primary(table: string): string {
   return `NOT EXISTS (SELECT 1 FROM items o
     WHERE o.pair = ${table}.pair AND o.dir = ${table}.dir AND o.rank < ${table}.rank)
-    AND (${table}.stack IS NULL OR ${table}.stack = ${table}.sha256)`;
+    AND (${table}.stack IS NULL OR ${table}.stack = ${table}.sha256 OR (
+      NOT EXISTS (SELECT 1 FROM items c WHERE c.stack = ${table}.stack AND c.sha256 = c.stack)
+      AND NOT EXISTS (SELECT 1 FROM items o WHERE o.stack = ${table}.stack
+        AND (o.sort_ms < ${table}.sort_ms OR (o.sort_ms = ${table}.sort_ms AND o.path < ${table}.path)))))`;
 }
 const PRIMARY = primary("items");
 
@@ -153,6 +161,7 @@ export class PhotoIndex {
   private readonly getStmt: StatementSync;
   private readonly putStmt: StatementSync;
   private readonly putItemStmt: StatementSync;
+  private readonly itemStmt: StatementSync;
 
   private constructor(db: DatabaseSync) {
     this.db = db;
@@ -201,9 +210,9 @@ export class PhotoIndex {
       CREATE INDEX IF NOT EXISTS items_stack ON items (stack);
     `);
     this.getStmt = db.prepare("SELECT path FROM files WHERE sha256 = ?");
-    this.putStmt = db.prepare(
-      "INSERT INTO files (sha256, path) VALUES (?, ?) ON CONFLICT(sha256) DO UPDATE SET path = excluded.path",
-    );
+    // One path per content and one content per path: a file edited in place replaces its row.
+    this.putStmt = db.prepare("INSERT OR REPLACE INTO files (sha256, path) VALUES (?, ?)");
+    this.itemStmt = db.prepare("SELECT * FROM items WHERE path = ?");
     this.putItemStmt = db.prepare(
       `INSERT OR REPLACE INTO items
          (path, dir, sha256, taken, sort_ms, kind, area, origin, confidence, role, rank, pair, albums,
@@ -354,9 +363,7 @@ export class PhotoIndex {
   }
 
   item(path: string): GalleryItem | undefined {
-    const row = this.db.prepare("SELECT * FROM items WHERE path = ?").get(path) as
-      | ItemRow
-      | undefined;
+    const row = this.itemStmt.get(path) as ItemRow | undefined;
     return row ? fromRow(row) : undefined;
   }
 
@@ -399,13 +406,24 @@ export class PhotoIndex {
       .all() as { year: number; count: number }[];
     const albums = this.db
       .prepare(
-        `SELECT j.value AS name, COUNT(*) AS count, MAX(items.sort_ms) AS newest,
-           (SELECT i2.path FROM items i2, json_each(i2.albums) j2
-             WHERE j2.value = j.value AND i2.kind = 'photo' AND ${primary("i2")} ORDER BY i2.sort_ms DESC LIMIT 1) AS cover
+        `SELECT j.value AS name, COUNT(*) AS count, MAX(items.sort_ms) AS newest
          FROM items, json_each(items.albums) j WHERE ${PRIMARY}
          GROUP BY j.value ORDER BY newest DESC`,
       )
-      .all() as { name: string; count: number; cover: string | null; newest: number }[];
+      .all() as { name: string; count: number; newest: number }[];
+    // Each album's newest photo as its cover, in one pass (SQLite takes the bare column from the
+    // row with the MAX), not one search of all items per album.
+    const covers = new Map(
+      (
+        this.db
+          .prepare(
+            `SELECT j.value AS name, items.path AS cover, MAX(items.sort_ms)
+             FROM items, json_each(items.albums) j WHERE items.kind = 'photo' AND ${PRIMARY}
+             GROUP BY j.value`,
+          )
+          .all() as { name: string; cover: string }[]
+      ).map((r) => [r.name, r.cover]),
+    );
     const tags = this.db
       .prepare(
         `SELECT j.value AS name, COUNT(*) AS count FROM items, json_each(items.tags) j
@@ -419,7 +437,7 @@ export class PhotoIndex {
     return {
       areas: Object.fromEntries(areas.map((a) => [a.area, a.n])),
       years,
-      albums: albums.map((a) => ({ ...a, cover: a.cover ?? "" })),
+      albums: albums.map((a) => ({ ...a, cover: covers.get(a.name) ?? "" })),
       tags,
       questions: asked.n + dupes.n,
     };

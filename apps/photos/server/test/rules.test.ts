@@ -271,4 +271,13 @@ id = "x"
     expect(() => parseConfig('[layout]\ndefault_timezone = "Mars/Base"')).toThrow(ConfigError);
     expect(() => parseConfig('[layout]\nlibrary = "{nope}"')).toThrow(TemplateError);
   });
+
+  it("reads the imports folder of a folder read in place as one plain path", () => {
+    const imports = (value: string) =>
+      parseConfig(`[in_place]\nfolder = "/p"\nimports = '${value}'`).inPlace?.imports;
+    expect(imports("./Imports/")).toBe("Imports");
+    expect(imports("\\\\Phone\\\\2024")).toBe("Phone/2024");
+    expect(() => imports("Imports/../..")).toThrow(ConfigError);
+    expect(() => imports("/./")).toThrow(ConfigError);
+  });
 });
