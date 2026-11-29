@@ -30,7 +30,9 @@ A user sees these places:
   breadcrumb); a taken name is refused.
 - **Delete** a file, or a folder with everything in it: it goes to the place's bin (see "Bin"),
   at once and without asking; a note offers to undo it.
-- **Download**, and **preview** photos and videos (thumbnails for HEIC and RAW too, cached in
+- **Download** a file, or several things (chosen, a folder, everything shown) as one zip,
+  streamed by the server as it is made (`POST /api/files/:id/zip`, then `GET /api/zip/<token>`,
+  once, within 5 minutes); and **preview** photos and videos (thumbnails for HEIC and RAW too, cached in
   `<data>/.cache/files`, never in the folder).
 
 ## Bin

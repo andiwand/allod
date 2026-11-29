@@ -5,6 +5,7 @@
 
 import { createHash } from "node:crypto";
 import { open, stat } from "node:fs/promises";
+import { Readable } from "node:stream";
 import { SealedReader } from "@allod/seal";
 import sharp from "sharp";
 import type { Context } from "./context.ts";
@@ -107,6 +108,21 @@ export async function sendDecrypted(
   } finally {
     await closeOf(reader);
   }
+}
+
+/** An encrypted file's plain bytes as a stream (for a zip), read a megabyte at a time. */
+export async function decryptedStream(path: string, identity: string): Promise<Readable> {
+  const reader = await openSealed(path, identity);
+  return Readable.from(
+    (async function* () {
+      try {
+        for (let at = 0; at < reader.size; at += 1 << 20)
+          yield Buffer.from(await reader.read(at, Math.min(at + (1 << 20), reader.size)));
+      } finally {
+        await closeOf(reader);
+      }
+    })(),
+  );
 }
 
 /** An encrypted file's plain bytes, in memory (up to `limit`). */

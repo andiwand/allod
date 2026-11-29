@@ -2,7 +2,8 @@
 // (the server only ever sees the encrypted file and the sealed name), plain uploads and WebDAV
 // encrypted on arrival, renaming, moving, the bin, and deleting for good. See spec/encryption.md.
 
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -303,6 +304,37 @@ describe("encryption in Files", () => {
       `/api/files/${place}/doc?path=${encodeURIComponent(e.path)}`,
     );
     expect(await lockedDoc.text()).toContain("Unlock again");
+  });
+
+  it("zips chosen files and folders, encrypted ones decrypted while the server holds the key", async () => {
+    await anna.call("POST", "/api/keys/session", { identity: pair.identity });
+    const offer = await anna.call("POST", `/api/files/${place}/zip`, {
+      paths: ["open.txt", "Private"],
+    });
+    expect(offer.status).toBe(200);
+    const res = await anna.raw("GET", String(offer.data.url));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-disposition")).toContain("Files.zip");
+    const dir = await mkdtemp(join(tmpdir(), "allod-zip-"));
+    const zip = join(dir, "x.zip");
+    await writeFile(zip, new Uint8Array(await res.arrayBuffer()));
+    const read = execFileSync(
+      "python3",
+      [
+        "-c",
+        "import sys,zipfile,json;z=zipfile.ZipFile(sys.argv[1]);assert z.testzip() is None;print(json.dumps({i.filename:z.read(i).decode('latin1') for i in z.infolist()}))",
+        zip,
+      ],
+      { encoding: "utf8" },
+    );
+    const files = JSON.parse(read) as Record<string, string>;
+    expect(files["open.txt"]).toBe("open");
+    expect(files["Private/notes.txt"]).toBe("plain notes");
+    expect(files["Private/Beach.jpg"]).toBe("a very private picture");
+    await rm(dir, { recursive: true, force: true });
+    // Once only, and only for whoever asked.
+    expect((await anna.raw("GET", String(offer.data.url))).status).toBe(404);
+    await anna.call("DELETE", "/api/keys/session");
   });
 
   let folderId = "";

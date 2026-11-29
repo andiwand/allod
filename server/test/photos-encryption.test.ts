@@ -3,8 +3,9 @@
 // owner), and a plain photo encrypted in the browser (the plain one goes, without its name in
 // deleted.jsonl). See "Photos" in spec/encryption.md.
 
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -201,6 +202,36 @@ describe("encryption in Photos", () => {
     });
     await waitJob((job2.data.job as { id: number }).id);
     expect((await call("GET", `/api/photos/${lib}/items`)).data.items).toHaveLength(1);
+  });
+
+  it("zips chosen photos; encrypted ones only while the server holds the key", async () => {
+    const plain = (await call("GET", `/api/photos/${lib}/items`)).data.items as { path: string }[];
+    const sealed = (await call("GET", `/api/photos/${lib}/encrypted`)).data.items as {
+      id: string;
+    }[];
+    const paths = [plain[0]?.path as string, `encrypted/${sealed[0]?.id}`];
+    const names = async () => {
+      const offer = await call("POST", `/api/photos/${lib}/zip`, { paths, name: "Summer" });
+      const res = await fetch(base + String(offer.data.url), { headers: { cookie } });
+      expect(res.headers.get("content-disposition")).toContain("Summer.zip");
+      const dir = await mkdtemp(join(tmpdir(), "allod-pzip-"));
+      await writeFile(join(dir, "x.zip"), new Uint8Array(await res.arrayBuffer()));
+      const out = execFileSync(
+        "python3",
+        [
+          "-c",
+          "import sys,zipfile;z=zipfile.ZipFile(sys.argv[1]);assert z.testzip() is None;print('\\n'.join(sorted(z.namelist())))",
+          join(dir, "x.zip"),
+        ],
+        { encoding: "utf8" },
+      );
+      await rm(dir, { recursive: true, force: true });
+      return out.trim().split("\n");
+    };
+    expect(await names()).toEqual([plain[0]?.path.split("/").at(-1)]);
+    await call("POST", "/api/keys/session", { identity: pair.identity });
+    expect((await names()).sort()).toEqual([plain[0]?.path.split("/").at(-1), "beach.jpg"].sort());
+    await call("DELETE", "/api/keys/session");
   });
 
   it("stores a photo encrypted in the browser, and removes the plain one it replaces", async () => {

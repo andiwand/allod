@@ -967,6 +967,20 @@ export class MailLibrary {
     return { name: info.name, type: info.type, bytes };
   }
 
+  /** Every attachment a message carries (not the pictures shown in its text), with its bytes. */
+  async attachments(uid: string): Promise<{ name: string; type: string; bytes: Uint8Array }[]> {
+    const file = this.file(uid);
+    if (!file) return [];
+    const email = await parseMessage(await readFile(file));
+    const out: { name: string; type: string; bytes: Uint8Array }[] = [];
+    for (const info of attachmentsOf(email)) {
+      if (info.inline) continue;
+      const bytes = attachmentBytes(email, info.part);
+      if (bytes) out.push({ name: info.name, type: info.type, bytes });
+    }
+    return out;
+  }
+
   /**
    * The message as one HTML page for a sandboxed frame: its HTML (or its text), images it
    * carries put in place (cid:), nothing that refreshes or sends a referrer. Whether remote

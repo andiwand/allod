@@ -85,6 +85,7 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 - Upload files and folders by drop, new folder, rename, move (also by drag), delete, download,
   previews; the same folders over WebDAV.
 - A bin per place: deleting moves there (Undo, restore, empty), 30 days, also for WebDAV.
+- Downloads of several things as one zip (Files, Photos, a message's attachments), streamed.
 
 **Documents** ([spec/documents.md](spec/documents.md))
 - Office files and PDFs open as pages in Files (OpenDocument.core, rendered on the server, shown
@@ -122,18 +123,17 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 
 Next, in this order:
 
-1. **Downloads:** choose several files, photos or attachments and download them as one zip.
-2. **Encryption, further:** the open items under "Privacy from the server's admin".
-3. **Documents, further:** the text of documents for search; light editing and saving.
-4. **Mail, further:** flags pushed back and IMAP IDLE; Gmail over OAuth; deletes mirrored by
+1. **Encryption, further:** the open items under "Privacy from the server's admin".
+2. **Documents, further:** the text of documents for search; light editing and saving.
+3. **Mail, further:** flags pushed back and IMAP IDLE; Gmail over OAuth; deletes mirrored by
    choice; restore with IMAP `APPEND`; `.eml` and `.pst` imports. Then search across apps,
    asking questions (LLM slot) and the MCP server.
-5. **Calendar + Contacts:** `.ics` per item, vCard 4 per contact; CalDAV/CardDAV so phones and
+4. **Calendar + Contacts:** `.ics` per item, vCard 4 per contact; CalDAV/CardDAV so phones and
    Thunderbird work as clients; import from Google APIs or Takeout.
-6. **Notes:** Markdown with front matter, attachments next to the note, Keep import. One writer
+5. **Notes:** Markdown with front matter, attachments next to the note, Keep import. One writer
    at a time first; CRDT later.
-7. **More messengers:** voice-message transcripts, Signal Android backup, iMessage (`chat.db`).
-8. **Native phone app** (Swift, Kotlin): camera-roll backup as a push source.
+6. **More messengers:** voice-message transcripts, Signal Android backup, iMessage (`chat.db`).
+7. **Native phone app** (Swift, Kotlin): camera-roll backup as a push source.
 
 Parked, to think about again: Google Photos and iCloud kept in sync continuously (beyond
 Takeout), push sources and the browser extension (see "Sources" under Architecture and

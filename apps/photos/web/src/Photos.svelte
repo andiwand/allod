@@ -1,7 +1,10 @@
 <script lang="ts">
+import { decryptBytes } from "@allod/seal";
 import {
   count,
   Dialog,
+  decryptsOnServer,
+  downloadZip,
   Empty,
   get,
   Icon,
@@ -10,12 +13,18 @@ import {
   post,
   put,
   requireUnlock,
+  saveBlob,
   seal,
+  sealIdentity,
+  uniqueZipNames,
+  type ZipFile,
+  zipBlob,
 } from "@allod/web-ui";
 import { untrack } from "svelte";
 import {
   encrypted,
   encryptedAlbumName,
+  encryptedPhoto,
   forgetEncrypted,
   isEncryptedPath,
   loadEncrypted,
@@ -24,7 +33,7 @@ import {
 } from "./encrypted.svelte.ts";
 import Gallery from "./Gallery.svelte";
 import Review from "./Review.svelte";
-import { type Summary, tagName, thumbUrl } from "./types.ts";
+import { fileUrl, type Summary, tagName, thumbUrl } from "./types.ts";
 
 type View = "timeline" | "albums" | "undated" | "received" | "album" | "tag" | "review" | "search";
 
@@ -227,6 +236,51 @@ async function encryptAlbum() {
   }
 }
 let confirmAlbum = $state(false);
+
+// ---------- downloading chosen photos as a zip ----------
+
+let zipping = $state(false);
+async function downloadChosen() {
+  if (!chosen.length) return;
+  zipping = true;
+  error = "";
+  const name =
+    view === "album" && album ? albumTitle(album) : view === "tag" && tag ? tagName(tag) : "Photos";
+  try {
+    // The server makes it, unless encrypted photos are decrypted on this device.
+    if (!chosen.some(isEncryptedPath) || decryptsOnServer()) {
+      await downloadZip(`/api/photos/${library.id}/zip`, { paths: chosen, name });
+      return;
+    }
+    const identity = await sealIdentity();
+    if (!identity) throw new Error("Unlock to download encrypted photos.");
+    const unique = uniqueZipNames();
+    const out: ZipFile[] = [];
+    for (const path of chosen) {
+      if (isEncryptedPath(path)) {
+        const p = encryptedPhoto(path);
+        const res = await fetch(`/api/photos/${library.id}/encrypted/${path.slice(10)}/file`);
+        if (!res.ok) throw new Error("An encrypted photo can't be read.");
+        out.push({
+          name: unique(p?.name ?? path.slice(10)),
+          data: await decryptBytes(identity, new Uint8Array(await res.arrayBuffer())),
+          ...(p?.record.taken ? { modified: new Date(p.record.taken) } : {}),
+        });
+      } else {
+        const res = await fetch(fileUrl(library.id, path));
+        out.push({
+          name: unique(path.split("/").at(-1) ?? "photo"),
+          data: new Uint8Array(await res.arrayBuffer()),
+        });
+      }
+    }
+    saveBlob(zipBlob(out), `${name}.zip`);
+  } catch (e) {
+    error = (e as Error).message;
+  } finally {
+    zipping = false;
+  }
+}
 
 let scanning = $state(false);
 async function scan() {
@@ -453,6 +507,7 @@ async function rename() {
           <button class="btn quiet small" onclick={() => (chosen = chosen.length === shown.length ? [] : [...shown])}>{chosen.length === shown.length && shown.length ? "None" : "All"}</button>
           <span class="grow"></span>
           <button class="btn ghost small" onclick={() => { choosing = false; chosen = []; }}>Cancel</button>
+          <button class="btn ghost small" disabled={chosen.length === 0 || zipping} onclick={downloadChosen}><Icon name="download" size={16} /> {zipping ? "Making the zip…" : "Download"}</button>
           {#if seal.setUp && !inPlace}
             <button class="btn ghost small" disabled={!chosen.some((p) => !isEncryptedPath(p)) || !!encrypting} onclick={encryptChosen}><Icon name="lock" size={16} /> {encrypting || "Encrypt"}</button>
           {/if}

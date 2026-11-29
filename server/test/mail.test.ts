@@ -221,6 +221,14 @@ describe("mail", () => {
     expect(txt.text).toBe("Bring towels");
     const raw = await anna.call("GET", `/api/mail/${lib}/raw?m=${lake.uid}`);
     expect(raw.text).toContain("Message-ID: <m1@x>");
+    // All attachments as one zip.
+    const offer = await anna.call("POST", `/api/mail/${lib}/zip`, { m: lake.uid });
+    const zip = await fetch(base + offer.data.url, { headers: { cookie: anna.cookie } });
+    expect(zip.headers.get("content-disposition")).toContain("Lake%20photos.zip");
+    const bytes = Buffer.from(await zip.arrayBuffer());
+    expect(bytes.subarray(0, 4).toString("latin1")).toBe("PK\x03\x04");
+    expect(bytes.includes(Buffer.from("lake.png"))).toBe(true);
+    expect(bytes.includes(Buffer.from("Bring towels"))).toBe(true);
   });
 
   it("sends the stored password only to the server it was given for", async () => {

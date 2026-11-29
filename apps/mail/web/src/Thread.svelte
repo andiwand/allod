@@ -2,7 +2,7 @@
 // A thread: its messages oldest first, the one picked open. HTML mail is shown as its own page in
 // a sandboxed frame (no scripts, remote images only when asked); text as text.
 import { DocumentView, isDocumentName } from "@allod/documents-web";
-import { Avatar, bytes, Dialog, get, Icon, post, qs } from "@allod/web-ui";
+import { Avatar, bytes, Dialog, downloadZip, get, Icon, post, qs } from "@allod/web-ui";
 import { untrack } from "svelte";
 import {
   type AttachmentInfo,
@@ -214,6 +214,9 @@ const people = (list: { name: string; address: string }[]) =>
                     {/if}
                   {/each}
                 </div>
+                {#if files.length > 1}
+                  <button class="btn quiet small all" onclick={() => downloadZip(`/api/mail/${library}/zip`, { m: m.uid }).catch((e: Error) => (error = e.message))}><Icon name="download" size={16} /> Download all {files.length} as a zip</button>
+                {/if}
               {/if}
             {/if}
           {/if}
@@ -478,5 +481,8 @@ const people = (list: { name: string; address: string }[]) =>
     .list {
       padding: 4px 8px 24px;
     }
+  }
+  .all {
+    margin-top: 8px;
   }
 </style>

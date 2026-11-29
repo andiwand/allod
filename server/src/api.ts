@@ -10,7 +10,7 @@ import { mkdir, readdir, readFile, stat, truncate, utimes } from "node:fs/promis
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { DocumentError, isDocument } from "@allod/documents-server";
-import { BIN_DAYS, FileBin, FileSpaceError, nameLine } from "@allod/files-server";
+import { BIN_DAYS, type Entry, FileBin, FileSpaceError, nameLine } from "@allod/files-server";
 import type { Message } from "@allod/messages-server";
 import type { GalleryItem } from "@allod/photos-server";
 import { type NameLine, openName } from "@allod/seal";
@@ -22,7 +22,14 @@ import {
 } from "@allod/seal/node";
 import { appPasswordRoutes } from "./app-passwords.ts";
 import { AccessError, type Context, QuotaError } from "./context.ts";
-import { decryptedThumb, decryptToMemory, sendBytes, sendDecrypted, serverKey } from "./decrypt.ts";
+import {
+  decryptedStream,
+  decryptedThumb,
+  decryptToMemory,
+  sendBytes,
+  sendDecrypted,
+  serverKey,
+} from "./decrypt.ts";
 import { detect, detectNames, type Finding } from "./detect.ts";
 import {
   crumbsOf,
@@ -47,6 +54,7 @@ import { photosEncryptionRoutes } from "./photos-encryption.ts";
 import { type App, type Role, StateError, type User, verifyPassword } from "./state.ts";
 import { BROWSER_IMAGE, previewTools, thumbnail } from "./thumbs.ts";
 import { diskSpace } from "./usage.ts";
+import { offerZip, uniqueNames, type ZipEntry, zipName, zipRoutes } from "./zip.ts";
 
 export const SESSION_COOKIE = "allod_session";
 const MAX_CHUNK = 64 * 1024 * 1024;
@@ -246,6 +254,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   appPasswordRoutes(router, ctx, userOf);
   keyRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
   mailRoutes(router, ctx, userOf);
+  zipRoutes(router, userOf);
   filesEncryptionRoutes(router, ctx, userOf);
   photosEncryptionRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
 
@@ -338,6 +347,55 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     await sendFile(req, thumb, {
       cache: "private, max-age=31536000, immutable",
       type: "image/webp",
+    });
+  });
+
+  /**
+   * Chosen photos as one zip, each with its pair (Live Photo video, RAW, edit), by its name in
+   * the library. Encrypted ones go in decrypted while the server holds the session's key; else
+   * they are left out (the browser zips them itself when it decrypts them).
+   */
+  router.post("/api/photos/:id/zip", async (req) => {
+    const user = userOf(req);
+    const { photos: library } = await photos(req);
+    const body = await readJson<{ paths?: unknown[]; name?: string }>(req, 4 * 1024 * 1024);
+    const paths = strings(body.paths);
+    if (!paths.length) throw new HttpError(400, "which photos?");
+    const identity = ctx.keys.sessionIdentity(user, auth.get(req)?.session);
+    const unique = uniqueNames();
+    const seen = new Set<string>();
+    const entries: ZipEntry[] = [];
+    for (const path of paths) {
+      const sealed = /^encrypted\/([a-z2-7]{26})$/.exec(path);
+      if (sealed) {
+        if (!identity) continue;
+        const id = sealed[1] as string;
+        const details = JSON.parse(
+          new TextDecoder().decode(
+            await decryptToMemory(library.encrypted.path(id, "json"), identity, 4 << 20),
+          ),
+        ) as { name?: string; record?: { taken?: string } };
+        const file = library.encrypted.path(id, "file");
+        entries.push({
+          name: unique(details.name || `${id}`),
+          ...(details.record?.taken ? { modified: new Date(details.record.taken) } : {}),
+          stream: () => decryptedStream(file, identity),
+        });
+        continue;
+      }
+      const item = itemOrThrow(library, path);
+      for (const one of [item, ...library.pairOf(item)]) {
+        if (seen.has(one.path)) continue;
+        seen.add(one.path);
+        entries.push({
+          name: unique(basename(one.path)),
+          ...(one.taken ? { modified: new Date(one.taken) } : {}),
+          file: library.resolve(one.path),
+        });
+      }
+    }
+    return offerZip(user, zipName(String(body.name ?? "") || "Photos"), async function* () {
+      yield* entries;
     });
   });
 
@@ -854,6 +912,55 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     );
     changed();
     return { path };
+  });
+
+  /**
+   * Chosen files and folders (with what is in them) as one zip. Encrypted ones go in decrypted
+   * while the server holds the session's key, else as they are on disk (the browser zips
+   * encrypted ones itself when it decrypts them).
+   */
+  router.post("/api/files/:id/zip", async (req) => {
+    const user = userOf(req);
+    const { space } = await place(req);
+    const body = await readJson<{ paths?: unknown[]; name?: string }>(req, 4 * 1024 * 1024);
+    const paths = strings(body.paths);
+    if (!paths.length) throw new HttpError(400, "which files?");
+    const chosen: Entry[] = [];
+    for (const p of paths) {
+      const info = await files(() => space.info(p));
+      const line = await space.encryptedAt(await space.resolve(p));
+      chosen.push(line ? { ...info, encrypted: line } : info);
+    }
+    const identity = ctx.keys.sessionIdentity(user, auth.get(req)?.session);
+    const keys = identity ? new EntryKeys(space.root, identity) : undefined;
+    const unique = uniqueNames();
+    const nameOf = async (e: Entry) => {
+      if (!e.encrypted || !keys) return { name: e.name, open: !e.encrypted };
+      try {
+        return { name: openName(await keys.get(e.encrypted.k), e.encrypted).name, open: true };
+      } catch {
+        return { name: e.name, open: false };
+      }
+    };
+    async function* one(e: Entry, prefix: string): AsyncGenerator<ZipEntry> {
+      const { name, open } = await nameOf(e);
+      const at = prefix ? `${prefix}/${name}` : name;
+      const abs = await space.resolve(e.path);
+      const modified = new Date(e.modified);
+      if (e.dir) {
+        const inside = await space.list(e.path);
+        if (!inside.length) yield { name: unique(at), dir: true, modified };
+        for (const child of inside) yield* one(child, at);
+      } else if (e.encrypted && open && identity) {
+        yield { name: unique(at), modified, stream: () => decryptedStream(abs, identity) };
+      } else yield { name: unique(at), modified, file: abs };
+    }
+    const label =
+      String(body.name ?? "") ||
+      (chosen.length === 1 ? (await nameOf(chosen[0] as Entry)).name : "");
+    return offerZip(user, zipName(label || "Files"), async function* () {
+      for (const e of chosen) yield* one(e, "");
+    });
   });
 
   /** Deleting moves to the place's bin; answers the item, to undo with a restore. */

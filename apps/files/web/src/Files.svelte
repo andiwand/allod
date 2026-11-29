@@ -11,6 +11,7 @@ import {
   Dialog,
   decryptsOnServer,
   del,
+  downloadZip,
   droppedFiles,
   Empty,
   get,
@@ -21,10 +22,14 @@ import {
   post,
   qs,
   requireUnlock,
+  saveBlob,
   seal,
   type UploadInfo,
   type UploadSource,
+  uniqueZipNames,
   upload,
+  type ZipFile,
+  zipBlob,
 } from "@allod/web-ui";
 import { untrack } from "svelte";
 import { listFolder, PlaceCrypt, typeOf } from "./crypt.ts";
@@ -82,6 +87,73 @@ let crumbLines: (NameLine | null)[] = $state([]);
 let opened: Record<string, NameDetails | null> = $state({});
 /** Encrypting or decrypting a tree: what it is at. */
 let working: string | undefined = $state();
+/** Choosing several things (to download as a zip, or delete): their paths. */
+let choosing = $state(false);
+let chosen: string[] = $state([]);
+let zipping = $state(false);
+$effect(() => {
+  void place?.id;
+  void path;
+  choosing = false;
+  chosen = [];
+});
+const toggle = (e: Entry) =>
+  (chosen = chosen.includes(e.path) ? chosen.filter((p) => p !== e.path) : [...chosen, e.path]);
+
+/**
+ * Downloads things as one zip: made by the server, or here when encrypted things are decrypted
+ * on this device (the server can't read them then).
+ */
+async function downloadMany(list: Entry[], name?: string) {
+  if (!place || !list.length || !crypt) return;
+  const id = place.id;
+  error = "";
+  zipping = true;
+  try {
+    const title =
+      name ??
+      (list.length === 1
+        ? label(list[0] as Entry)
+        : crumbs.length
+          ? crumbLabel(crumbs.at(-1) as string, crumbs.length - 1)
+          : place.name);
+    if (!list.some((e) => e.encrypted) || decryptsOnServer()) {
+      await downloadZip(`/api/files/${id}/zip`, { paths: list.map((e) => e.path), name: title });
+      return;
+    }
+    if (seal.locked && !(await requireUnlock())) return;
+    const c = crypt;
+    const unique = uniqueZipNames();
+    const out: ZipFile[] = [];
+    const add = async (e: Entry, prefix: string): Promise<void> => {
+      if (e.encrypted) await reveal([e.encrypted]);
+      const d = details(e);
+      const at = prefix ? `${prefix}/${d?.name ?? e.name}` : (d?.name ?? e.name);
+      if (e.dir) {
+        for (const child of await listFolder(id, e.path)) await add(child, at);
+        return;
+      }
+      const data = e.encrypted
+        ? await c.bytes(e.path)
+        : new Uint8Array(await (await fetch(fileUrl(e))).arrayBuffer());
+      out.push({ name: unique(at), data, modified: new Date(d?.modified || e.modified) });
+    };
+    for (const e of list) await add(e, "");
+    saveBlob(zipBlob(out), `${title}.zip`);
+  } catch (err) {
+    error = (err as Error).message;
+  } finally {
+    zipping = false;
+  }
+}
+
+async function removeChosen() {
+  const list = shown.filter((e) => chosen.includes(e.path));
+  for (const e of list) await remove(e);
+  choosing = false;
+  chosen = [];
+}
+
 /** On a phone: the row whose other actions are shown. */
 let acting: Entry | undefined = $state();
 /** Turning a folder's rule on: whether to encrypt what is there already too. */
@@ -847,6 +919,21 @@ const daysLeft = (i: BinItem, days: number) =>
       </div>
     </header>
 
+    {#if entries?.length}
+      <div class="choosebar" class:on={choosing}>
+        {#if choosing}
+          <strong>{plural(chosen.length, "thing")} chosen</strong>
+          <button class="btn quiet small" onclick={() => (chosen = chosen.length === shown.length ? [] : shown.map((e) => e.path))}>{chosen.length === shown.length ? "None" : "All"}</button>
+          <span class="grow"></span>
+          <button class="btn ghost small" onclick={() => { choosing = false; chosen = []; }}>Cancel</button>
+          {#if writable}<button class="btn ghost small" disabled={!chosen.length} onclick={removeChosen}><Icon name="trash" size={16} /> Delete</button>{/if}
+          <button class="btn small" disabled={!chosen.length || zipping} onclick={() => downloadMany(shown.filter((e) => chosen.includes(e.path)))}><Icon name="download" size={16} /> {zipping ? "Making the zip…" : "Download"}</button>
+        {:else}
+          <button class="btn quiet small" onclick={() => (choosing = true)}><Icon name="check" size={16} /> Choose</button>
+          <button class="btn quiet small" disabled={zipping} onclick={() => downloadMany(shown)}><Icon name="download" size={16} /> {zipping ? "Making the zip…" : "Download all"}</button>
+        {/if}
+      </div>
+    {/if}
     {#if error}<p class="error-box">{error}</p>{/if}
     {#if working}<p class="working" role="status"><Icon name="lock" size={15} /> {working}</p>{/if}
 
@@ -861,8 +948,8 @@ const daysLeft = (i: BinItem, days: number) =>
     {:else if grid}
       <ul class="grid">
         {#each shown as e (e.path)}
-          <li class="tile" class:over={over === e.path} draggable={writable} ondragstart={(ev) => dragStart(ev, e)} ondragend={dragEnd} {...e.dir ? dropOn(e.path) : {}}>
-            <button class="open" onclick={() => open(e)} title={label(e)}>
+          <li class="tile" class:over={over === e.path} class:picked={choosing && chosen.includes(e.path)} draggable={writable && !choosing} ondragstart={(ev) => dragStart(ev, e)} ondragend={dragEnd} {...e.dir ? dropOn(e.path) : {}}>
+            <button class="open" onclick={() => (choosing ? toggle(e) : open(e))} title={label(e)}>
               <span class="pic">
                 {#if e.encrypted && !e.dir && decryptsOnServer() && details(e)?.type.startsWith("image/")}
                   <img src="{thumbUrl(e)}&decrypt=1" alt="" loading="lazy" onerror={(ev) => ((ev.currentTarget as HTMLImageElement).style.visibility = "hidden")} />
@@ -884,8 +971,9 @@ const daysLeft = (i: BinItem, days: number) =>
     {:else}
       <ul class="list">
         {#each shown as e (e.path)}
-          <li class="row" class:over={over === e.path} draggable={writable} ondragstart={(ev) => dragStart(ev, e)} ondragend={dragEnd} {...e.dir ? dropOn(e.path) : {}}>
-            <button class="open" onclick={() => open(e)}>
+          <li class="row" class:over={over === e.path} class:picked={choosing && chosen.includes(e.path)} draggable={writable && !choosing} ondragstart={(ev) => dragStart(ev, e)} ondragend={dragEnd} {...e.dir ? dropOn(e.path) : {}}>
+            {#if choosing}<input class="pick" type="checkbox" checked={chosen.includes(e.path)} onchange={() => toggle(e)} aria-label="Choose {label(e)}" />{/if}
+            <button class="open" onclick={() => (choosing ? toggle(e) : open(e))}>
               <span class="ico">
                 {#if e.encrypted && !e.dir && decryptsOnServer() && details(e)?.type.startsWith("image/")}
                   <img src="{thumbUrl(e)}&decrypt=1" alt="" loading="lazy" onerror={(ev) => ((ev.currentTarget as HTMLImageElement).style.visibility = "hidden")} />
@@ -904,7 +992,7 @@ const daysLeft = (i: BinItem, days: number) =>
             </button>
             <span class="acts">
               {#if e.dir}
-                <span class="icon-btn spacer" aria-hidden="true"></span>
+                <button class="icon-btn" aria-label="Download {label(e)} as a zip" title="Download as a zip" disabled={zipping} onclick={() => downloadMany([e])}><Icon name="download" size={17} /></button>
               {:else if e.encrypted}
                 <button class="icon-btn" aria-label="Download {label(e)}" title="Download (decrypted on this device)" onclick={() => downloadEncrypted(e)}><Icon name="download" size={17} /></button>
               {:else}
@@ -1669,5 +1757,36 @@ const daysLeft = (i: BinItem, days: number) =>
     .acts .narrow {
       display: grid;
     }
+  }
+  .choosebar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin: -6px 0 12px;
+    padding: 6px 0;
+  }
+  .choosebar.on {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+  }
+  .grow {
+    flex: 1;
+  }
+  .pick {
+    margin: 0 4px 0 6px;
+    width: 18px;
+    height: 18px;
+    accent-color: var(--accent);
+  }
+  .row.picked,
+  .tile.picked .pic {
+    background: var(--accent-soft);
+  }
+  .tile.picked .pic {
+    outline: 2px solid var(--accent);
   }
 </style>

@@ -6,6 +6,7 @@
 
 import { randomBytes } from "node:crypto";
 import { basename } from "node:path";
+import { Readable } from "node:stream";
 import { DocumentError, isDocument } from "@allod/documents-server";
 import {
   type AccountConfig,
@@ -26,6 +27,7 @@ import {
   sendFile,
 } from "./http.ts";
 import type { Job, LibraryAccess, User } from "./state.ts";
+import { offerZip, uniqueNames, zipName } from "./zip.ts";
 
 /** How a message's page may load things: nothing from elsewhere, and no scripts at all. */
 export function mailPageCsp(images: boolean): string {
@@ -303,6 +305,27 @@ export function mailRoutes(router: Router, ctx: Context, userOf: (req: Request) 
   });
 
   const partParam = (req: Request) => intParam(req.query.get("part"), "part");
+
+  /** A message's attachments as one zip. */
+  router.post("/api/mail/:id/zip", async (req) => {
+    const { mail } = await archive(req);
+    const body = await readJson<{ m?: string }>(req);
+    const uid = String(body.m ?? "");
+    if (!uid || uid.length > 300 || /[/\\\0]/.test(uid)) throw new HttpError(400, "m: a message");
+    const detail = known(await mail.message(uid));
+    const files = await mail.attachments(uid);
+    if (!files.length) throw new HttpError(404, "this message has no attachments");
+    const unique = uniqueNames();
+    const modified = new Date(detail.date ?? Date.now());
+    return offerZip(userOf(req), zipName(detail.subject || "Attachments"), async function* () {
+      for (const f of files)
+        yield {
+          name: unique(f.name),
+          modified,
+          stream: async () => Readable.from([Buffer.from(f.bytes)]),
+        };
+    });
+  });
 
   router.get("/api/mail/:id/attachment", async (req) => {
     const { mail } = await archive(req);
