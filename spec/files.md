@@ -141,5 +141,5 @@ drive").
 
 ## Open points
 
-- Sharing a link to a file or folder with someone without an account.
-- Search across places, with the text of documents (see "Order of work" in PLAN.md).
+- Upload links: people without an account adding files to a folder (see
+  [`sharing.md`](sharing.md)).

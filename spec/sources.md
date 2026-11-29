@@ -465,6 +465,10 @@ below).
 - **Runs** as a job when added (after signing in and finding collections), on "Sync now", and on
   its schedule (every 30 minutes by default), as mail does. Only admins may use a server that
   isn't HTTPS.
+- **Addresses:** every request, redirects and item addresses too, goes to a public HTTPS server
+  (no loopback, private or link-local addresses), and items only to the collection's own
+  server; an answer is read up to 32 MB. An admin's account with an `http://` address may reach
+  the server's own network.
 
 ## Later sources on the same model
 

@@ -171,3 +171,25 @@ it("says plainly when the password is wrong", async () => {
     ),
   ).rejects.toThrow(/app password/);
 });
+
+it("goes only to public HTTPS servers, unless an admin set up a plain one", async () => {
+  const { allowedUrl } = await import("../src/index.ts");
+  expect(allowedUrl("https://caldav.icloud.com/")).toBe(true);
+  expect(allowedUrl("https://p42-caldav.icloud.com:443/123/calendars/")).toBe(true);
+  for (const bad of [
+    "http://caldav.example.org/",
+    "https://localhost/",
+    "https://127.0.0.1/",
+    "https://10.0.0.5/",
+    "https://192.168.1.2/",
+    "https://172.20.0.1/",
+    "https://169.254.169.254/latest/meta-data",
+    "https://[::1]/",
+    "https://[fd00::1]/",
+    "https://printer.local/",
+    "file:///etc/passwd",
+  ])
+    expect(allowedUrl(bad), bad).toBe(false);
+  expect(allowedUrl("http://10.0.0.5/", true)).toBe(true);
+  expect(allowedUrl("file:///etc/passwd", true)).toBe(false);
+});

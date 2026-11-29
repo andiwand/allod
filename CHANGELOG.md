@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Review and fixes:** calendar and contacts accounts reach only public HTTPS servers (also
+  through redirects and item addresses), and read at most 32 MB of an answer; items named with
+  an upper-case extension there are copied too.
+- The plan collects the open items of every app in one place.
+
 ## 0.11.0 — 2026-11-29
 
 - **Calendars and contacts from iCloud** (and Fastmail, Nextcloud, any CalDAV or CardDAV

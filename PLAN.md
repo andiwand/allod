@@ -61,12 +61,31 @@ formats in the specs.
 3. **More messengers:** voice-message transcripts, Signal Android backup, iMessage.
 4. **Phone app** (Swift, Kotlin): camera-roll backup.
 
-Loose ends: answering invitations (needs sending mail); upload links; live typing in notes;
-Mail and Messages read in the browser; encrypting per mail account or chat.
 
 Parked: the browser extension (reading Google Photos' website). Not possible: Google Photos'
 API and the Data Portability API don't give the library (2025, 2026); the Picker gives up to
 2,000 chosen items.
+
+## Open items
+
+Known gaps of what is built, by app. Details in each spec's open points.
+
+- **Calendar:** answering invitations (needs sending mail); a cancelled invitation from Mail is
+  added like any other, not removed; subtasks and repeating tasks in the web.
+- **Calendar and contacts accounts:** one way only (changes made here aren't sent there); Google
+  needs its sign-in (see Next).
+- **Mail:** see Next; Gmail labels pushed back; exporting a folder as mbox.
+- **Messages:** reactions, edits and polls from backups; attachments opened as documents, as in
+  Mail.
+- **Notes:** changes shown letter by letter as typed; a rich editor.
+- **Photos:** AV1 videos get no preview (the image's small ffmpeg has no AV1 decoder); a better
+  date arriving later doesn't move the file; open questions in [spec/photos.md](spec/photos.md).
+- **Encryption:** Mail and Messages read in the browser (now on the server only); encrypting per
+  mail account or chat; matching a WhatsApp export with a backup isn't done for encrypted chats;
+  command-line imports into an encrypting Messages archive (the server names its chats).
+- **Sharing:** upload links; links to a note or a calendar.
+- **Server:** syncs (mail, calendar and contacts accounts) don't check the owner's quota.
+- **Apps:** phone and desktop apps (they close the web app's weak spot).
 
 ## Search and AI
 

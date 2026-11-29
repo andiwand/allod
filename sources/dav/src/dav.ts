@@ -26,8 +26,74 @@ export interface DavAccount {
   deletes: "follow" | "keep";
 }
 
-/** How requests sign in: an Authorization header (Basic with an app password, or Bearer). */
-export type DavAuth = () => Promise<string>;
+/**
+ * How requests sign in: an Authorization header (Basic with an app password, or Bearer).
+ * `plainOk`: plain HTTP and addresses on the server's own network allowed (an account an admin
+ * set up with an http:// address); else every request must go to a public HTTPS server.
+ */
+export type DavAuth = (() => Promise<string>) & { plainOk?: boolean };
+
+/** At most this much of one answer is read (a server sending without end is stopped). */
+const MAX_ANSWER = 32 * 1024 * 1024;
+
+/** An address requests may go to: HTTPS to a public host, unless `plainOk`. */
+export function allowedUrl(url: string, plainOk = false): boolean {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (plainOk) return u.protocol === "https:" || u.protocol === "http:";
+  if (u.protocol !== "https:") return false;
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return false;
+  // IP addresses of this machine, the local network, link-local (cloud metadata) and the like.
+  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+  }
+  if (host.includes(":")) {
+    if (
+      host === "::" ||
+      host === "::1" ||
+      /^(fc|fd|fe8|fe9|fea|feb)/.test(host) ||
+      host.startsWith("::ffff:")
+    )
+      return false;
+  }
+  return true;
+}
+
+/** Reads an answer, at most MAX_ANSWER of it. */
+async function readText(res: Response): Promise<string> {
+  const reader = res.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > MAX_ANSWER) {
+      await reader.cancel().catch(() => {});
+      throw new DavError("the server's answer is too big");
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/** The auth with the account's rule for addresses. */
+const forAccount = (auth: DavAuth, account: Pick<DavAccount, "url">): DavAuth =>
+  Object.assign(() => auth(), {
+    plainOk: account.url.startsWith("http:") || auth.plainOk === true,
+  });
 
 export const basicAuth =
   (username: string, password: string): DavAuth =>
@@ -71,6 +137,10 @@ async function request(
 ): Promise<{ status: number; text: string; url: string }> {
   let at = url;
   for (let hop = 0; hop < 6; hop++) {
+    if (!allowedUrl(at, auth.plainOk))
+      throw new DavError(
+        `the server pointed to an address Allod doesn't go to (${new URL(at).host})`,
+      );
     let res: Response;
     try {
       res = await fetch(at, {
@@ -92,7 +162,7 @@ async function request(
       at = new URL(location, at).href;
       continue;
     }
-    const text = await res.text();
+    const text = await readText(res);
     if (res.status === 401 || res.status === 403)
       throw new DavError(
         "the server didn't take the username and password (an app password?)",
@@ -148,8 +218,9 @@ const hrefIn = (n: XmlNode | undefined, base: string) => {
 /** The calendars or address books of an account. */
 export async function discover(
   account: Pick<DavAccount, "kind" | "url">,
-  auth: DavAuth,
+  given: DavAuth,
 ): Promise<RemoteCollection[]> {
+  const auth = forAccount(given, account);
   const start = new URL(account.url);
   if (start.pathname === "/" || start.pathname === "")
     start.pathname = `/.well-known/${account.kind}`;
@@ -229,9 +300,7 @@ const ext = (kind: DavKind) => (kind === "caldav" ? ".ics" : ".vcf");
 function nameFor(href: string, text: string, kind: DavKind, taken: Set<string>): string {
   const last = decodeURIComponent(href.split("/").at(-1) ?? "");
   let name =
-    last.toLowerCase().endsWith(ext(kind)) &&
-    /^[^\\/:*?"<>|\0]{1,200}$/.test(last) &&
-    !last.startsWith(".")
+    last.endsWith(ext(kind)) && /^[^\\/:*?"<>|\0]{1,200}$/.test(last) && !last.startsWith(".")
       ? last
       : undefined;
   if (!name) {
@@ -354,9 +423,10 @@ async function writeState(store: Collections, account: string, state: DavState):
 export async function syncAccount(
   store: Collections,
   account: DavAccount,
-  auth: DavAuth,
+  given: DavAuth,
   onProgress: (done: number, total: number, name: string) => void = () => {},
 ): Promise<DavSummary> {
+  const auth = forAccount(given, account);
   const state = await readState(store, account.name);
   const summary: DavSummary = { collections: 0, added: 0, changed: 0, deleted: 0 };
   try {
@@ -381,7 +451,10 @@ export async function syncAccount(
       }
       summary.collections++;
       if (remote.ctag && known.ctag === remote.ctag && Object.keys(known.items).length) continue;
-      const { changed, deleted, token } = await changes(remote, known, auth);
+      const { changed: all, deleted, token } = await changes(remote, known, auth);
+      // Items live on the collection's server: an address elsewhere is not followed.
+      const origin = new URL(remote.href).origin;
+      const changed = new Map([...all].filter(([h]) => new URL(h).origin === origin));
       const fetched = await fetchItems(remote.href, [...changed.keys()], account.kind, auth);
       const taken = new Set(Object.values(known.items).map((i) => i.name.toLowerCase()));
       for (const [href, item] of fetched) {
