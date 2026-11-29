@@ -13,20 +13,25 @@ import {
 } from "@allod/source-google-takeout";
 import { type DateOrder, importWhatsAppExport } from "@allod/source-whatsapp";
 import pc from "picocolors";
+import { Context } from "./context.ts";
 import { serve } from "./serve.ts";
 
 const HELP = `${pc.bold("allod")} – your data, owned outright
 
 ${pc.bold("Usage")}
-  allod serve [--port 8080] [--host 0.0.0.0] [--photos <folder>]
+  allod serve [--data <folder>] [--port 8080]
+  allod users add <username> [--admin] [--quota 50GB]
   allod photos import google-takeout <part>... --library <folder>
   allod photos reindex --library <folder>
   allod messages import whatsapp <export>... --library <folder>
 
 ${pc.bold("Serve")}
-  Runs the Allod server: a status page, /api/status and /healthz for now.
-  --photos <folder>  The Photos library to host (or ALLOD_PHOTOS).
+  Runs the Allod server with its web app: photos, messages, imports, users.
+  --data <folder>    Where user data lives (or ALLOD_DATA; default ./data).
+  --state <folder>   Accounts and jobs (or ALLOD_STATE; default <data>/.allod-server).
+  --import <folder>  A folder admins may import from (or ALLOD_IMPORT; repeatable).
   --port, --host     Where to listen (or PORT and HOST; default 8080 on 0.0.0.0).
+  The first visit asks for a setup code that the server prints in its log.
 
 ${pc.bold("Import a Google Photos Takeout")}
   <part>             Takeout parts: .zip, .tgz or unpacked folders. Give all parts of one
@@ -248,36 +253,116 @@ function expandParts(paths: string[]): string[] {
   });
 }
 
+function serverDirs(values: {
+  data?: string | undefined;
+  state?: string | undefined;
+  import?: string[] | undefined;
+}) {
+  const data = fromCwd(values.data ?? process.env.ALLOD_DATA ?? "data");
+  const state = values.state ?? process.env.ALLOD_STATE;
+  const roots =
+    values.import && values.import.length > 0
+      ? values.import
+      : (process.env.ALLOD_IMPORT ?? (existsSync("/import") ? "/import" : ""))
+          .split(":")
+          .filter(Boolean);
+  return {
+    dataDir: data,
+    ...(state ? { stateDir: fromCwd(state) } : {}),
+    importRoots: roots.map(fromCwd),
+  };
+}
+
 async function serveCommand(args: string[]): Promise<void> {
   const { values } = parseArgs({
     args,
     options: {
       port: { type: "string" },
       host: { type: "string" },
-      photos: { type: "string" },
+      data: { type: "string" },
+      state: { type: "string" },
+      import: { type: "string", multiple: true },
     },
   });
   const port = Number(values.port ?? process.env.PORT ?? 8080);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) fail(`not a port: ${values.port}`);
-  const photos = values.photos ?? process.env.ALLOD_PHOTOS;
-  const options: Parameters<typeof serve>[0] = {
+  const server = await serve({
     port,
     host: values.host ?? process.env.HOST ?? "0.0.0.0",
-  };
-  if (photos) options.photos = fromCwd(photos);
-  const stop = await serve(options);
+    ...serverDirs(values),
+  });
   let stopping = false;
   const shutdown = (signal: string) => {
     if (stopping) return;
     stopping = true;
     process.stdout.write(`${signal}: stopping\n`);
-    stop().then(
+    server.close().then(
       () => process.exit(0),
       () => process.exit(1),
     );
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
+}
+
+/** `allod users add <name> [--admin] [--quota 50GB]`: the password comes from ALLOD_PASSWORD or a prompt. */
+async function usersCommand(args: string[]): Promise<void> {
+  const [command, ...rest] = args;
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      data: { type: "string" },
+      state: { type: "string" },
+      admin: { type: "boolean" },
+      name: { type: "string" },
+      quota: { type: "string" },
+    },
+  });
+  const context = new Context(serverDirs(values));
+  try {
+    if (command === "list") {
+      for (const u of context.state.users()) {
+        process.stdout.write(
+          `${u.username.padEnd(20)} ${u.isAdmin ? "admin" : "user "} ${u.disabled ? pc.red("disabled") : ""}\n`,
+        );
+      }
+      return;
+    }
+    if (command !== "add" || !positionals[0])
+      fail("usage: allod users add <username> [--admin] [--name <name>] [--quota 50GB]");
+    const password =
+      process.env.ALLOD_PASSWORD ?? (await prompt(`Password for ${positionals[0]}: `));
+    const user = await context.createUser({
+      username: positionals[0].toLowerCase(),
+      password,
+      displayName: values.name ?? "",
+      isAdmin: values.admin === true,
+      quotaBytes: values.quota ? parseBytes(values.quota) : null,
+    });
+    process.stdout.write(
+      `${pc.green("✔")} Created ${pc.bold(user.username)}${user.isAdmin ? " (admin)" : ""}\n`,
+    );
+  } finally {
+    await context.close();
+  }
+}
+
+function parseBytes(text: string): number {
+  const m = /^(\d+(?:\.\d+)?)\s*(b|kb|mb|gb|tb)?$/i.exec(text.trim());
+  if (!m) fail(`not a size: ${text} (e.g. 50GB)`);
+  const unit = { b: 1, kb: 1e3, mb: 1e6, gb: 1e9, tb: 1e12 }[(m[2] ?? "b").toLowerCase() as "b"];
+  return Math.round(Number(m[1]) * unit);
+}
+
+async function prompt(question: string): Promise<string> {
+  const { createInterface } = await import("node:readline/promises");
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await rl.question(question);
+  } finally {
+    rl.close();
+  }
 }
 
 /** A folder of chat exports (.zip) stands for each of them; an unpacked export stays as it is. */
@@ -375,6 +460,7 @@ async function main(argv: string[]): Promise<void> {
   }
   if (app === "photos" && command === "reindex") return reindex(rest);
   if (app === "serve") return serveCommand(argv.slice(1));
+  if (app === "users") return usersCommand(argv.slice(1));
   if (app === "messages" && command === "import" && rest[0] === "whatsapp") {
     return importWhatsApp(rest.slice(1));
   }

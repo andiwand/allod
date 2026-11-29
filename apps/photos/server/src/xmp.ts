@@ -77,6 +77,8 @@ export function formatXmp(record: PhotoRecord): string {
     }
   }
   simple("xmp:Rating", record.rating);
+  simple("exif:PixelXDimension", record.width);
+  simple("exif:PixelYDimension", record.height);
   alt("dc:title", record.title);
   alt("dc:description", record.description);
   bag("dc:subject", record.subjects);
@@ -176,6 +178,12 @@ export function parseXmp(text: string): PhotoRecord {
   set("device", str("allod:device"));
   set("title", altOf(props["dc:title"]));
   set("description", altOf(props["dc:description"]));
+  const width = Number(str("exif:PixelXDimension"));
+  const height = Number(str("exif:PixelYDimension"));
+  if (width > 0 && height > 0) {
+    record.width = width;
+    record.height = height;
+  }
   const rating = str("xmp:Rating");
   if (rating !== undefined && rating !== "") record.rating = Number(rating);
   if (str("allod:archived") === "true") record.archived = true;

@@ -1,0 +1,618 @@
+// The server's own state: users, sessions, libraries and who may use them, uploads, import jobs
+// and settings. This is account data, not user data: photos and messages stay plain files in
+// the libraries. It lives in ALLOD_STATE (default <data>/.allod-server/state.sqlite).
+
+import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { promisify } from "node:util";
+
+const scrypt = promisify(scryptCb) as (
+  password: string,
+  salt: Buffer,
+  keylen: number,
+  options: { N: number; r: number; p: number; maxmem: number },
+) => Promise<Buffer>;
+
+export type App = "photos" | "messages";
+export const APPS: readonly App[] = ["photos", "messages"];
+export type Role = "read" | "write";
+
+export interface User {
+  id: number;
+  username: string;
+  displayName: string;
+  isAdmin: boolean;
+  /** Bytes the user's own libraries may use; null for no limit. */
+  quotaBytes: number | null;
+  disabled: boolean;
+  createdAt: string;
+}
+
+export interface Library {
+  id: number;
+  app: App;
+  name: string;
+  path: string;
+  /** The user whose own library this is; null for a shared library. */
+  ownerId: number | null;
+  createdAt: string;
+}
+
+export interface LibraryAccess extends Library {
+  role: Role | "owner";
+}
+
+export type JobStatus = "queued" | "running" | "done" | "failed";
+
+export interface Job {
+  id: number;
+  userId: number;
+  libraryId: number;
+  kind: string;
+  inputs: string[];
+  options: Record<string, unknown>;
+  status: JobStatus;
+  progress: Record<string, unknown> | null;
+  summary: Record<string, unknown> | null;
+  error: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+export interface Upload {
+  id: string;
+  userId: number;
+  name: string;
+  size: number;
+  received: number;
+  path: string;
+  createdAt: string;
+}
+
+const now = () => new Date().toISOString();
+
+const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+
+export async function hashPassword(password: string): Promise<string> {
+  const salt = randomBytes(16);
+  const hash = await scrypt(password.normalize("NFC"), salt, 32, SCRYPT);
+  return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt.toString("base64")}$${hash.toString("base64")}`;
+}
+
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  const [kind, n, r, p, salt, hash] = stored.split("$");
+  if (kind !== "scrypt" || !salt || !hash) return false;
+  const expected = Buffer.from(hash, "base64");
+  const actual = await scrypt(
+    password.normalize("NFC"),
+    Buffer.from(salt, "base64"),
+    expected.length,
+    {
+      N: Number(n),
+      r: Number(r),
+      p: Number(p),
+      maxmem: SCRYPT.maxmem,
+    },
+  );
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
+export const USERNAME = /^[a-z0-9][a-z0-9._-]{1,31}$/;
+
+interface UserRow {
+  id: number;
+  username: string;
+  display_name: string;
+  password_hash: string;
+  is_admin: number;
+  quota_bytes: number | null;
+  disabled: number;
+  created_at: string;
+}
+
+function user(r: UserRow): User {
+  return {
+    id: r.id,
+    username: r.username,
+    displayName: r.display_name,
+    isAdmin: r.is_admin === 1,
+    quotaBytes: r.quota_bytes,
+    disabled: r.disabled === 1,
+    createdAt: r.created_at,
+  };
+}
+
+interface LibraryRow {
+  id: number;
+  app: string;
+  name: string;
+  path: string;
+  owner_id: number | null;
+  created_at: string;
+}
+
+function library(r: LibraryRow): Library {
+  return {
+    id: r.id,
+    app: r.app as App,
+    name: r.name,
+    path: r.path,
+    ownerId: r.owner_id,
+    createdAt: r.created_at,
+  };
+}
+
+interface JobRow {
+  id: number;
+  user_id: number;
+  library_id: number;
+  kind: string;
+  inputs: string;
+  options: string;
+  status: string;
+  progress: string | null;
+  summary: string | null;
+  error: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+function job(r: JobRow): Job {
+  return {
+    id: r.id,
+    userId: r.user_id,
+    libraryId: r.library_id,
+    kind: r.kind,
+    inputs: JSON.parse(r.inputs) as string[],
+    options: JSON.parse(r.options) as Record<string, unknown>,
+    status: r.status as JobStatus,
+    progress: r.progress ? (JSON.parse(r.progress) as Record<string, unknown>) : null,
+    summary: r.summary ? (JSON.parse(r.summary) as Record<string, unknown>) : null,
+    error: r.error,
+    createdAt: r.created_at,
+    startedAt: r.started_at,
+    finishedAt: r.finished_at,
+  };
+}
+
+export class State {
+  private readonly db: DatabaseSync;
+
+  constructor(path: string) {
+    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+    this.db = new DatabaseSync(path);
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE,
+        display_name TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        is_admin INTEGER NOT NULL DEFAULT 0,
+        quota_bytes INTEGER,
+        disabled INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS libraries (
+        id INTEGER PRIMARY KEY,
+        app TEXT NOT NULL,
+        name TEXT NOT NULL,
+        path TEXT NOT NULL UNIQUE,
+        owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS library_members (
+        library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role TEXT NOT NULL,
+        PRIMARY KEY (library_id, user_id)
+      );
+      CREATE TABLE IF NOT EXISTS uploads (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        received INTEGER NOT NULL DEFAULT 0,
+        path TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS jobs (
+        id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        inputs TEXT NOT NULL,
+        options TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL,
+        progress TEXT,
+        summary TEXT,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        started_at TEXT,
+        finished_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  // ---------- users ----------
+
+  countUsers(): number {
+    return (this.db.prepare("SELECT COUNT(*) AS n FROM users").get() as { n: number }).n;
+  }
+
+  users(): User[] {
+    return (
+      this.db.prepare("SELECT * FROM users ORDER BY username").all() as unknown as UserRow[]
+    ).map(user);
+  }
+
+  userById(id: number): User | undefined {
+    const r = this.db.prepare("SELECT * FROM users WHERE id = ?").get(id) as UserRow | undefined;
+    return r ? user(r) : undefined;
+  }
+
+  userByName(username: string): (User & { passwordHash: string }) | undefined {
+    const r = this.db.prepare("SELECT * FROM users WHERE username = ?").get(username) as
+      | UserRow
+      | undefined;
+    return r ? { ...user(r), passwordHash: r.password_hash } : undefined;
+  }
+
+  async createUser(input: {
+    username: string;
+    displayName?: string;
+    password: string;
+    isAdmin?: boolean;
+    quotaBytes?: number | null;
+  }): Promise<User> {
+    if (!USERNAME.test(input.username)) {
+      throw new StateError("username: 2–32 characters, lower case letters, digits, . _ -");
+    }
+    if (input.password.length < 8) throw new StateError("password: at least 8 characters");
+    if (this.userByName(input.username)) throw new StateError("this username is taken");
+    const result = this.db
+      .prepare(
+        `INSERT INTO users (username, display_name, password_hash, is_admin, quota_bytes, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.username,
+        input.displayName?.trim() || input.username,
+        await hashPassword(input.password),
+        input.isAdmin ? 1 : 0,
+        input.quotaBytes ?? null,
+        now(),
+      );
+    return this.userById(Number(result.lastInsertRowid)) as User;
+  }
+
+  async updateUser(
+    id: number,
+    patch: {
+      displayName?: string;
+      password?: string;
+      isAdmin?: boolean;
+      quotaBytes?: number | null;
+      disabled?: boolean;
+    },
+  ): Promise<User> {
+    const current = this.userById(id);
+    if (!current) throw new StateError("no such user");
+    if ((patch.isAdmin === false || patch.disabled === true) && current.isAdmin) {
+      const admins = this.users().filter((u) => u.isAdmin && !u.disabled && u.id !== id);
+      if (admins.length === 0) throw new StateError("the last admin can't lose admin rights");
+    }
+    if (patch.password !== undefined) {
+      if (patch.password.length < 8) throw new StateError("password: at least 8 characters");
+      this.db
+        .prepare("UPDATE users SET password_hash = ? WHERE id = ?")
+        .run(await hashPassword(patch.password), id);
+      this.db.prepare("DELETE FROM sessions WHERE user_id = ?").run(id);
+    }
+    if (patch.displayName !== undefined) {
+      this.db
+        .prepare("UPDATE users SET display_name = ? WHERE id = ?")
+        .run(patch.displayName.trim() || current.username, id);
+    }
+    if (patch.isAdmin !== undefined) {
+      this.db.prepare("UPDATE users SET is_admin = ? WHERE id = ?").run(patch.isAdmin ? 1 : 0, id);
+    }
+    if (patch.quotaBytes !== undefined) {
+      this.db.prepare("UPDATE users SET quota_bytes = ? WHERE id = ?").run(patch.quotaBytes, id);
+    }
+    if (patch.disabled !== undefined) {
+      this.db.prepare("UPDATE users SET disabled = ? WHERE id = ?").run(patch.disabled ? 1 : 0, id);
+      if (patch.disabled) this.db.prepare("DELETE FROM sessions WHERE user_id = ?").run(id);
+    }
+    return this.userById(id) as User;
+  }
+
+  /** Removes the account. Its libraries stay on disk and become shared libraries without owner. */
+  deleteUser(id: number): void {
+    const current = this.userById(id);
+    if (!current) throw new StateError("no such user");
+    if (current.isAdmin && this.users().filter((u) => u.isAdmin && u.id !== id).length === 0) {
+      throw new StateError("the last admin can't be deleted");
+    }
+    this.db.prepare("DELETE FROM users WHERE id = ?").run(id);
+  }
+
+  // ---------- sessions ----------
+
+  createSession(userId: number, days = 30): string {
+    const token = randomBytes(32).toString("base64url");
+    const expires = new Date(Date.now() + days * 86_400_000).toISOString();
+    this.db
+      .prepare(
+        "INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+      )
+      .run(sha256(token), userId, now(), expires);
+    return token;
+  }
+
+  sessionUser(token: string): User | undefined {
+    const r = this.db
+      .prepare(
+        `SELECT users.*, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id
+         WHERE token_hash = ?`,
+      )
+      .get(sha256(token)) as (UserRow & { expires_at: string }) | undefined;
+    if (!r || r.disabled === 1 || r.expires_at < now()) return undefined;
+    return user(r);
+  }
+
+  deleteSession(token: string): void {
+    this.db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(sha256(token));
+  }
+
+  // ---------- libraries ----------
+
+  libraries(): Library[] {
+    return (
+      this.db.prepare("SELECT * FROM libraries ORDER BY app, name").all() as unknown as LibraryRow[]
+    ).map(library);
+  }
+
+  libraryById(id: number): Library | undefined {
+    const r = this.db.prepare("SELECT * FROM libraries WHERE id = ?").get(id) as
+      | LibraryRow
+      | undefined;
+    return r ? library(r) : undefined;
+  }
+
+  createLibrary(input: { app: App; name: string; path: string; ownerId?: number | null }): Library {
+    if (!APPS.includes(input.app)) throw new StateError(`app: ${APPS.join(" or ")}`);
+    if (!input.name.trim()) throw new StateError("name is missing");
+    const clash = this.db.prepare("SELECT id FROM libraries WHERE path = ?").get(input.path);
+    if (clash) throw new StateError("another library already uses this folder");
+    const result = this.db
+      .prepare(
+        "INSERT INTO libraries (app, name, path, owner_id, created_at) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(input.app, input.name.trim(), input.path, input.ownerId ?? null, now());
+    return this.libraryById(Number(result.lastInsertRowid)) as Library;
+  }
+
+  updateLibrary(id: number, patch: { name?: string; path?: string }): Library {
+    if (!this.libraryById(id)) throw new StateError("no such library");
+    if (patch.name !== undefined) {
+      this.db.prepare("UPDATE libraries SET name = ? WHERE id = ?").run(patch.name.trim(), id);
+    }
+    if (patch.path !== undefined) {
+      const clash = this.db
+        .prepare("SELECT id FROM libraries WHERE path = ? AND id != ?")
+        .get(patch.path, id);
+      if (clash) throw new StateError("another library already uses this folder");
+      this.db.prepare("UPDATE libraries SET path = ? WHERE id = ?").run(patch.path, id);
+    }
+    return this.libraryById(id) as Library;
+  }
+
+  /** Forgets the library; its files stay on disk. */
+  deleteLibrary(id: number): void {
+    this.db.prepare("DELETE FROM libraries WHERE id = ?").run(id);
+  }
+
+  members(libraryId: number): { userId: number; role: Role }[] {
+    return (
+      this.db
+        .prepare("SELECT user_id, role FROM library_members WHERE library_id = ?")
+        .all(libraryId) as { user_id: number; role: string }[]
+    ).map((r) => ({ userId: r.user_id, role: r.role as Role }));
+  }
+
+  setMember(libraryId: number, userId: number, role: Role | null): void {
+    if (role === null) {
+      this.db
+        .prepare("DELETE FROM library_members WHERE library_id = ? AND user_id = ?")
+        .run(libraryId, userId);
+      return;
+    }
+    if (role !== "read" && role !== "write") throw new StateError("role: read or write");
+    this.db
+      .prepare(
+        `INSERT INTO library_members (library_id, user_id, role) VALUES (?, ?, ?)
+         ON CONFLICT (library_id, user_id) DO UPDATE SET role = excluded.role`,
+      )
+      .run(libraryId, userId, role);
+  }
+
+  /** The libraries a user may open: their own, and shared ones they are a member of. */
+  librariesFor(userId: number): LibraryAccess[] {
+    const rows = this.db
+      .prepare(
+        `SELECT libraries.*, CASE WHEN owner_id = ? THEN 'owner' ELSE library_members.role END AS role
+         FROM libraries LEFT JOIN library_members
+           ON library_members.library_id = libraries.id AND library_members.user_id = ?
+         WHERE owner_id = ? OR library_members.user_id IS NOT NULL
+         ORDER BY app, owner_id IS NULL, name`,
+      )
+      .all(userId, userId, userId) as unknown as (LibraryRow & { role: string })[];
+    return rows.map((r) => ({ ...library(r), role: r.role as LibraryAccess["role"] }));
+  }
+
+  // ---------- uploads ----------
+
+  createUpload(input: Omit<Upload, "received" | "createdAt">): Upload {
+    this.db
+      .prepare(
+        "INSERT INTO uploads (id, user_id, name, size, received, path, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+      )
+      .run(input.id, input.userId, input.name, input.size, input.path, now());
+    return this.upload(input.id) as Upload;
+  }
+
+  upload(id: string): Upload | undefined {
+    const r = this.db.prepare("SELECT * FROM uploads WHERE id = ?").get(id) as
+      | {
+          id: string;
+          user_id: number;
+          name: string;
+          size: number;
+          received: number;
+          path: string;
+          created_at: string;
+        }
+      | undefined;
+    return r
+      ? {
+          id: r.id,
+          userId: r.user_id,
+          name: r.name,
+          size: r.size,
+          received: r.received,
+          path: r.path,
+          createdAt: r.created_at,
+        }
+      : undefined;
+  }
+
+  uploadsFor(userId: number): Upload[] {
+    const ids = this.db
+      .prepare("SELECT id FROM uploads WHERE user_id = ? ORDER BY created_at DESC")
+      .all(userId) as { id: string }[];
+    return ids.map((r) => this.upload(r.id) as Upload);
+  }
+
+  setUploadReceived(id: string, received: number): void {
+    this.db.prepare("UPDATE uploads SET received = ? WHERE id = ?").run(received, id);
+  }
+
+  deleteUpload(id: string): void {
+    this.db.prepare("DELETE FROM uploads WHERE id = ?").run(id);
+  }
+
+  // ---------- jobs ----------
+
+  createJob(input: {
+    userId: number;
+    libraryId: number;
+    kind: string;
+    inputs: string[];
+    options?: Record<string, unknown>;
+  }): Job {
+    const result = this.db
+      .prepare(
+        `INSERT INTO jobs (user_id, library_id, kind, inputs, options, status, created_at)
+         VALUES (?, ?, ?, ?, ?, 'queued', ?)`,
+      )
+      .run(
+        input.userId,
+        input.libraryId,
+        input.kind,
+        JSON.stringify(input.inputs),
+        JSON.stringify(input.options ?? {}),
+        now(),
+      );
+    return this.job(Number(result.lastInsertRowid)) as Job;
+  }
+
+  job(id: number): Job | undefined {
+    const r = this.db.prepare("SELECT * FROM jobs WHERE id = ?").get(id) as JobRow | undefined;
+    return r ? job(r) : undefined;
+  }
+
+  jobs(filter: { userId?: number; status?: JobStatus; limit?: number } = {}): Job[] {
+    const where: string[] = [];
+    const params: (string | number)[] = [];
+    if (filter.userId !== undefined) {
+      where.push("user_id = ?");
+      params.push(filter.userId);
+    }
+    if (filter.status) {
+      where.push("status = ?");
+      params.push(filter.status);
+    }
+    params.push(filter.limit ?? 50);
+    return (
+      this.db
+        .prepare(
+          `SELECT * FROM jobs ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT ?`,
+        )
+        .all(...params) as unknown as JobRow[]
+    ).map(job);
+  }
+
+  updateJob(
+    id: number,
+    patch: Partial<
+      Pick<Job, "status" | "progress" | "summary" | "error" | "startedAt" | "finishedAt">
+    >,
+  ): void {
+    const columns: Record<string, string> = {
+      status: "status",
+      progress: "progress",
+      summary: "summary",
+      error: "error",
+      startedAt: "started_at",
+      finishedAt: "finished_at",
+    };
+    for (const [key, value] of Object.entries(patch)) {
+      const column = columns[key];
+      if (!column) continue;
+      const stored =
+        value === null || typeof value === "string" ? value : JSON.stringify(value ?? null);
+      this.db.prepare(`UPDATE jobs SET ${column} = ? WHERE id = ?`).run(stored, id);
+    }
+  }
+
+  // ---------- settings ----------
+
+  setting<T>(key: string, fallback: T): T {
+    const r = this.db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as
+      | { value: string }
+      | undefined;
+    return r ? (JSON.parse(r.value) as T) : fallback;
+  }
+
+  setSetting(key: string, value: unknown): void {
+    this.db
+      .prepare(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+      )
+      .run(key, JSON.stringify(value));
+  }
+}
+
+export class StateError extends Error {}

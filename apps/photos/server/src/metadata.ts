@@ -17,6 +17,18 @@ export interface FileFacts {
   title?: string;
   description?: string;
   rating?: number;
+  /** Pixel size as shown, with the orientation applied. */
+  width?: number;
+  height?: number;
+}
+
+/** True if the image or video is stored on its side (EXIF orientation 5–8, video rotation 90/270). */
+function rotated(tags: Record<string, unknown>): boolean {
+  const o = tags.Orientation;
+  if (typeof o === "number") return o >= 5 && o <= 8;
+  if (typeof o === "string" && /\b(90|270)\b/.test(o)) return true;
+  const r = tags.Rotation;
+  return r === 90 || r === 270 || r === "90" || r === "270";
 }
 
 const VIDEO_EXTENSIONS = new Set(["mov", "mp4", "m4v", "3gp", "avi", "mkv", "mts", "m2ts", "webm"]);
@@ -145,6 +157,13 @@ export class MetadataReader {
       facts.description = description.trim();
     }
     if (typeof t.Rating === "number" && t.Rating > 0) facts.rating = t.Rating;
+    const w = t.ImageWidth ?? t.ExifImageWidth;
+    const h = t.ImageHeight ?? t.ExifImageHeight;
+    if (typeof w === "number" && typeof h === "number" && w > 0 && h > 0) {
+      const turn = rotated(t);
+      facts.width = turn ? h : w;
+      facts.height = turn ? w : h;
+    }
     return facts;
   }
 

@@ -109,6 +109,9 @@ export interface PhotoRecord {
   /** Base name shared with the other files of its pair. */
   pair?: string;
   device?: string;
+  /** Pixel size as shown (rotation applied). */
+  width?: number;
+  height?: number;
   title?: string;
   description?: string;
   gps?: Gps;

@@ -23,7 +23,7 @@ import { DateTime } from "luxon";
 import { stringify } from "smol-toml";
 import { type LibraryConfig, loadOrCreateConfig } from "./config.ts";
 import { isoWithOffset, type ResolvedTime, resolveCaptureTime } from "./dates.ts";
-import { PhotoIndex } from "./index-db.ts";
+import { type GalleryItem, type ItemQuery, PhotoIndex } from "./index-db.ts";
 import { type FileFacts, MetadataReader } from "./metadata.ts";
 import { classifyOrigin } from "./origin.ts";
 import { normalizedExtension, renderTemplate, safeSegment, stem, usesTaken } from "./template.ts";
@@ -102,7 +102,7 @@ export class PhotoLibrary {
       new MetadataReader(),
       options.onWarning ?? (() => {}),
     );
-    if (index.isEmpty()) await library.rebuildIndex();
+    if (index.isEmpty() || index.itemsMissing()) await library.rebuildIndex();
     return library;
   }
 
@@ -382,6 +382,39 @@ export class PhotoLibrary {
     const tmp = `${path}.${randomUUID()}.tmp`;
     await writeFile(tmp, formatXmp(record));
     await rename(tmp, path);
+    this.index.putItem(toPosix(relPath), record);
+  }
+
+  /** Gallery items, newest first. See PhotoIndex.items. */
+  items(query: ItemQuery = {}): GalleryItem[] {
+    return this.index.items(query);
+  }
+
+  item(path: string): GalleryItem | undefined {
+    return this.index.item(path);
+  }
+
+  pairOf(item: GalleryItem): GalleryItem[] {
+    return this.index.pairOf(item);
+  }
+
+  summary(): ReturnType<PhotoIndex["summary"]> {
+    return this.index.summary();
+  }
+
+  /** The full record of a file, from its sidecar. */
+  async record(path: string): Promise<PhotoRecord> {
+    return this.readSidecar(path);
+  }
+
+  /** The absolute path of a file in the library, refusing anything outside it. */
+  resolve(path: string): string {
+    const abs = join(this.root, path);
+    const rel = relative(this.root, abs);
+    if (rel.startsWith("..") || rel.startsWith(sep) || path.includes("\0")) {
+      throw new Error("path outside the library");
+    }
+    return abs;
   }
 
   /** Puts a hard link to the library file into the album folder. See "Albums" in spec/photos.md. */
@@ -449,6 +482,7 @@ export class PhotoLibrary {
           const record = parseXmp(await readFile(sidecar, "utf8"));
           const relPath = relative(this.root, sidecar.slice(0, -".xmp".length));
           this.index.put(record.sha256, toPosix(relPath));
+          this.index.putItem(toPosix(relPath), record);
           count++;
         } catch {
           this.onWarning({ message: "not an Allod sidecar, skipped", path: sidecar });
@@ -515,6 +549,10 @@ function buildRecord(
   if (time.guess) record.dateGuess = isoWithOffset(time.guess);
   if (time.guessSource) record.dateGuessSource = time.guessSource;
   if (facts.device) record.device = facts.device;
+  if (facts.width && facts.height) {
+    record.width = facts.width;
+    record.height = facts.height;
+  }
   const title = hints.title ?? facts.title;
   if (title && title !== hints.originalName) record.title = title;
   const description = hints.description ?? facts.description;

@@ -12,7 +12,7 @@ for sync and sharing.</p>
 > clean, open photo library (see below). The plan is in [PLAN.md](PLAN.md). The name may change.
 
 An *allod* (allodium) was land held outright, owned in full. Allod applies that idea to your
-data. It gives you the everyday services Google offers, but:
+data. It gives you the everyday services you rely on, but:
 
 - **Local first.** Every app works fully on one device, offline, with no account. Your data is
   plain files in a folder, in open formats (`.ics`, `.vcf`, `.eml`, Markdown, JPEG, …). To back up,

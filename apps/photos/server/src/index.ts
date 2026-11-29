@@ -1,5 +1,6 @@
 export * from "./config.ts";
 export * from "./dates.ts";
+export { areaOf, type GalleryItem, type ItemQuery } from "./index-db.ts";
 export type { LibraryWarning, OpenOptions } from "./library.ts";
 export {
   ALBUMS_DIR,

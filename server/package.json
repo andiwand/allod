@@ -12,6 +12,13 @@
     "@allod/photos-server": "workspace:*",
     "@allod/source-google-takeout": "workspace:*",
     "@allod/source-whatsapp": "workspace:*",
-    "picocolors": "^1.1.0"
+    "exiftool-vendored": "^39.4.0",
+    "picocolors": "^1.1.0",
+    "sharp": "^0.35.5"
+  },
+  "devDependencies": {
+    "yazl": "^3.3.0",
+    "@types/yazl": "^3.0.0",
+    "tar-stream": "^3.1.0"
   }
 }

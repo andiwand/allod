@@ -2,7 +2,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -68,6 +68,27 @@ export interface ChatImportResult {
   existing: number;
   media: number;
   total: number;
+}
+
+export interface ChatSummary {
+  /** Path of the chat folder relative to the archive: "whatsapp/Anna". */
+  folder: string;
+  service: string;
+  title: string;
+  kind?: "direct" | "group";
+  participants: string[];
+  me?: string;
+  count: number;
+  first?: string;
+  last?: { time: string; sender?: string; text?: string; kind?: "system"; media: boolean };
+}
+
+export interface SearchHit {
+  folder: string;
+  service: string;
+  title: string;
+  index: number;
+  message: Message;
 }
 
 export interface MessagesConfig {
@@ -144,6 +165,112 @@ export class MessageLibrary {
       );
     }
     return new MessageLibrary(root, config);
+  }
+
+  private readonly cache = new Map<
+    string,
+    { mtimeMs: number; size: number; messages: Message[] }
+  >();
+
+  /** The absolute folder of a chat, refusing anything outside the archive. */
+  resolve(relative: string): string {
+    const parts = relative.split("/").filter((p) => p !== "");
+    if (
+      parts.length === 0 ||
+      parts.some((p) => p === ".." || p === "." || p.startsWith(".allod"))
+    ) {
+      throw new Error("path outside the archive");
+    }
+    return join(this.root, ...parts);
+  }
+
+  /** Every chat in the archive, the most recently active first. */
+  async chats(): Promise<ChatSummary[]> {
+    const result: ChatSummary[] = [];
+    const services = await readdir(this.root, { withFileTypes: true }).catch(() => []);
+    for (const service of services) {
+      if (!service.isDirectory() || service.name.startsWith(".")) continue;
+      const chats = await readdir(join(this.root, service.name), { withFileTypes: true });
+      for (const chat of chats) {
+        if (!chat.isDirectory()) continue;
+        const folder = `${service.name}/${chat.name}`;
+        let info: Record<string, unknown>;
+        try {
+          info = parse(await readFile(join(this.root, folder, CHAT_FILE), "utf8")) as Record<
+            string,
+            unknown
+          >;
+        } catch {
+          continue;
+        }
+        const messages = await this.chatMessages(folder);
+        const last = messages.at(-1);
+        const summary: ChatSummary = {
+          folder,
+          service: typeof info.service === "string" ? info.service : service.name,
+          title: typeof info.title === "string" ? info.title : chat.name,
+          participants: Array.isArray(info.participants) ? (info.participants as string[]) : [],
+          count: messages.length,
+        };
+        if (info.kind === "direct" || info.kind === "group") summary.kind = info.kind;
+        if (typeof info.me === "string") summary.me = info.me;
+        if (messages[0]) summary.first = messages[0].time;
+        if (last) {
+          summary.last = { time: last.time, media: (last.attachments?.length ?? 0) > 0 };
+          if (last.sender) summary.last.sender = last.sender;
+          if (last.text) summary.last.text = last.text.slice(0, 200);
+          if (last.kind) summary.last.kind = last.kind;
+        }
+        result.push(summary);
+      }
+    }
+    return result.sort((a, b) => (b.last?.time ?? "").localeCompare(a.last?.time ?? ""));
+  }
+
+  /** The messages of a chat, oldest first; read once and kept while the file is unchanged. */
+  async chatMessages(folder: string): Promise<Message[]> {
+    const dir = this.resolve(folder);
+    const path = join(dir, MESSAGES_FILE);
+    let info: { mtimeMs: number; size: number };
+    try {
+      info = await stat(path);
+    } catch {
+      return [];
+    }
+    const cached = this.cache.get(path);
+    if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+      return cached.messages;
+    }
+    const messages = await this.readMessages(dir);
+    this.cache.set(path, { mtimeMs: info.mtimeMs, size: info.size, messages });
+    return messages;
+  }
+
+  /** Messages whose text or sender contains all words of the query, newest first. */
+  async search(query: string, limit = 100): Promise<SearchHit[]> {
+    const words = query
+      .toLocaleLowerCase()
+      .split(/\s+/)
+      .filter((w) => w.length > 0);
+    if (words.length === 0) return [];
+    const hits: SearchHit[] = [];
+    for (const chat of await this.chats()) {
+      const messages = await this.chatMessages(chat.folder);
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const m = messages[i] as Message;
+        const hay = `${m.sender ?? ""} ${m.text ?? ""}`.toLocaleLowerCase();
+        if (words.every((w) => hay.includes(w))) {
+          hits.push({
+            folder: chat.folder,
+            service: chat.service,
+            title: chat.title,
+            index: i,
+            message: m,
+          });
+        }
+      }
+    }
+    return hits.sort((a, b) => b.message.time.localeCompare(a.message.time)).slice(0, limit);
   }
 
   /** Writes a stream to the archive's temporary folder, hashing it on the way. */
