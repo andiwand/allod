@@ -222,6 +222,11 @@ describe("sidecars", () => {
     expect({ ...parsed, gps: undefined }).toEqual({ ...record, gps: undefined });
   });
 
+  it("drops characters XML can't hold", () => {
+    const parsed = parseXmp(formatXmp({ ...record, description: "a\u0000b\u001fc\td" }));
+    expect(parsed.description).toBe("abc\td");
+  });
+
   it("reads properties written as attributes by other tools", () => {
     const xmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
       <rdf:Description rdf:about="" xmlns:allod="https://allod.app/ns/photos/1.0/" allod:sha256="abc" allod:origin="messenger" allod:dateConfidence="low"/>

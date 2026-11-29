@@ -10,7 +10,7 @@
 //
 // Day and month order depends on the phone's locale; it is read from the dates themselves.
 
-import { createHash } from "node:crypto";
+import { messageId } from "@allod/messages-server";
 
 export type DateOrder = "dmy" | "mdy" | "ymd";
 
@@ -50,9 +50,9 @@ const IOS_LINE = new RegExp(String.raw`^\[${DATE},?\s+${TIME}\]\s?(.*)$`);
 const ANDROID_LINE = new RegExp(String.raw`^${DATE},?\s+${TIME}\s+[-–]\s(.*)$`);
 const SENDER = /^([^:\n]{1,80}?):\s([\s\S]*)$/;
 
-const LRM = "‎";
+const LRM = "\u200e";
 // Direction marks and isolates WhatsApp puts around names, numbers and system lines.
-const MARKS = /[‎‏‪-‮⁦-⁩﻿]/g;
+const MARKS = /[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
 
 /** "image omitted", "Bild weggelassen", "<Media omitted>", "<Medien ausgeschlossen>", … */
 const OMITTED = [
@@ -76,14 +76,19 @@ interface RawLine {
 }
 
 function normalize(text: string): string[] {
-  return text.replace(/^﻿/, "").replace(/\r\n?/g, "\n").replace(/[  ]/g, " ").split("\n");
+  // No-break spaces (U+202F before AM/PM in newer exports) become plain ones.
+  return text
+    .replace(/^\ufeff/, "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u00a0\u202f]/g, " ")
+    .split("\n");
 }
 
 /** Reads the lines of an export into raw entries, joining the lines of multi-line messages. */
 function splitEntries(text: string): RawLine[] {
   const entries: RawLine[] = [];
   for (const original of normalize(text)) {
-    const line = original.replace(/^[‎‏]+/, "");
+    const line = original.replace(/^[\u200e\u200f]+/, "");
     const m = IOS_LINE.exec(line) ?? ANDROID_LINE.exec(line);
     if (!m) {
       const last = entries.at(-1);
@@ -203,30 +208,29 @@ export function parseChat(text: string, options: ParseOptions = {}): ParseResult
   for (const entry of entries) {
     const time = toWallTime(entry, detected.order);
     const match = SENDER.exec(entry.rest);
-    let sender = match?.[1]?.replace(MARKS, "").trim();
-    let body = (match ? (match[2] ?? "") : entry.rest).replace(MARKS, "");
-    if (entry.lines.length > 0) body = `${body}\n${entry.lines.join("\n")}`;
-
-    const { text: rest, attachments, omitted } = extractAttachments(body, mediaNames);
-    // iPhone marks system lines with U+200E; Android writes them without "name: ".
     // A "sender" of many words is a system line that happens to contain ": ".
-    let system = !match || (entry.marked && attachments.length === 0 && !omitted);
-    if (sender && sender.split(/\s+/).length > 5) system = true;
-    if (system && match && !entry.marked) {
-      body = entry.rest.replace(MARKS, "");
-    }
-    if (system) sender = undefined;
-    const finalText = system ? (match && entry.marked ? rest : body.trim()) : rest;
+    const named = match && (match[1] ?? "").trim().split(/\s+/).length <= 5 ? match : undefined;
+    const body = [named ? (named[2] ?? "") : entry.rest, ...entry.lines]
+      .join("\n")
+      .replace(MARKS, "");
+    const found = extractAttachments(body, mediaNames);
+    // Android writes system lines without "name: "; iPhone marks them with U+200E (as it marks
+    // media, which then is the message).
+    const system = !named || (entry.marked && found.attachments.length === 0 && !found.omitted);
+    const sender = system ? undefined : named?.[1]?.replace(MARKS, "").trim();
+    const text = system ? body.trim() : found.text;
+    const attachments = system ? [] : found.attachments;
+    const omitted = !system && found.omitted;
     if (sender) senders.add(sender);
 
-    const key = [wallKey(time), sender ?? "", finalText, attachments.join("|"), omitted].join(
-      "\u0000",
-    );
+    // iPhone numbers media per export (00000012-PHOTO-…): the number is left out of the id.
+    const names = attachments.map((n) => n.replace(/^\d{8}-(?=[A-Z]+-\d)/i, ""));
+    const key = [wallKey(time), sender ?? "", text, names.join("|"), omitted].join("\u0000");
     const occurrence = seen.get(key) ?? 0;
     seen.set(key, occurrence + 1);
-    const id = createHash("sha256").update(`${key}\u0000${occurrence}`).digest("hex").slice(0, 16);
+    const id = messageId(key, occurrence);
 
-    const message: ParsedMessage = { id, time, system, text: finalText, attachments, omitted };
+    const message: ParsedMessage = { id, time, system, text, attachments, omitted };
     if (sender) message.sender = sender;
     messages.push(message);
   }

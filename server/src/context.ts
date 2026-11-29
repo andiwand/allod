@@ -1,8 +1,8 @@
 // What the running server holds: its folders, the state database, the open libraries (one
 // instance per library, shared by the web app and import jobs), usage, and the import queue.
 
-import { mkdir, realpath, rm } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { mkdir, realpath, rm, stat } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { MessageLibrary } from "@allod/messages-server";
 import { PhotoLibrary } from "@allod/photos-server";
 import { type ImportKind, importKinds, type Progress } from "./imports.ts";
@@ -21,16 +21,27 @@ import { folderBytes, UsageCache } from "./usage.ts";
 export interface ContextOptions {
   /** Where user data lives: <data>/users/<name>/<app> by default. */
   dataDir: string;
-  /** The state database's folder (default <data>/.allod-server). */
-  stateDir?: string;
+  /**
+   * The server's own configuration and state: accounts, sessions, jobs, settings (default: a
+   * folder "config" next to the data folder). Kept apart from the data, which users copy freely.
+   */
+  configDir?: string;
   /** Folders admins may import from on the server (default: /import if it exists). */
   importRoots?: string[];
+  /**
+   * Behind a reverse proxy: take the client's address from the last X-Forwarded-For entry (the
+   * one the proxy added), for the login throttle. Only set it when a proxy is in front.
+   */
+  trustProxy?: boolean;
+  /** Run import jobs (default true; the command line's `users` doesn't, the server does). */
+  runJobs?: boolean;
   log?: (line: string) => void;
 }
 
 export class Context {
   readonly dataDir: string;
-  readonly stateDir: string;
+  readonly configDir: string;
+  readonly trustProxy: boolean;
   readonly state: State;
   readonly usage = new UsageCache();
   readonly log: (line: string) => void;
@@ -40,13 +51,19 @@ export class Context {
   private queue: Promise<void> = Promise.resolve();
   /** Live progress of running jobs, kept in memory and saved now and then. */
   readonly progress = new Map<number, Progress>();
+  /** Secret options of queued jobs (a backup's password): only in memory, never saved. */
+  private readonly secrets = new Map<number, Record<string, unknown>>();
+  private readonly runJobs: boolean;
 
   constructor(options: ContextOptions) {
     this.dataDir = resolve(options.dataDir);
-    this.stateDir = resolve(options.stateDir ?? join(this.dataDir, ".allod-server"));
-    this.state = new State(join(this.stateDir, "state.sqlite"), this.dataDir);
+    this.configDir = resolve(options.configDir ?? join(dirname(this.dataDir), "config"));
+    this.state = new State(join(this.configDir, "state.sqlite"), this.dataDir);
+    this.trustProxy = options.trustProxy ?? false;
     this.defaultImportRoots = (options.importRoots ?? []).map((p) => resolve(p));
     this.log = options.log ?? ((line) => process.stdout.write(`${line}\n`));
+    this.runJobs = options.runJobs ?? true;
+    if (!this.runJobs) return;
     // Jobs that were running when the server stopped did not finish.
     for (const job of this.state.jobs({ status: "running", limit: 1000 })) {
       this.state.updateJob(job.id, {
@@ -55,7 +72,10 @@ export class Context {
         finishedAt: new Date().toISOString(),
       });
     }
-    for (const job of this.state.jobs({ status: "queued", limit: 1000 })) this.enqueue(job.id);
+    // Oldest first, as they were queued.
+    for (const job of this.state.jobs({ status: "queued", limit: 1000 }).reverse()) {
+      this.enqueue(job.id);
+    }
   }
 
   async close(): Promise<void> {
@@ -69,9 +89,17 @@ export class Context {
 
   /** Creates a user with their own Photos and Messages libraries below the data folder. */
   async createUser(input: Parameters<State["createUser"]>[0]): Promise<User> {
+    // A deleted user's libraries stay (shared, without owner): don't hand them to a newcomer.
+    const folder = join(this.dataDir, "users", input.username);
+    const used = this.state.libraries().find((l) => !relative(folder, l.path).startsWith(".."));
+    if (used) {
+      throw new StateError(
+        `the library "${used.name}" still uses ${used.path}; move or remove it first`,
+      );
+    }
     const user = await this.state.createUser(input);
     for (const app of ["photos", "messages"] as App[]) {
-      const path = join(this.dataDir, "users", user.username, app);
+      const path = join(folder, app);
       await mkdir(path, { recursive: true });
       this.state.createLibrary({
         app,
@@ -81,6 +109,13 @@ export class Context {
       });
     }
     return user;
+  }
+
+  /** Removes the account and its uploads; its libraries stay. */
+  async deleteUser(id: number): Promise<void> {
+    const user = this.state.userById(id);
+    this.state.deleteUser(id);
+    if (user) await rm(this.uploadDir(user), { recursive: true, force: true });
   }
 
   /** The library if the user may use it (and write to it, if asked); otherwise a 404-like error. */
@@ -132,10 +167,13 @@ export class Context {
     return this.usage.get(`user:${user.id}`, folders);
   }
 
-  /** Throws if adding `bytes` would go over the user's quota. */
+  /** Throws if adding `bytes` would go over the user's quota, counting what open uploads still add. */
   async checkQuota(user: User, bytes: number): Promise<void> {
     if (user.quotaBytes === null) return;
-    const used = await this.usedBytes(user);
+    const pending = this.state
+      .uploadsFor(user.id)
+      .reduce((n, upload) => n + upload.size - upload.received, 0);
+    const used = (await this.usedBytes(user)) + pending;
     if (used + bytes > user.quotaBytes) {
       throw new QuotaError(
         `this needs ${formatBytes(bytes)}, but only ${formatBytes(Math.max(0, user.quotaBytes - used))} of the quota of ${formatBytes(user.quotaBytes)} is left`,
@@ -144,7 +182,12 @@ export class Context {
   }
 
   uploadDir(user: User): string {
-    return join(this.stateDir, "uploads", String(user.id));
+    return join(this.dataDir, ".uploads", String(user.id));
+  }
+
+  /** Scratch space on the data folder's disk (unpacking zipped imports), not the system's tmp. */
+  tmpDir(): string {
+    return join(this.dataDir, ".uploads", "tmp");
   }
 
   // ---------- importing from the server's disk ----------
@@ -191,6 +234,7 @@ export class Context {
     const lib = this.access(user, input.libraryId, true);
     if (lib.app !== kind.app)
       throw new StateError(`${kind.label} imports into a ${kind.app} library`);
+    const owner = lib.ownerId === null ? undefined : this.state.userById(lib.ownerId);
     const paths: string[] = [];
     let bytes = 0;
     for (const id of input.uploads ?? []) {
@@ -199,6 +243,8 @@ export class Context {
       if (upload.received < upload.size)
         throw new StateError(`${upload.name} is not fully uploaded`);
       paths.push(upload.path);
+      // Uploads count against the uploader's quota; into someone else's library, against theirs.
+      if (owner && owner.id !== user.id) bytes += upload.size;
     }
     if ((input.paths ?? []).length > 0 && !user.isAdmin) {
       throw new AccessError("only admins can import from the server's folders");
@@ -206,35 +252,61 @@ export class Context {
     for (const path of input.paths ?? []) {
       const real = await this.serverPath(path);
       paths.push(real);
-      bytes += await folderBytes([real]).catch(() => 0);
+      const info = await stat(real);
+      bytes += info.isDirectory() ? await folderBytes([real]) : info.size;
     }
     if (paths.length === 0) throw new StateError("choose something to import");
-    // Uploads already count against the quota; files from the server will be added.
-    const owner = lib.ownerId === null ? undefined : this.state.userById(lib.ownerId);
     if (owner && bytes > 0) await this.checkQuota(owner, bytes);
+    // Secret options stay in memory; the job only notes which ones it had.
+    const options: Record<string, unknown> = { uploads: input.uploads ?? [], secrets: [] };
+    const secrets: Record<string, unknown> = {};
+    const secret = new Set(kind.options?.filter((o) => o.secret).map((o) => o.id));
+    for (const [key, value] of Object.entries(input.options ?? {})) {
+      if (key === "uploads" || key === "secrets") continue;
+      if (secret.has(key)) secrets[key] = value;
+      else options[key] = value;
+    }
+    options.secrets = Object.keys(secrets);
     const job = this.state.createJob({
       userId: user.id,
       libraryId: lib.id,
       kind: kind.id,
       inputs: paths,
-      options: { ...(input.options ?? {}), uploads: input.uploads ?? [] },
+      options,
     });
+    this.secrets.set(job.id, secrets);
     this.enqueue(job.id);
     return job;
   }
 
   /** Runs jobs one after the other: imports are heavy, and libraries are written one at a time. */
   private enqueue(jobId: number): void {
+    if (!this.runJobs) return;
     this.queue = this.queue.then(() => this.run(jobId)).catch(() => {});
   }
 
   private async run(jobId: number): Promise<void> {
     const job = this.state.job(jobId);
-    if (!job || job.status !== "queued") return;
+    if (job?.status !== "queued") return;
     const kind = importKinds.find((k) => k.id === job.kind);
     const lib = this.state.libraryById(job.libraryId);
+    const secrets = this.secrets.get(jobId) ?? {};
+    this.secrets.delete(jobId);
+    const fail = (error: string) =>
+      this.state.updateJob(jobId, {
+        status: "failed",
+        error,
+        finishedAt: new Date().toISOString(),
+      });
     if (!kind || !lib) {
-      this.state.updateJob(jobId, { status: "failed", error: "unknown import or library" });
+      fail("unknown import or library");
+      return;
+    }
+    const needed = (job.options.secrets as string[] | undefined) ?? [];
+    if (needed.some((key) => !(key in secrets))) {
+      fail(
+        "the server restarted before this import ran, and it keeps no passwords; start it again",
+      );
       return;
     }
     this.state.updateJob(jobId, { status: "running", startedAt: new Date().toISOString() });
@@ -253,7 +325,8 @@ export class Context {
       const summary = await kind.run({
         library: target,
         inputs: job.inputs,
-        options: job.options,
+        options: { ...job.options, ...secrets },
+        tmpDir: this.tmpDir(),
         onProgress,
       });
       this.state.updateJob(jobId, {
@@ -268,11 +341,7 @@ export class Context {
         await this.deleteUpload(id);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.state.updateJob(jobId, {
-        status: "failed",
-        error: message,
-        finishedAt: new Date().toISOString(),
-      });
+      fail(message);
       this.log(`import #${jobId}: failed: ${message}`);
     } finally {
       this.progress.delete(jobId);
@@ -283,7 +352,7 @@ export class Context {
   async deleteUpload(id: string): Promise<void> {
     const upload = this.state.upload(id);
     if (!upload) return;
-    await rm(join(upload.path, ".."), { recursive: true, force: true });
+    await rm(dirname(upload.path), { recursive: true, force: true });
     this.state.deleteUpload(id);
     this.usage.invalidate(`user:${upload.userId}`);
   }

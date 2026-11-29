@@ -15,9 +15,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..700;1,9..144,300..700&family=IBM+Plex+Mono:wght@400;500&family=Instrument+Sans:wght@400..700&display=swap">
+  <link rel="preload" href="fonts/fraunces-latin-full-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
   <script>/* ?still shows everything without motion (for screenshots) */ if (!/[?&]still\b/.test(location.search)) document.documentElement.classList.add("js")</script>
 </head>
@@ -121,7 +119,7 @@
         <li data-sorted="x"><span class="m">Italy 2024/metadata.json</span></li>
         <li data-sorted="x" class="trash"><span class="m">Trash/IMG_9999.JPG</span></li>
       </ol>
-      <p class="window-foot"><span class="when-messy">11 files · 5 of them JSON</span><span class="when-sorted">6 files · names you can read · nothing lost</span></p>
+      <p class="window-foot"><span class="when-messy">11 files · 4 of them JSON</span><span class="when-sorted">6 files · names you can read · nothing lost</span></p>
     </div>
   </div>
 </section>
@@ -147,7 +145,7 @@
       <li class="reveal"><span class="num">II</span><h3>Each app stands alone</h3><p>Only want photos? Install only Photos. No app depends on another; links between them use open identifiers and fade gracefully.</p></li>
       <li class="reveal"><span class="num">III</span><h3>The server is optional</h3><p>Every app works on one device with no account. A server you host adds sync, sharing and access from anywhere. It is a peer, never the only copy.</p></li>
       <li class="reveal"><span class="num">IV</span><h3>Standards at the edges</h3><p>CalDAV, CardDAV, WebDAV and IMAP wherever they fit, so the clients you already use keep working.</p></li>
-      <li class="reveal"><span class="num">V</span><h3>Leaving never loses data</h3><p>Imports never delete at the source. Deletes in Allod go to a trash. Every change that moves files shows you what it will do first.</p></li>
+      <li class="reveal"><span class="num">V</span><h3>Leaving never loses data</h3><p>Imports never delete at the source. Deleting in Allod asks first, and what you delete stays deleted. Every change that moves files shows you what it will do first.</p></li>
       <li class="reveal"><span class="num">VI</span><h3>Smart, on your terms</h3><p>Search by meaning, faces, text in photos: models run on your server. A cloud model only if you connect one, and Allod tells you what leaves.</p></li>
     </ol>
   </div>
@@ -160,7 +158,7 @@
     <h2 class="center reveal">Seven apps. One shape.</h2>
     <p class="center narrow reveal">The everyday services you rely on, each one an app on its own. Install one, or all of them on one server.</p>
     <div class="apps">
-      <article class="app app-lead reveal" style="--c:#D3901F"><img src="img/apps/photos.svg" alt="" width="56" height="56"><div><h3>Photos <span class="chip chip-now">first</span></h3><p>Your library as folders, every photo once, named by when it was taken. Backup from the phone, albums, a timeline, sharing and search. The Google Takeout import works today.</p><a class="more" href="#takeout">See the import <span aria-hidden="true">→</span></a></div></article>
+      <article class="app app-lead reveal" style="--c:#D3901F"><img src="img/apps/photos.svg" alt="" width="56" height="56"><div><h3>Photos <span class="chip chip-now">first</span></h3><p>Your library as folders, every photo once, named by when it was taken. A timeline, albums and the Takeout import work today; phone backup, sharing and search come next.</p><a class="more" href="#takeout">See the import <span aria-hidden="true">→</span></a></div></article>
       <article class="app reveal" style="--c:#3F6F9A"><img src="img/apps/calendar.svg" alt="" width="56" height="56"><div><h3>Calendar</h3><p>Events and tasks as <code>.ics</code>, served over CalDAV to every calendar app.</p></div></article>
       <article class="app reveal" style="--c:#4E8A6E"><img src="img/apps/contacts.svg" alt="" width="56" height="56"><div><h3>Contacts</h3><p>One <code>.vcf</code> per person, served over CardDAV.</p></div></article>
       <article class="app reveal" style="--c:#7F8A2A"><img src="img/apps/notes.svg" alt="" width="56" height="56"><div><h3>Notes</h3><p>Markdown in folders. Opens in any editor, works with Obsidian.</p></div></article>
@@ -218,7 +216,7 @@ Found <b>38,412</b> photos and videos, 86 albums
     <div class="sources">
       <div class="source reveal"><div class="glyph"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M10 14h28v24H10z"/><path d="M24 6v20m-7-7 7 7 7-7"/></svg></div><h3>Import</h3><p>Hand over an export once: a Google Takeout, a WhatsApp chat, a mailbox file.</p></div>
       <div class="source reveal"><div class="glyph"><svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="14"/><path d="M24 14v10l7 4"/></svg></div><h3>Pull</h3><p>The server fetches on a schedule: Takeouts delivered to Drive, mail over IMAP, iCloud.</p></div>
-      <div class="source reveal"><div class="glyph"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="15" y="6" width="18" height="34" rx="4"/><path d="M24 30V18m-5 5 5-5 5 5"/></svg></div><h3>Push</h3><p>Your phone and your browser send what's new, no polling: camera backup, and a browser extension for services without an API.</p></div>
+      <div class="source reveal"><div class="glyph"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="15" y="6" width="18" height="34" rx="4"/><path d="M24 30V18m-5 5 5-5 5 5"/></svg></div><h3>Push</h3><p>Your phone and your browser will send what's new, no polling: camera backup, and a browser extension for services without an API.</p></div>
     </div>
     <p class="center narrow note reveal">Everything enters through one door: hashed, checked for duplicates, dated, sorted by your rules. Running a source twice never makes two copies.</p>
   </div>
@@ -249,13 +247,13 @@ Found <b>38,412</b> photos and videos, 86 albums
     <h2 class="reveal">Where we are on the map.</h2>
     <ol class="road">
       <li class="done reveal"><span class="step">1</span><b>Specs</b><span>Layout, sidecars, sources</span></li>
-      <li class="now reveal"><span class="step">2</span><b>Photos from Takeout</b><span>Works today, on the command line</span></li>
-      <li class="reveal"><span class="step">3</span><b>Photos on the web</b><span>Timeline and albums</span></li>
+      <li class="done reveal"><span class="step">2</span><b>Photos from Takeout</b><span>Works today</span></li>
+      <li class="now reveal"><span class="step">3</span><b>Photos on the web</b><span>Works today, with Docker</span></li>
       <li class="reveal"><span class="step">4</span><b>More sources</b><span>Push, Drive, iCloud, the extension</span></li>
       <li class="reveal"><span class="step">5</span><b>Phone app</b><span>Camera backup, iOS and Android</span></li>
       <li class="reveal"><span class="step">6</span><b>Photo search</b><span>Text, faces, OCR</span></li>
       <li class="reveal"><span class="step">7</span><b>Mail archive</b><span>And search across apps</span></li>
-      <li class="reveal"><span class="step">8+</span><b>Calendar, Contacts, Notes, Messages, Documents</b><span>WhatsApp exports already work</span></li>
+      <li class="reveal"><span class="step">8+</span><b>Calendar, Contacts, Notes, Messages, Documents</b><span>WhatsApp, Telegram, Signal and Threema imports work</span></li>
     </ol>
   </div>
 </section>

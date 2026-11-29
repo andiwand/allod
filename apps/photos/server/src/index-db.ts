@@ -2,7 +2,8 @@
 // PhotoLibrary.rebuildIndex() makes it again from the sidecars.
 
 import { DatabaseSync, type StatementSync } from "node:sqlite";
-import type { PhotoRecord } from "./types.ts";
+import { isVideoName } from "./metadata.ts";
+import type { PhotoRecord, Role } from "./types.ts";
 
 /** One file as the gallery shows it. */
 export interface GalleryItem {
@@ -32,7 +33,22 @@ export interface ItemQuery {
   limit?: number;
 }
 
-const VIDEO = /\.(mov|mp4|m4v|3gp|avi|mkv|mts|m2ts|webm)$/i;
+/** Bump when the tables change: the index is then dropped and rebuilt from the sidecars. */
+const SCHEMA_VERSION = 2;
+
+/** Which file of a pair the gallery shows: the lowest rank in the pair. */
+const RANK: Record<Role, number> = { original: 0, edited: 1, raw: 2, "live-video": 3 };
+
+/** Only the first file of each pair: no file of its pair in its folder ranks before it. */
+function primary(table: string): string {
+  return `NOT EXISTS (SELECT 1 FROM items o
+    WHERE o.pair = ${table}.pair AND o.dir = ${table}.dir AND o.rank < ${table}.rank)`;
+}
+const PRIMARY = primary("items");
+
+function dirOf(path: string): string {
+  return path.slice(0, path.lastIndexOf("/") + 1);
+}
 
 export function areaOf(path: string): GalleryItem["area"] {
   if (path.startsWith("library/undated/")) return "undated";
@@ -78,21 +94,27 @@ function fromRow(r: ItemRow): GalleryItem {
 }
 
 export class PhotoIndex {
+  private readonly db: DatabaseSync;
   private readonly getStmt: StatementSync;
   private readonly putStmt: StatementSync;
-
-  private readonly db: DatabaseSync;
+  private readonly putItemStmt: StatementSync;
 
   private constructor(db: DatabaseSync) {
     this.db = db;
+    db.exec("PRAGMA journal_mode = WAL");
+    const { user_version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
+    if (user_version !== SCHEMA_VERSION) {
+      db.exec(`DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS items;
+        PRAGMA user_version = ${SCHEMA_VERSION};`);
+    }
     db.exec(`
-      PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS files (
         sha256 TEXT PRIMARY KEY,
         path TEXT NOT NULL UNIQUE
       );
       CREATE TABLE IF NOT EXISTS items (
         path TEXT PRIMARY KEY,
+        dir TEXT NOT NULL,
         sha256 TEXT NOT NULL,
         taken TEXT,
         sort_ms INTEGER NOT NULL,
@@ -101,16 +123,23 @@ export class PhotoIndex {
         origin TEXT NOT NULL,
         confidence TEXT NOT NULL,
         role TEXT NOT NULL,
+        rank INTEGER NOT NULL,
         pair TEXT,
         albums TEXT NOT NULL,
         width INTEGER,
         height INTEGER
       );
       CREATE INDEX IF NOT EXISTS items_order ON items (area, sort_ms DESC, path DESC);
+      CREATE INDEX IF NOT EXISTS items_pair ON items (pair, dir);
     `);
     this.getStmt = db.prepare("SELECT path FROM files WHERE sha256 = ?");
     this.putStmt = db.prepare(
       "INSERT INTO files (sha256, path) VALUES (?, ?) ON CONFLICT(sha256) DO UPDATE SET path = excluded.path",
+    );
+    this.putItemStmt = db.prepare(
+      `INSERT OR REPLACE INTO items
+         (path, dir, sha256, taken, sort_ms, kind, area, origin, confidence, role, rank, pair, albums, width, height)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
   }
 
@@ -123,45 +152,39 @@ export class PhotoIndex {
     return row.n;
   }
 
-  /** Files per top folder: library, received/<origin>. */
+  isEmpty(): boolean {
+    return this.count() === 0;
+  }
+
+  /** Files per area: library, undated, received. */
   countByArea(): Record<string, number> {
-    const rows = this.db
-      .prepare(
-        `SELECT CASE
-           WHEN path LIKE 'library/undated/%' THEN 'undated'
-           WHEN path LIKE 'library/%' THEN 'library'
-           WHEN path LIKE 'received/%' THEN 'received'
-           ELSE 'other' END AS area, COUNT(*) AS n
-         FROM files GROUP BY area`,
-      )
-      .all() as { area: string; n: number }[];
+    const rows = this.db.prepare("SELECT area, COUNT(*) AS n FROM items GROUP BY area").all() as {
+      area: string;
+      n: number;
+    }[];
     return Object.fromEntries(rows.map((r) => [r.area, r.n]));
   }
 
   /** Records what the gallery needs of a file, from its sidecar. */
   putItem(path: string, record: PhotoRecord): void {
     const ms = (iso: string | undefined) => (iso ? Date.parse(iso) || 0 : 0);
-    this.db
-      .prepare(
-        `INSERT OR REPLACE INTO items
-           (path, sha256, taken, sort_ms, kind, area, origin, confidence, role, pair, albums, width, height)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        path,
-        record.sha256,
-        record.taken ?? null,
-        ms(record.taken) || ms(record.dateGuess),
-        VIDEO.test(path) ? "video" : "photo",
-        areaOf(path),
-        record.origin,
-        record.dateConfidence,
-        record.role,
-        record.pair ?? null,
-        JSON.stringify(record.albums),
-        record.width ?? null,
-        record.height ?? null,
-      );
+    this.putItemStmt.run(
+      path,
+      dirOf(path),
+      record.sha256,
+      record.taken ?? null,
+      ms(record.taken) || ms(record.dateGuess),
+      isVideoName(path) ? "video" : "photo",
+      areaOf(path),
+      record.origin,
+      record.dateConfidence,
+      record.role,
+      RANK[record.role] ?? 0,
+      record.pair ?? null,
+      JSON.stringify(record.albums),
+      record.width ?? null,
+      record.height ?? null,
+    );
   }
 
   /** Gallery items, newest first. */
@@ -176,10 +199,7 @@ export class PhotoIndex {
       where.push("EXISTS (SELECT 1 FROM json_each(items.albums) WHERE value = ?)");
       params.push(query.album);
     }
-    if (query.primaryOnly)
-      where.push(
-        "role IN ('original', 'edited') AND NOT (role = 'edited' AND pair IS NOT NULL AND EXISTS (SELECT 1 FROM items o WHERE o.pair = items.pair AND o.role = 'original' AND o.path LIKE rtrim(items.path, replace(items.path, '/', '')) || '%'))",
-      );
+    if (query.primaryOnly) where.push(PRIMARY);
     if (query.after) {
       where.push("(sort_ms < ? OR (sort_ms = ? AND path < ?))");
       params.push(query.after.sortMs, query.after.sortMs, query.after.path);
@@ -200,14 +220,11 @@ export class PhotoIndex {
   /** The other files of a pair, in the same folder. */
   pairOf(item: GalleryItem): GalleryItem[] {
     if (!item.pair) return [];
-    const dir = item.path.slice(0, item.path.lastIndexOf("/") + 1);
     return (
       this.db
-        .prepare("SELECT * FROM items WHERE pair = ? AND path LIKE ? AND path != ? ORDER BY path")
-        .all(item.pair, `${dir}%`, item.path) as unknown as ItemRow[]
-    )
-      .map(fromRow)
-      .filter((i) => i.path.lastIndexOf("/") === dir.length - 1);
+        .prepare("SELECT * FROM items WHERE pair = ? AND dir = ? AND path != ? ORDER BY path")
+        .all(item.pair, dirOf(item.path), item.path) as unknown as ItemRow[]
+    ).map(fromRow);
   }
 
   /** Counts per area, photos per year, and albums with their newest item as cover. */
@@ -216,15 +233,13 @@ export class PhotoIndex {
     years: { year: number; count: number }[];
     albums: { name: string; count: number; cover: string; newest: number }[];
   } {
-    const primary =
-      "role IN ('original', 'edited') AND NOT (role = 'edited' AND pair IS NOT NULL AND EXISTS (SELECT 1 FROM items o WHERE o.pair = items.pair AND o.role = 'original' AND o.path LIKE rtrim(items.path, replace(items.path, '/', '')) || '%'))";
     const areas = this.db
-      .prepare(`SELECT area, COUNT(*) AS n FROM items WHERE ${primary} GROUP BY area`)
+      .prepare(`SELECT area, COUNT(*) AS n FROM items WHERE ${PRIMARY} GROUP BY area`)
       .all() as { area: string; n: number }[];
     const years = this.db
       .prepare(
         `SELECT CAST(substr(taken, 1, 4) AS INTEGER) AS year, COUNT(*) AS count FROM items
-         WHERE area = 'library' AND taken IS NOT NULL AND ${primary}
+         WHERE area = 'library' AND taken IS NOT NULL AND ${PRIMARY}
          GROUP BY year ORDER BY year DESC`,
       )
       .all() as { year: number; count: number }[];
@@ -232,8 +247,8 @@ export class PhotoIndex {
       .prepare(
         `SELECT j.value AS name, COUNT(*) AS count, MAX(items.sort_ms) AS newest,
            (SELECT i2.path FROM items i2, json_each(i2.albums) j2
-             WHERE j2.value = j.value AND i2.kind = 'photo' ORDER BY i2.sort_ms DESC LIMIT 1) AS cover
-         FROM items, json_each(items.albums) j WHERE ${primary}
+             WHERE j2.value = j.value AND i2.kind = 'photo' AND ${primary("i2")} ORDER BY i2.sort_ms DESC LIMIT 1) AS cover
+         FROM items, json_each(items.albums) j WHERE ${PRIMARY}
          GROUP BY j.value ORDER BY newest DESC`,
       )
       .all() as { name: string; count: number; cover: string | null; newest: number }[];
@@ -244,21 +259,17 @@ export class PhotoIndex {
     };
   }
 
-  /** True when the gallery table needs filling (a library from before it existed). */
-  itemsMissing(): boolean {
-    const files = this.count();
-    const row = this.db.prepare("SELECT COUNT(*) AS n FROM items").get() as { n: number };
-    return files > 0 && row.n === 0;
-  }
-
-  isEmpty(): boolean {
-    const row = this.db.prepare("SELECT COUNT(*) AS n FROM files").get() as { n: number };
-    return row.n === 0;
-  }
-
   get(sha256: string): string | undefined {
     const row = this.getStmt.get(sha256) as { path: string } | undefined;
     return row?.path;
+  }
+
+  /** Paths of files that start with `prefix`. */
+  withPrefix(prefix: string): string[] {
+    const rows = this.db
+      .prepare("SELECT path FROM files WHERE path >= ? AND path < ?")
+      .all(prefix, `${prefix}\u{10ffff}`) as { path: string }[];
+    return rows.map((r) => r.path);
   }
 
   put(sha256: string, path: string): void {
@@ -268,6 +279,19 @@ export class PhotoIndex {
   remove(path: string): void {
     this.db.prepare("DELETE FROM files WHERE path = ?").run(path);
     this.db.prepare("DELETE FROM items WHERE path = ?").run(path);
+  }
+
+  /** Empties the index and fills it again in one transaction. */
+  async refill(fill: () => Promise<void>): Promise<void> {
+    this.db.exec("BEGIN");
+    try {
+      this.db.exec("DELETE FROM files; DELETE FROM items;");
+      await fill();
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   close(): void {

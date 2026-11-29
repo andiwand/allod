@@ -2,15 +2,16 @@
 // in machine-readable JSON. One result.json holds one chat, or (a full export) all of them under
 // chats.list; media paths are relative to the folder of result.json.
 
-import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import type { Readable } from "node:stream";
 import { openPart } from "@allod/archive";
-import type {
-  AttachmentKind,
-  ChatImportResult,
-  IncomingMessage,
-  MessageLibrary,
-  StagedFile,
+import {
+  type AttachmentKind,
+  type ChatReport,
+  type IncomingMessage,
+  type MessageLibrary,
+  messageId,
+  type StagedFile,
 } from "@allod/messages-server";
 import { DateTime } from "luxon";
 
@@ -65,7 +66,7 @@ export interface TelegramOptions {
 }
 
 export interface TelegramSummary {
-  chats: (ChatImportResult & { title: string; messages: number; omitted: number })[];
+  chats: ChatReport[];
   added: number;
   missingMedia: number;
 }
@@ -139,8 +140,7 @@ function extraText(m: TgMessage): string {
   return "";
 }
 
-const hashId = (chat: string, id: number | string) =>
-  createHash("sha256").update(`telegram\u0000${chat}\u0000${id}`).digest("hex").slice(0, 16);
+const hashId = (chat: string, id: number | string) => messageId("telegram", chat, id);
 
 async function readAll(stream: Readable): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -185,7 +185,7 @@ export async function importTelegramExport(
   if (exports.length === 0)
     throw new Error(`${path}: no result.json (export as "Machine-readable JSON")`);
 
-  const chats: { chat: TgChat; dir: string; me?: { id: string; name: string } }[] = [];
+  const chats: Chats = [];
   for (const { dir, data } of exports) {
     const person = data.personal_information;
     const me =
@@ -204,26 +204,48 @@ export async function importTelegramExport(
     }
   }
 
-  // 2. Stage the media the chats refer to.
-  const wanted = new Map<string, true>();
-  for (const { chat, dir } of chats) {
+  // 2. Stage the media the chats refer to; remember the last chat that uses each file.
+  const lastUser = new Map<string, number>();
+  for (const [index, { chat, dir }] of chats.entries()) {
     for (const m of chat.messages ?? []) {
-      for (const p of [m.photo, m.file])
-        if (p && !NOT_INCLUDED.test(p)) wanted.set(normalize(dir + p), true);
+      const p = mediaOf(m, dir);
+      if (p) lastUser.set(p, index);
     }
   }
   const staged = new Map<string, StagedFile>();
-  if (wanted.size > 0) {
-    await part.forEach(async (entry, open) => {
-      const p = normalize(entry.path);
-      if (wanted.has(p) && !staged.has(p)) staged.set(p, await library.stage(open()));
-    });
+  try {
+    if (lastUser.size > 0) {
+      await part.forEach(async (entry, open) => {
+        const p = normalize(entry.path);
+        if (lastUser.has(p) && !staged.has(p)) staged.set(p, await library.stage(open()));
+      });
+    }
+    return await importChats(library, chats, staged, lastUser, sourceId, options);
+  } finally {
+    // Files no chat took, when an import fails half way (the archive moved or discarded the rest).
+    for (const file of staged.values()) await library.discard(file);
   }
+}
 
-  // 3. One chat at a time into the archive.
+/** Where a message's media is in the export, if the export has it. */
+function mediaOf(m: TgMessage, dir: string): string | undefined {
+  const p = m.photo ?? m.file;
+  return p && !NOT_INCLUDED.test(p) ? normalize(dir + p) : undefined;
+}
+
+type Chats = { chat: TgChat; dir: string; me?: { id: string; name: string } }[];
+
+/** 3. One chat at a time into the archive. */
+async function importChats(
+  library: MessageLibrary,
+  chats: Chats,
+  staged: Map<string, StagedFile>,
+  lastUser: Map<string, number>,
+  sourceId: string,
+  options: TelegramOptions,
+): Promise<TelegramSummary> {
   const zone = library.config.defaultTimezone;
   const summary: TelegramSummary = { chats: [], added: 0, missingMedia: 0 };
-  const used = new Set<string>();
   for (const [index, { chat, dir, me }] of chats.entries()) {
     const chatId = String(chat.id ?? chat.name ?? index);
     const title =
@@ -234,9 +256,14 @@ export async function importTelegramExport(
     const participants = new Set<string>();
     let omitted = 0;
     const incoming: IncomingMessage[] = [];
+    // A file another chat uses later is copied: the archive moves what it is given.
+    const copies = new Map<string, StagedFile>();
     for (const m of chat.messages ?? []) {
-      const ms = m.date_unixtime ? Number(m.date_unixtime) * 1000 : Date.parse(`${m.date}Z`);
-      const time = DateTime.fromMillis(ms, { zone }).toISO({ suppressMilliseconds: true }) ?? "";
+      // Older exports have only `date`, the exporting computer's local time.
+      const date = m.date_unixtime
+        ? DateTime.fromSeconds(Number(m.date_unixtime), { zone })
+        : DateTime.fromISO(m.date ?? "", { zone });
+      const time = date.toISO({ suppressMilliseconds: true }) ?? "";
       const message: IncomingMessage = { id: hashId(chatId, m.id), time };
       if (m.type === "service") {
         message.kind = "system";
@@ -253,7 +280,7 @@ export async function importTelegramExport(
       const text = [
         flatten(m.text),
         extraText(m),
-        m.media_type === "sticker" && !m.file ? (m.sticker_emoji ?? "") : "",
+        m.media_type === "sticker" && !mediaOf(m, dir) ? (m.sticker_emoji ?? "") : "",
       ]
         .filter(Boolean)
         .join("\n");
@@ -264,27 +291,20 @@ export async function importTelegramExport(
         message.replyTo = hashId(chatId, m.reply_to_message_id);
       const mediaPath = m.photo ?? m.file;
       if (mediaPath) {
-        const file = NOT_INCLUDED.test(mediaPath)
-          ? undefined
-          : staged.get(normalize(dir + mediaPath));
-        if (file && !used.has(normalize(dir + mediaPath))) {
-          used.add(normalize(dir + mediaPath));
+        const p = mediaOf(m, dir);
+        let file = p ? staged.get(p) : undefined;
+        if (p && file && lastUser.get(p) !== index) {
+          file = copies.get(p) ?? (await library.stage(createReadStream(file.path)));
+          copies.set(p, file);
+        }
+        if (file) {
           message.attachments = [
             { name: mediaPath.split("/").at(-1) ?? "file", file, kind: kindOf(m) },
-          ];
-        } else if (file) {
-          // The same file in two messages: stage a second copy is not needed, the archive dedupes by hash.
-          message.attachments = [
-            {
-              name: mediaPath.split("/").at(-1) ?? "file",
-              file: await copyStaged(library, file),
-              kind: kindOf(m),
-            },
           ];
         } else {
           message.omitted = true;
           omitted++;
-          if (!NOT_INCLUDED.test(mediaPath)) summary.missingMedia++;
+          if (p) summary.missingMedia++;
         }
       }
       incoming.push(message);
@@ -309,9 +329,4 @@ export async function importTelegramExport(
   }
   options.onProgress?.(chats.length, chats.length, "");
   return summary;
-}
-
-async function copyStaged(library: MessageLibrary, file: StagedFile): Promise<StagedFile> {
-  const { createReadStream } = await import("node:fs");
-  return library.stage(createReadStream(file.path));
 }

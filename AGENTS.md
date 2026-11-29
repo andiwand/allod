@@ -8,8 +8,9 @@ Orientation for agents: what this is, the rules, and the conventions. The plan i
 Allod is a set of open-source, local-first apps that replace everyday Google services: Calendar
 (with tasks), Contacts, Photos, Notes, Documents, and two archives, Mail and Messages. Every app
 works offline on one device with no account; a self-hosted server adds sync and sharing. The
-project is early: the first code is the Photos library and the Google Takeout import. The name
-may change.
+project is early: Photos (Takeout import, web gallery), the Messages archive (WhatsApp,
+Telegram, Signal, Threema) and the server with its web app exist. MIT licence. The name may
+change.
 
 The first app is Photos: its server part and web UI in TypeScript, phone apps in Swift and
 Kotlin (see "Technology" in PLAN.md). Formats are defined in `spec/`, not by the code.
@@ -33,15 +34,16 @@ Kotlin (see "Technology" in PLAN.md). Formats are defined in `spec/`, not by the
 ## Layout
 
 One monorepo, see "Repository layout" in PLAN.md: `spec/` (with `spec/api/`), `packages/`,
-`apps/<app>/{server,web,ios,android}/`, `sources/`, `browser-extension/`, `server/`,
-`desktop/`, `website/` (GitHub Pages), `brand/` (logos, colours, type). `Dockerfile` and
+`apps/<app>/{server,web,ios,android}/`, `sources/`, `browser-extension/` (planned), `server/`,
+`desktop/` (planned), `website/` (GitHub Pages), `brand/` (logos, colours, type; `website/img/`
+and `server/web/public/brand/` hold copies to keep in sync). `Dockerfile` and
 `compose.yaml` build and run the server; CI in `.github/workflows/` (ci, image, pages). All
 TypeScript is one pnpm workspace; native apps share no code with it and follow `spec/api/`.
 
 ## Development
 
-- Node 24 or later; pnpm through corepack (`corepack pnpm install`). Node runs the TypeScript
-  directly (type stripping), so there is no build step: only erasable syntax (no enums, no
+- Node 24 or later; pnpm through corepack (`corepack enable`, then `pnpm install`). Node runs
+  the TypeScript directly (type stripping), so there is no build step: only erasable syntax (no enums, no
   parameter properties), and imports end in `.ts`.
 - `pnpm test` (Vitest), `pnpm check` (Biome, `tsc`, svelte-check), `pnpm format`, `pnpm build`
   (the web app). Keep them clean. `pnpm dev:web` runs the web app with hot reload against a

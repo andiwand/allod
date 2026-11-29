@@ -9,20 +9,26 @@
 // Columns are read by name (Threema adds columns over time); times may be epoch milliseconds or
 // ISO text. Media metadata sits in the body as JSON (file name, MIME type, caption).
 
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, openAsBlob } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import type {
-  AttachmentKind,
-  ChatImportResult,
-  IncomingMessage,
-  MessageLibrary,
-  StagedFile,
+import {
+  type AttachmentKind,
+  type ChatReport,
+  type IncomingMessage,
+  isoTime,
+  type MessageLibrary,
+  messageId,
+  type StagedFile,
 } from "@allod/messages-server";
-import { type Entry, type FileEntry, Uint8ArrayWriter, ZipReader } from "@zip.js/zip.js";
-import { DateTime } from "luxon";
+import {
+  BlobReader,
+  type Entry,
+  type FileEntry,
+  Uint8ArrayWriter,
+  ZipReader,
+} from "@zip.js/zip.js";
 
 export const SOURCE_TYPE = "threema-backup";
 
@@ -32,7 +38,7 @@ export function parseCsv(text: string): Record<string, string>[] {
   let row: string[] = [];
   let field = "";
   let quoted = false;
-  const input = text.replace(/^﻿/, "");
+  const input = text.replace(/^\ufeff/, "");
   for (let i = 0; i < input.length; i++) {
     const ch = input[i] as string;
     if (quoted) {
@@ -88,9 +94,11 @@ async function openBackup(
     }
     return { files, close: async () => {} };
   }
-  const bytes = new Uint8Array(await readFile(path));
-  const { Uint8ArrayReader } = await import("@zip.js/zip.js");
-  const reader = new ZipReader(new Uint8ArrayReader(bytes), password ? { password } : {});
+  // Read from the file as needed, not into memory: a backup with media can be gigabytes.
+  const reader = new ZipReader(
+    new BlobReader(await openAsBlob(path)),
+    password ? { password } : {},
+  );
   let entries: Entry[];
   try {
     entries = await reader.getEntries();
@@ -175,8 +183,7 @@ function kindOf(type: string, mime: string | undefined): AttachmentKind {
 
 const EXT: Record<string, string> = { IMAGE: "jpg", VIDEO: "mp4", VOICEMESSAGE: "aac" };
 
-const hashId = (chat: string, id: string) =>
-  createHash("sha256").update(`threema\u0000${chat}\u0000${id}`).digest("hex").slice(0, 16);
+const hashId = (chat: string, id: string) => messageId("threema", chat, id);
 
 export interface ThreemaOptions {
   sourceId?: string;
@@ -188,7 +195,7 @@ export interface ThreemaOptions {
 }
 
 export interface ThreemaSummary {
-  chats: (ChatImportResult & { title: string; messages: number; omitted: number })[];
+  chats: ChatReport[];
   added: number;
 }
 
@@ -251,7 +258,7 @@ export async function importThreemaBackup(
         if (["DATE_SEPARATOR", "GROUP_CALL_STATUS"].includes(type)) continue;
         const message: IncomingMessage = {
           id: hashId(key, row.apiid || uid),
-          time: DateTime.fromMillis(ms, { zone }).toISO({ suppressMilliseconds: true }) ?? "",
+          time: isoTime(ms, zone),
         };
         if (truthy(row.isstatusmessage) || type === "VOIP_STATUS") {
           message.kind = "system";
@@ -265,7 +272,7 @@ export async function importThreemaBackup(
           message.sender = me;
         } else {
           const identity = group ? row.identity || "" : key;
-          message.sender = contacts.get(identity) ?? identity ?? title;
+          message.sender = contacts.get(identity) ?? (identity || title);
           participants.add(message.sender);
         }
         if (row.edited_at) message.edited = true;

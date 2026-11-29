@@ -2,9 +2,9 @@
 // (api.ts), and /healthz. The first visit sets up the first admin with a code from the log.
 
 import { randomInt } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { join, normalize } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildApi } from "./api.ts";
 import { Context, type ContextOptions } from "./context.ts";
@@ -30,7 +30,7 @@ const SECURITY_HEADERS = {
   "referrer-policy": "same-origin",
   "x-frame-options": "DENY",
   "content-security-policy":
-    "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+    "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
 };
 
 const NOT_BUILT = `<!doctype html><meta charset="utf-8"><title>Allod</title>
@@ -44,7 +44,7 @@ export async function serve(
 ): Promise<{ close: () => Promise<void>; context: Context; port: number }> {
   const log = options.log ?? ((line: string) => process.stdout.write(`${line}\n`));
   const ctx = new Context({ ...options, log });
-  const webDir = options.webDir ?? DEFAULT_WEB;
+  const webDir = resolve(options.webDir ?? DEFAULT_WEB);
   const hasWeb = existsSync(join(webDir, "index.html"));
 
   let setupCode: string | undefined;
@@ -92,8 +92,14 @@ export async function serve(
         return;
       }
       // Static files of the web app; everything else is the app's index (it routes itself).
-      const file = normalize(join(webDir, decodeURIComponent(req.path)));
-      if (file.startsWith(webDir) && req.path !== "/" && existsSync(file) && !file.endsWith("/")) {
+      let file: string;
+      try {
+        file = join(webDir, decodeURIComponent(req.path));
+      } catch {
+        throw new HttpError(400, "malformed path");
+      }
+      const rel = relative(webDir, file);
+      if (rel && !rel.startsWith("..") && statSync(file, { throwIfNoEntry: false })?.isFile()) {
         const immutable = req.path.startsWith("/assets/");
         await sendFile(req, file, {
           cache: immutable ? "public, max-age=31536000, immutable" : "no-cache",
@@ -124,7 +130,7 @@ export async function serve(
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : options.port;
   log(`Allod ${VERSION} listening on http://${options.host}:${port}`);
-  log(`Data in ${ctx.dataDir}, state in ${ctx.stateDir}`);
+  log(`Data in ${ctx.dataDir}, config in ${ctx.configDir}`);
   if (!hasWeb) log(`The web app is not built (${webDir}); serving the API only`);
 
   return {

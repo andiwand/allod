@@ -1,5 +1,6 @@
 <script lang="ts">
 import { count, Empty, get, Icon, type Library, plural } from "@allod/web-ui";
+import { untrack } from "svelte";
 import Gallery from "./Gallery.svelte";
 import { type Summary, thumbUrl } from "./types.ts";
 
@@ -23,18 +24,22 @@ let summary: Summary | undefined = $state();
 let error = $state("");
 
 async function refresh() {
+  const id = library.id;
   try {
-    summary = await get<Summary>(`/api/photos/${library.id}/summary`);
+    const next = await get<Summary>(`/api/photos/${id}/summary`);
+    // A quick switch to another library: the older answer must not win.
+    if (id !== library.id) return;
+    summary = next;
     error = "";
   } catch (e) {
-    error = (e as Error).message;
+    if (id === library.id) error = (e as Error).message;
   }
 }
 
 $effect(() => {
   void library.id;
   summary = undefined;
-  refresh();
+  untrack(refresh);
 });
 
 const base = $derived(`/photos/${library.id}`);

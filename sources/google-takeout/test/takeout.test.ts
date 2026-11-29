@@ -234,6 +234,22 @@ describe("importing archives", () => {
   });
 });
 
+describe("importing again", () => {
+  it("gives a Live Photo video that comes later the name of its photo", async () => {
+    const photoOnly: TakeoutFiles = new Map(
+      [...files].filter(([path]) => !path.endsWith("IMG_1001.MP4")),
+    );
+    const root = await newLibrary("lib-later");
+    await run(root, [await writeFolder(photoOnly, join(work, "takeout-photo-only"))]);
+    const summary = await run(root, [join(work, "takeout-folder")]);
+    expect(summary.errors).toEqual([]);
+    expect(summary.added).toBe(1);
+    expect(await tree(root)).toEqual(EXPECTED_TREE);
+    const video = await sidecarOf(root, "library/2024/2024-05/2024-05-01_143012.mp4");
+    expect(video).toMatchObject({ role: "live-video", pair: "2024-05-01_143012" });
+  });
+});
+
 describe("sidecar names", () => {
   it("parses Google's media names", () => {
     expect(parseMediaName("IMG_1(2).JPG")).toEqual({
@@ -247,6 +263,14 @@ describe("sidecar names", () => {
       ext: ".jpg",
       edited: true,
     });
+    for (const name of ["IMG_1-edited(2).jpg", "IMG_1(2)-edited.jpg"]) {
+      expect(parseMediaName(name), name).toEqual({
+        stem: "IMG_1",
+        ext: ".jpg",
+        dup: 2,
+        edited: true,
+      });
+    }
   });
 
   it("matches every known pattern", () => {
@@ -261,6 +285,7 @@ describe("sidecar names", () => {
       "f.png",
       "g.jpg",
       "h(1).jpg",
+      `${LONG_NAME.slice(0, -4)}(1).jpg`,
     ];
     const json = [
       "a.jpg.json",
@@ -271,6 +296,7 @@ describe("sidecar names", () => {
       "f.json",
       "unrelated.json",
       "h.jpg.supplemental-metadata(1).json",
+      `${`${LONG_NAME}.supplemental-metadata`.slice(0, 46)}(1).json`,
     ];
     const titles = new Map([["unrelated.json", "g.jpg"]]);
     expect(Object.fromEntries(matchSidecars({ media, json }, titles))).toEqual({
@@ -284,6 +310,7 @@ describe("sidecar names", () => {
       "f.png": "f.json",
       "g.jpg": "unrelated.json",
       "h(1).jpg": "h.jpg.supplemental-metadata(1).json",
+      [`${LONG_NAME.slice(0, -4)}(1).jpg`]: `${`${LONG_NAME}.supplemental-metadata`.slice(0, 46)}(1).json`,
     });
   });
 

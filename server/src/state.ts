@@ -1,6 +1,6 @@
 // The server's own state: users, sessions, libraries and who may use them, uploads, import jobs
 // and settings. This is account data, not user data: photos and messages stay plain files in
-// the libraries. It lives in ALLOD_STATE (default <data>/.allod-server/state.sqlite).
+// the libraries. It lives in the config folder (ALLOD_CONFIG, default "config" next to the data).
 
 import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -143,6 +143,28 @@ function library(r: LibraryRow, base: string): Library {
     name: r.name,
     path: isAbsolute(r.path) ? r.path : join(base, r.path),
     ownerId: r.owner_id,
+    createdAt: r.created_at,
+  };
+}
+
+interface UploadRow {
+  id: string;
+  user_id: number;
+  name: string;
+  size: number;
+  received: number;
+  path: string;
+  created_at: string;
+}
+
+function upload(r: UploadRow): Upload {
+  return {
+    id: r.id,
+    userId: r.user_id,
+    name: r.name,
+    size: r.size,
+    received: r.received,
+    path: r.path,
     createdAt: r.created_at,
   };
 }
@@ -323,8 +345,9 @@ export class State {
     const current = this.userById(id);
     if (!current) throw new StateError("no such user");
     if ((patch.isAdmin === false || patch.disabled === true) && current.isAdmin) {
-      const admins = this.users().filter((u) => u.isAdmin && !u.disabled && u.id !== id);
-      if (admins.length === 0) throw new StateError("the last admin can't lose admin rights");
+      if (!this.users().some((u) => u.isAdmin && !u.disabled && u.id !== id)) {
+        throw new StateError("the last admin can't lose admin rights");
+      }
     }
     if (patch.password !== undefined) {
       if (patch.password.length < 8) throw new StateError("password: at least 8 characters");
@@ -355,7 +378,7 @@ export class State {
   deleteUser(id: number): void {
     const current = this.userById(id);
     if (!current) throw new StateError("no such user");
-    if (current.isAdmin && this.users().filter((u) => u.isAdmin && u.id !== id).length === 0) {
+    if (current.isAdmin && !this.users().some((u) => u.isAdmin && !u.disabled && u.id !== id)) {
       throw new StateError("the last admin can't be deleted");
     }
     this.db.prepare("DELETE FROM users WHERE id = ?").run(id);
@@ -365,6 +388,7 @@ export class State {
 
   createSession(userId: number, days = 30): string {
     const token = randomBytes(32).toString("base64url");
+    this.db.prepare("DELETE FROM sessions WHERE expires_at < ?").run(now());
     const expires = new Date(Date.now() + days * 86_400_000).toISOString();
     this.db
       .prepare(
@@ -454,6 +478,8 @@ export class State {
   }
 
   setMember(libraryId: number, userId: number, role: Role | null): void {
+    if (!this.libraryById(libraryId)) throw new StateError("no such library");
+    if (!this.userById(userId)) throw new StateError("no such user");
     if (role === null) {
       this.db
         .prepare("DELETE FROM library_members WHERE library_id = ? AND user_id = ?")
@@ -496,34 +522,17 @@ export class State {
 
   upload(id: string): Upload | undefined {
     const r = this.db.prepare("SELECT * FROM uploads WHERE id = ?").get(id) as
-      | {
-          id: string;
-          user_id: number;
-          name: string;
-          size: number;
-          received: number;
-          path: string;
-          created_at: string;
-        }
+      | UploadRow
       | undefined;
-    return r
-      ? {
-          id: r.id,
-          userId: r.user_id,
-          name: r.name,
-          size: r.size,
-          received: r.received,
-          path: r.path,
-          createdAt: r.created_at,
-        }
-      : undefined;
+    return r ? upload(r) : undefined;
   }
 
   uploadsFor(userId: number): Upload[] {
-    const ids = this.db
-      .prepare("SELECT id FROM uploads WHERE user_id = ? ORDER BY created_at DESC")
-      .all(userId) as { id: string }[];
-    return ids.map((r) => this.upload(r.id) as Upload);
+    return (
+      this.db
+        .prepare("SELECT * FROM uploads WHERE user_id = ? ORDER BY created_at DESC")
+        .all(userId) as unknown as UploadRow[]
+    ).map(upload);
   }
 
   setUploadReceived(id: string, received: number): void {

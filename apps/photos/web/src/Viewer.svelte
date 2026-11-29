@@ -2,12 +2,13 @@
 // Full-screen viewer: one photo or video at a time, arrows and swipes to move, an info panel
 // that shows what Allod knows about the file and where it came from.
 import { Dialog, del, formatDateTime, get, Icon } from "@allod/web-ui";
-import { untrack } from "svelte";
+import { onMount, untrack } from "svelte";
 import { fileUrl, type GalleryItem, type PhotoRecord, thumbUrl, viewUrl } from "./types.ts";
 
 let {
   library,
   items,
+  more = false,
   index = $bindable(),
   canWrite = false,
   onClose,
@@ -16,6 +17,8 @@ let {
 }: {
   library: number;
   items: GalleryItem[];
+  /** More items can be loaded after the last. */
+  more?: boolean;
   index: number;
   canWrite?: boolean;
   onClose: () => void;
@@ -32,31 +35,52 @@ let playingLive = $state(false);
 let confirmDelete = $state(false);
 let deleting = $state(false);
 let error = $state("");
+let detailError = $state("");
+let closeButton: HTMLButtonElement | undefined = $state();
 
 const item = $derived(items[index] as GalleryItem);
 const live = $derived(detail?.pair.find((p) => p.role === "live-video"));
 const edited = $derived(detail?.pair.find((p) => p.role === "edited"));
 const shown = $derived(showEdited && edited ? edited : item);
 
+// The details of the item shown; only when the item changes, not when more items load.
+const path = $derived(item.path);
 $effect(() => {
-  const path = item.path;
+  const current = path;
   detail = undefined;
+  detailError = "";
   showEdited = false;
   playingLive = false;
-  error = "";
   get<{ record: PhotoRecord; pair: GalleryItem[] }>(
-    `/api/photos/${library}/item?path=${encodeURIComponent(path)}`,
+    `/api/photos/${library}/item?path=${encodeURIComponent(current)}`,
   )
     .then((d) => {
-      if (items[index]?.path === path) detail = d;
+      if (untrack(() => path) === current) detail = d;
     })
-    .catch(() => {});
-  if (index > items.length - 10) untrack(onNeedMore);
+    .catch((e) => {
+      if (untrack(() => path) === current) detailError = (e as Error).message;
+    });
+});
+
+$effect(() => {
+  if (index > items.length - 10 && more) untrack(onNeedMore);
   // Warm the neighbours.
   for (const n of [index - 1, index + 1]) {
     const next = items[n];
     if (next && next.kind === "photo") new Image().src = viewUrl(library, next.path);
   }
+});
+
+onMount(() => {
+  // Focus moves into the viewer and back to where it was when it closes.
+  const before = document.activeElement as HTMLElement | null;
+  closeButton?.focus();
+  const overflow = document.body.style.overflow;
+  document.body.style.overflow = "hidden";
+  return () => {
+    document.body.style.overflow = overflow;
+    before?.focus?.();
+  };
 });
 
 $effect(() => {
@@ -71,20 +95,31 @@ const go = (step: number) => {
 };
 
 function key(e: KeyboardEvent) {
-  if (confirmDelete) return;
+  if (confirmDelete || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "ArrowRight") go(1);
   else if (e.key === "ArrowLeft") go(-1);
   else if (e.key === "Escape") onClose();
   else if (e.key === "i") info = !info;
-  else if (e.key === "Delete" && canWrite) confirmDelete = true;
+  else if ((e.key === "Delete" || e.key === "Backspace") && canWrite) {
+    e.preventDefault();
+    openDelete();
+  }
 }
 
-let startX = 0;
+function openDelete() {
+  error = "";
+  confirmDelete = true;
+}
+
+// Swipes move to the neighbours; a drag on a video's controls doesn't.
+let startX: number | null = null;
 function pointerDown(e: PointerEvent) {
-  startX = e.clientX;
+  startX = (e.target as Element).closest("video") ? null : e.clientX;
 }
 function pointerUp(e: PointerEvent) {
+  if (startX === null) return;
   const dx = e.clientX - startX;
+  startX = null;
   if (Math.abs(dx) > 60) go(dx < 0 ? 1 : -1);
 }
 
@@ -134,34 +169,34 @@ const ORIGINS: Record<string, string> = {
 
 <div class="viewer" role="dialog" aria-modal="true" aria-label="Photo viewer">
   <header>
-    <button class="icon-btn" onclick={onClose} aria-label="Close (Esc)"><Icon name="close" /></button>
+    <button class="icon-btn" bind:this={closeButton} onclick={onClose} aria-label="Close (Esc)"><Icon name="close" /></button>
     <div class="when">
       {#if item.taken}
         <strong>{formatDateTime(item.taken)}</strong>
       {:else}
         <strong>No date</strong>
       {/if}
-      <span>{index + 1} of {items.length}{items.length % 300 === 0 ? "+" : ""}</span>
+      <span>{index + 1} of {items.length}{more ? "+" : ""}</span>
     </div>
     <div class="actions">
       {#if live}
-        <button class="pill" class:on={playingLive} onclick={() => (playingLive = !playingLive)}>
+        <button class="pill" class:on={playingLive} aria-pressed={playingLive} onclick={() => (playingLive = !playingLive)}>
           <Icon name="live" size={16} /> Live
         </button>
       {/if}
       {#if edited}
-        <button class="pill" class:on={showEdited} onclick={() => (showEdited = !showEdited)}>
+        <button class="pill" class:on={showEdited} aria-pressed={showEdited} onclick={() => (showEdited = !showEdited)}>
           <Icon name="edit" size={16} /> {showEdited ? "Edited" : "Original"}
         </button>
       {/if}
       <a class="icon-btn" href={fileUrl(library, shown.path, true)} aria-label="Download the original" title="Download the original">
         <Icon name="download" />
       </a>
-      <button class="icon-btn" class:on={info} onclick={() => (info = !info)} aria-label="Info (i)" title="Info (i)">
+      <button class="icon-btn" class:on={info} aria-pressed={info} onclick={() => (info = !info)} aria-label="Info (i)" title="Info (i)">
         <Icon name="info" />
       </button>
       {#if canWrite}
-        <button class="icon-btn" onclick={() => (confirmDelete = true)} aria-label="Delete" title="Delete">
+        <button class="icon-btn" onclick={openDelete} aria-label="Delete" title="Delete">
           <Icon name="trash" />
         </button>
       {/if}
@@ -251,6 +286,8 @@ const ORIGINS: Record<string, string> = {
             </dd>
           </div>
         </dl>
+      {:else if detailError}
+        <p class="detail-error">{detailError}</p>
       {:else}
         <div class="skeleton" style="height: 200px; border-radius: 10px"></div>
       {/if}
@@ -479,5 +516,9 @@ const ORIGINS: Record<string, string> = {
   }
   .skeleton {
     opacity: 0.2;
+  }
+  .detail-error {
+    margin: 0;
+    color: #f0a07e;
   }
 </style>

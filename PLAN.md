@@ -64,7 +64,12 @@ is part of every feature, not a coat of paint at the end.
 
 - **Trust you can see.** Show where the files are, where each one came from (its provenance),
   and what an action will change before it runs (a re-layout, an import, a delete). Nothing is
-  deleted without a trash. Errors say what happened and what to do, in plain words.
+  deleted without asking; what is deleted stays deleted. Errors say what happened and what to
+  do, in plain words.
+- **Ask when unsure.** Where Allod can't be sure (a possible duplicate, a tag, a missing date,
+  later a face or two contacts that may be one person), it doesn't guess: it collects the
+  question on one review page, "Needs you", with the evidence side by side. Sure cases are
+  applied and listed; every answer is written into the files, so it is never asked twice.
 - **Fast and calm.** Instant scrolling through years of photos, thumbnails from the cache,
   optimistic actions, no spinners where a skeleton or a progress bar can say more. Few
   settings, good defaults; the rest one level down.
@@ -132,8 +137,9 @@ Details in [`spec/photos.md`](spec/photos.md).
   website instead of piling up on one day in the timeline.
 - **Own photos apart from received media.** Each file gets an origin (camera, messenger,
   screenshot, download). Rules decide where each goes: by default WhatsApp and Telegram media
-  and downloads land in `received/`, outside the timeline, to keep or delete. Later the
-  Messages archive keeps messenger media with its chat.
+  and downloads land in `received/`, outside the timeline, to keep or delete. The Messages
+  archive also keeps messenger media with its chat; whether Photos should still take it in by
+  default is open.
 - Thumbnails and previews are a cache that can be rebuilt.
 - **Deleting is for good:** the file goes, a fingerprint (its hash) stays in `deleted.jsonl`, so
   no other backup or import brings it back.
@@ -320,8 +326,9 @@ folder of `.ics` files.
   and serves the web front end.
 - Users and devices, share links, server-to-server sharing. *Built 2026-11-29:* accounts with
   quotas, each user's own libraries plus shared ones with read/write members, special folders,
-  uploads and import jobs on the website (upload, or pick from the server for admins). Account
-  data is in a state database (`ALLOD_STATE`); user data stays plain files.
+  uploads and import jobs on the website (upload, or pick from the server for admins). Accounts,
+  jobs and settings are the server's configuration, in their own folder (`ALLOD_CONFIG`), apart
+  from the data; user data stays plain files.
 - A hosted subscription later would be the same server, ideally end-to-end encrypted so the host
   can't read the data.
 
@@ -369,7 +376,7 @@ file.
 | Part              | Choice                                       | Why |
 | ----------------- | -------------------------------------------- | --- |
 | Server            | **TypeScript on the current Node LTS**, Docker | one language with the website, shared types for sidecars, sources and the upload protocol; libraries exist for every source (Google APIs, IMAP, tus, tar/zip streams); fast to build. Immich shows it holds up for large photo libraries |
-| Web front end     | TypeScript with a light framework (Svelte or Solid) | the same language as the server |
+| Web front end     | TypeScript, Svelte 5 with Vite (decided)     | the same language as the server; small, fast, no virtual DOM |
 | Photo metadata    | exiftool                                     | the most complete EXIF/XMP/QuickTime reader and writer, in any language |
 | Thumbnails, video | libvips (through sharp), ffmpeg              | fast, native, widely used |
 | Hashing           | Node's built-in crypto (SHA-256)             | native speed |
@@ -391,14 +398,16 @@ server.
 ## Repository layout
 
 One monorepo for everything: specs, the server parts, web UIs, the phone apps, sources and the
-project's homepage. Planned, nothing exists yet:
+project's homepage. Planned; what exists today is marked with ✓:
 
 ```
-spec/                 formats and protocols: the contract every part follows
-  photos.md
-  sources.md
-  api/                the HTTP API as OpenAPI; TypeScript, Swift and Kotlin types are generated from it
-packages/             shared TypeScript used by more than one app (empty until there is some)
+spec/                 ✓ formats and protocols: the contract every part follows
+  photos.md           ✓
+  messages.md         ✓
+  sources.md          ✓
+  api/                the HTTP API as OpenAPI; TypeScript, Swift and Kotlin types are generated
+                      from it (before the phone app; today the API lives in server/src/api.ts)
+packages/             ✓ shared code: archive (folder/zip/tgz reader), web-ui (look, client)
 apps/
   photos/
     server/           the Photos part of the server: intake, layout, search, API (TypeScript)
@@ -411,13 +420,16 @@ apps/
   documents/
   mail/
   messages/
-sources/              one package per source: google-takeout, google-drive-takeout,
-                      google-photos-web, icloud-web, …
+sources/              ✓ one package per source: google-takeout, whatsapp, telegram, signal,
+                      threema; later google-drive-takeout, google-photos-web, icloud-web, …
 browser-extension/    runs the web sources in the user's browser (TypeScript, Chrome and
                       Firefox); the adapters themselves live in sources/
 server/               the Allod server: hosts the server parts of the enabled apps, users,
                       devices, sharing, the AI model slots
 desktop/              later: the local server with the web UI in a window
+brand/                ✓ logos, colours, type
+website/              ✓ the project's homepage (GitHub Pages)
+Dockerfile, compose   ✓ the server image (ghcr.io) and how to run it
 website/              the project's homepage (not the apps' web UI)
 ```
 
@@ -431,7 +443,8 @@ website/              the project's homepage (not the apps' web UI)
   Photos server, web UI and phone apps with no trace of the other apps. Phone apps are one per
   Allod app (Calendar and Contacts may not need one: phones speak CalDAV and CardDAV); a suite
   app that bundles them is a later option.
-- CI builds and tests each part separately, so a change to Photos never waits on Mail.
+- CI checks and tests everything in one job today; later each part separately, so a change to
+  Photos never waits on Mail.
 
 ## Order of work
 
@@ -451,16 +464,19 @@ with its web UI comes first, the phone apps with Photos (step 5), desktop later.
    browser extension with `google-photos-web` and its daily check, iCloud Photos (Mac helper or
    iCloud web).
 5. **Phone app.** Camera-roll backup for iOS and Android as a push source.
-6. **Photo search.** Keyword search over descriptions and places, then the model slots: search
-   by text (image embeddings) and OCR, then faces.
+6. **Photo search and review.** Automatic tags (metadata and local models), better copies
+   replacing re-encoded ones, and the "Needs you" page for what Allod isn't sure of; then
+   keyword search over descriptions and places, search by text (image embeddings), OCR, faces.
 7. **Mail archive**, on the same source model (IMAP with IDLE, Gmail), with keyword and meaning
    search from the start. The second app, so also: search across apps, asking questions (LLM
    slot) and the MCP server.
 8. **Calendar + Contacts.** Small formats, CalDAV/CardDAV make the server useful immediately,
    and a good test of "one app alone".
 9. **Notes.** Small, and the first app where conflicts matter.
-10. **Messages archive.** One service at a time, starting with what has an official export
-    (Telegram, WhatsApp chat export). Voice messages get transcribed.
+10. **Messages archive.** One service at a time, starting with what has an official export.
+    *Started 2026-11-29:* WhatsApp chat exports, Telegram, Signal Desktop, Threema, the web app
+    with conversations across services. Next: WhatsApp's full backups; voice messages get
+    transcribed.
 11. **Documents.** Wrap OpenDocument.core as an app with a file browser, sync and sharing.
 
 ## Directions for later
@@ -482,6 +498,11 @@ with its web UI comes first, the phone apps with Photos (step 5), desktop later.
   its protocol: Bitwarden's apps need a server and keep data in a database, which breaks "files
   are the truth" and "the server is optional".
 
+## Licence
+
+MIT (decided 2026-11-29), like the author's other projects. OpenDocument.core, used later
+by Documents, is under its own licence; Documents links it as a separate library.
+
 ## Open questions
 
 - What becomes the shared core, and in which language? Decide when a second app exists or an
@@ -489,7 +510,6 @@ with its web UI comes first, the phone apps with Photos (step 5), desktop later.
 - Is the Google Data Portability API (EU/EEA users, recurring access) a way to sync Google
   Photos continuously? Not confirmed: its scopes list only Maps photos so far.
 - Which openly licensed models fill the slots by default (image-text, faces, OCR, speech)?
-- Licence: AGPL for the server and MPL or GPL for the apps? It must fit OpenDocument.core's licence.
 - Sync protocol: our own, or build on an existing one (for example WebDAV + sync tokens, or
   Automerge's sync for everything)?
 - Name: Allod for now.

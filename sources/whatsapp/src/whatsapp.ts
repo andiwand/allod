@@ -67,10 +67,10 @@ export async function importWhatsAppExport(
     chatText = await readAll(createReadStream(path));
     chatName = basename(path);
     const dir = dirname(path);
-    for (const name of await readdir(dir)) {
-      if (name !== chatName) {
-        mediaNames.add(name);
-        media.set(name, () => createReadStream(join(dir, name)));
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (entry.isFile() && entry.name !== chatName) {
+        mediaNames.add(entry.name);
+        media.set(entry.name, () => createReadStream(join(dir, entry.name)));
       }
     }
   } else {
@@ -79,11 +79,11 @@ export async function importWhatsAppExport(
     await part.forEach(async (entry, open) => {
       const name = entry.path.split("/").at(-1) ?? entry.path;
       if (name.startsWith(".") || entry.path.startsWith("__MACOSX/")) return;
+      // A .txt is the chat or an attached document: it stays a media name until chosen.
       if (/\.txt$/i.test(name) && (isChatText(name) || texts.length === 0)) {
         texts.push({ name, text: await readAll(open()) });
-      } else {
-        mediaNames.add(name);
       }
+      mediaNames.add(name);
     });
     const chosen = texts.find((t) => isChatText(t.name)) ?? texts[0];
     if (!chosen)
@@ -135,6 +135,7 @@ export async function importWhatsAppExport(
     if (message && m.attachments.some((name) => !staged.has(name))) message.omitted = true;
   }
   const participants = parsed.senders;
+  // Media named twice is staged once; the archive stores it once and discards what is left.
   const result = await library.importChat(
     {
       service: "whatsapp",
@@ -146,7 +147,6 @@ export async function importWhatsAppExport(
     incoming,
     sourceId,
   );
-  // Media used by two messages is staged once and moved by the first; nothing else is left.
   return {
     ...result,
     title,

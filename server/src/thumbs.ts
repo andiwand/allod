@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { ExifTool } from "exiftool-vendored";
 import sharp from "sharp";
@@ -28,7 +28,7 @@ async function has(tool: string): Promise<boolean> {
   if (!tools.has(tool)) {
     tools.set(
       tool,
-      await run("sh", ["-c", `command -v ${tool}`]).then(
+      await run("sh", ["-c", 'command -v "$1"', "sh", tool]).then(
         () => true,
         () => false,
       ),
@@ -39,18 +39,22 @@ async function has(tool: string): Promise<boolean> {
 
 /** Runs at most a few conversions at once; asks for the same thumbnail share one run. */
 const inflight = new Map<string, Promise<string | undefined>>();
+/** Thumbnails no tool could make, so they aren't tried again on every request. */
+const failed = new Set<string>();
 let running = 0;
 const waiting: (() => void)[] = [];
 const LIMIT = 3;
 
 async function limited<T>(task: () => Promise<T>): Promise<T> {
-  if (running >= LIMIT) await new Promise<void>((resolve) => waiting.push(resolve));
-  running++;
+  // A finished task hands its slot straight to the next waiting one.
+  if (running < LIMIT) running++;
+  else await new Promise<void>((resolve) => waiting.push(resolve));
   try {
     return await task();
   } finally {
-    running--;
-    waiting.shift()?.();
+    const next = waiting.shift();
+    if (next) next();
+    else running--;
   }
 }
 
@@ -65,22 +69,24 @@ export function thumbnail(
   size: ThumbSize,
 ): Promise<string | undefined> {
   const target = join(libraryRoot, ".allod", "thumbs", size, sha256.slice(0, 2), `${sha256}.webp`);
-  const key = target;
-  const existing = inflight.get(key);
+  if (failed.has(target)) return Promise.resolve(undefined);
+  const existing = inflight.get(target);
   if (existing) return existing;
   const promise = (async () => {
     try {
       await stat(target);
       return target;
     } catch {}
-    return limited(() => make(file, target, size));
-  })().finally(() => inflight.delete(key));
-  inflight.set(key, promise);
+    const made = await limited(() => make(file, target, size));
+    if (!made) failed.add(target);
+    return made;
+  })().finally(() => inflight.delete(target));
+  inflight.set(target, promise);
   return promise;
 }
 
 async function make(file: string, target: string, size: ThumbSize): Promise<string | undefined> {
-  await mkdir(join(target, ".."), { recursive: true });
+  await mkdir(dirname(target), { recursive: true });
   const tmp = join(tmpdir(), `allod-${randomUUID()}`);
   try {
     const source = VIDEO.test(file) ? await videoFrame(file, tmp) : await readable(file, tmp);

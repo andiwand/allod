@@ -8,21 +8,22 @@
 // Attachments of newer versions are encrypted on disk too, each with its own key.
 
 import { execFile } from "node:child_process";
-import { createDecipheriv, createHash, createHmac, pbkdf2Sync } from "node:crypto";
+import { createDecipheriv, createHmac, pbkdf2Sync } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { promisify } from "node:util";
-import type {
-  AttachmentKind,
-  ChatImportResult,
-  IncomingMessage,
-  MessageLibrary,
-  StagedFile,
+import {
+  type AttachmentKind,
+  type ChatReport,
+  type IncomingMessage,
+  isoTime,
+  type MessageLibrary,
+  messageId,
+  type StagedFile,
 } from "@allod/messages-server";
 import Database from "better-sqlite3-multiple-ciphers";
-import { DateTime } from "luxon";
 
 const run = promisify(execFile);
 
@@ -52,7 +53,7 @@ export function decryptSafeStorage(
 
 /** The database key: given, plain in config.json, or decrypted with the system's secret store. */
 export async function signalKey(folder: string, given?: string): Promise<string> {
-  if (given) return given.replace(/^x'|'$/g, "").trim();
+  if (given) return given.trim().replace(/^x'|'$/g, "");
   const config = JSON.parse(await readFile(join(folder, "config.json"), "utf8")) as {
     key?: string;
     encryptedKey?: string;
@@ -91,6 +92,7 @@ export async function signalKey(folder: string, given?: string): Promise<string>
 }
 
 export function openSignalDatabase(path: string, key: string): Database.Database {
+  if (!/^[0-9a-f]{64}$/i.test(key)) throw new Error("the database key is not 64 hex digits");
   const db = new Database(path, { readonly: true, fileMustExist: true });
   db.pragma("cipher='sqlcipher'");
   db.pragma("legacy=4");
@@ -144,8 +146,6 @@ interface SignalMessage {
   editHistory?: unknown[];
   isErased?: boolean;
   deletedForEveryone?: boolean;
-  groupV2Change?: unknown;
-  callId?: string;
 }
 
 const VOICE_FLAG = 1;
@@ -231,25 +231,13 @@ export async function attachmentStream(path: string, a: SignalAttachment): Promi
     .pipe(cut);
 }
 
-const hashId = (id: string) =>
-  createHash("sha256").update(`signal\u0000${id}`).digest("hex").slice(0, 16);
+const hashId = (id: string) => messageId("signal", id);
 
-/** Message types that are not worth keeping in an archive (key changes, profile updates, …). */
-const NOISE = new Set([
-  "keychange",
-  "verified-change",
-  "profile-change",
-  "change-number-notification",
-  "chat-session-refreshed",
-  "delivery-issue",
-  "conversation-merge",
-  "phone-number-discovery",
-  "title-transition-notification",
-  "message-request-response-event",
-  "universal-timer-notification",
-  "contact-removed-notification",
-  "story",
-]);
+/**
+ * The message types kept: messages, calls and group changes. The rest (key changes, safety
+ * numbers, profile updates, timers, stories, …) is not worth keeping in an archive.
+ */
+const KEPT = new Set(["incoming", "outgoing", "call-history", "group-v2-change"]);
 
 export interface SignalOptions {
   sourceId?: string;
@@ -261,7 +249,7 @@ export interface SignalOptions {
 }
 
 export interface SignalSummary {
-  chats: (ChatImportResult & { title: string; messages: number; omitted: number })[];
+  chats: ChatReport[];
   added: number;
 }
 
@@ -313,25 +301,24 @@ export async function importSignalDesktop(
       const incoming: IncomingMessage[] = [];
       let omitted = 0;
       for (const m of messages) {
-        if (m.isErased || m.deletedForEveryone || NOISE.has(m.type ?? "")) continue;
+        if (m.isErased || m.deletedForEveryone || !KEPT.has(m.type ?? "")) continue;
         const ms = m.sent_at ?? m.timestamp ?? 0;
         const message: IncomingMessage = {
           id: hashId(m.id),
-          time: DateTime.fromMillis(ms, { zone }).toISO({ suppressMilliseconds: true }) ?? "",
+          time: isoTime(ms, zone),
         };
-        if (m.type === "call-history" || m.callId) {
+        if (m.type === "call-history") {
           message.kind = "system";
           message.text = "📞 Call";
           incoming.push(message);
           continue;
         }
-        if (m.type === "group-v2-change" || m.groupV2Change) {
+        if (m.type === "group-v2-change") {
           message.kind = "system";
           message.text = "The group was changed";
           incoming.push(message);
           continue;
         }
-        if (m.type === "timer-notification") continue;
         if (m.type === "outgoing") {
           message.fromMe = true;
           message.sender = ourName;
@@ -377,6 +364,8 @@ export async function importSignalDesktop(
           }
         }
         if (attachments.length) message.attachments = attachments;
+        // Nothing to show (a payment, a story reply without text, …).
+        if (!message.text && !attachments.length && !message.omitted) continue;
         if (message.omitted) omitted++;
         incoming.push(message);
       }

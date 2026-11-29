@@ -7,6 +7,7 @@ import {
   typicalTakeout,
   writeZip,
 } from "../../sources/google-takeout/test/fixtures.ts";
+import { Context } from "../src/context.ts";
 import { serve } from "../src/serve.ts";
 
 let work: string;
@@ -67,6 +68,27 @@ class Client {
 
 const admin = new Client();
 const anna = new Client();
+
+describe("folders", () => {
+  it("keeps accounts in the config folder, apart from the data", async () => {
+    const { existsSync } = await import("node:fs");
+    expect(server.context.configDir).toBe(join(work, "config"));
+    expect(existsSync(join(work, "config", "state.sqlite"))).toBe(true);
+    expect(existsSync(join(work, "data", "state.sqlite"))).toBe(false);
+  });
+
+  it("reads the client's address from a trusted proxy only", async () => {
+    const { clientAddressOf } = await import("../src/api.ts");
+    const req = {
+      raw: {
+        socket: { remoteAddress: "10.0.0.2" },
+        headers: { "x-forwarded-for": "6.6.6.6, 203.0.113.9" },
+      },
+    } as never;
+    expect(clientAddressOf(req, false)).toBe("10.0.0.2");
+    expect(clientAddressOf(req, true)).toBe("203.0.113.9");
+  });
+});
 
 describe("setup and sign-in", () => {
   it("asks for the setup code from the log", async () => {
@@ -502,5 +524,188 @@ describe("uploads and imports", () => {
     });
     expect(write.status).toBe(404);
     expect(write.data.error).toMatch(/read-only/);
+  });
+});
+
+describe("hardening", () => {
+  it("serves only the web app's own files", async () => {
+    const web = join(work, "web");
+    await mkdir(join(web, "assets"), { recursive: true });
+    await writeFile(join(web, "index.html"), "the app");
+    await writeFile(join(web, "assets", "app.js"), "code");
+    // A sibling whose name starts like the web folder's.
+    await mkdir(join(work, "web-secret"), { recursive: true });
+    await writeFile(join(work, "web-secret", "secret.txt"), "secret");
+    const other = await serve({
+      port: 0,
+      host: "127.0.0.1",
+      dataDir: join(work, "data"),
+      webDir: web,
+      log: () => {},
+    });
+    try {
+      const get = async (path: string) => {
+        const res = await fetch(`http://127.0.0.1:${other.port}${path}`);
+        return { status: res.status, text: await res.text() };
+      };
+      expect(await get("/assets/app.js")).toEqual({ status: 200, text: "code" });
+      expect((await get("/..%2Fweb-secret%2Fsecret.txt")).text).toBe("the app");
+      expect((await get("/assets")).text).toBe("the app");
+      expect((await get("/%E0%A4%A")).status).toBe(400);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it("refuses malformed requests with 400, not 500", async () => {
+    const { photos, messages } = await libraries(anna);
+    const notObject = await anna.call("POST", "/api/login", null);
+    expect(notObject.status).toBe(400);
+    expect((await anna.call("GET", `/api/photos/${photos}/items?limit=-5`)).status).toBe(400);
+    expect((await anna.call("GET", `/api/photos/${photos}/items?after=nocolon`)).status).toBe(400);
+    expect((await anna.call("GET", "/api/photos/%E0%A4%A/summary")).status).toBe(400);
+    const outside = await anna.call("PUT", `/api/messages/${messages}/me`, {
+      folder: "../../anna",
+      me: "x",
+    });
+    expect(outside.status).toBe(404);
+    const missing = await anna.call("DELETE", `/api/messages/${messages}/chat?folder=nope/none`);
+    expect(missing.status).toBe(404);
+    expect(
+      (await admin.call("PUT", "/api/admin/libraries/1/members", { userId: 9999, role: "read" }))
+        .status,
+    ).toBe(400);
+  });
+
+  it("handles edge cases of byte ranges", async () => {
+    const { photos } = await libraries(admin);
+    const items = (await admin.call("GET", `/api/photos/${photos}/items`)).data.items as {
+      path: string;
+    }[];
+    const url = `/api/photos/${photos}/file?path=${encodeURIComponent(items[0]?.path ?? "")}`;
+    const range = (r: string) => admin.call("GET", url, undefined, { range: r });
+    expect((await range("bytes=-0")).status).toBe(416);
+    expect((await range("bytes=-")).status).toBe(200);
+    expect((await range("bytes=0-1,4-5")).status).toBe(200);
+    const tail = await range("bytes=-4");
+    expect(tail.status).toBe(206);
+    expect(tail.data.byteLength).toBe(4);
+  });
+
+  it("serves chat attachments so they can't run as pages of the site", async () => {
+    const { messages } = await libraries(anna);
+    const media = join(work, "data", "users", "anna", "messages", "whatsapp", "Ben", "media");
+    await mkdir(media, { recursive: true });
+    await writeFile(join(media, "evil.html"), "<script>alert(1)</script>");
+    const res = await anna.call(
+      "GET",
+      `/api/messages/${messages}/media?folder=whatsapp/Ben&file=media/evil.html`,
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-disposition")).toMatch(/^attachment/);
+    expect(res.headers.get("content-security-policy")).toMatch(/^sandbox/);
+  });
+
+  it("checks upload names, resumes cleanly after a broken chunk, and counts open uploads", async () => {
+    expect((await anna.call("POST", "/api/uploads", { name: "..", size: 10 })).status).toBe(400);
+
+    const bytes = Buffer.from("0123456789abcdefghij");
+    const created = await anna.call("POST", "/api/uploads", { name: "a.zip", size: bytes.length });
+    const upload = created.data.upload as { id: string };
+    const put = (start: number, end: number) =>
+      anna.call(
+        "PUT",
+        `/api/uploads/${upload.id}`,
+        new Uint8Array(bytes.subarray(start, end + 1)),
+        {
+          "content-range": `bytes ${start}-${end}/${bytes.length}`,
+        },
+      );
+    expect((await put(0, 9)).status).toBe(200);
+    // A chunk that broke off half-way left bytes behind.
+    const path = server.context.state.upload(upload.id)?.path as string;
+    const { appendFile, readFile } = await import("node:fs/promises");
+    await appendFile(path, "garbage");
+    expect((await put(10, 19)).status).toBe(200);
+    expect((await readFile(path)).equals(bytes)).toBe(true);
+
+    await anna.call("DELETE", `/api/uploads/${upload.id}`);
+
+    // 50 kB left: two open uploads of 30 kB don't fit.
+    const me = (await anna.call("GET", "/api/me")).data as unknown as {
+      user: { id: number };
+      usedBytes: number;
+    };
+    const setQuota = (quotaBytes: number) =>
+      admin.call("PATCH", `/api/admin/users/${me.user.id}`, { quotaBytes });
+    await setQuota(me.usedBytes + 50_000);
+    const first = await anna.call("POST", "/api/uploads", { name: "b.zip", size: 30_000 });
+    expect(first.status).toBe(200);
+    expect((await anna.call("POST", "/api/uploads", { name: "c.zip", size: 30_000 })).status).toBe(
+      507,
+    );
+    await anna.call("DELETE", `/api/uploads/${(first.data.upload as { id: string }).id}`);
+    await setQuota(50_000);
+  });
+
+  it("never stores or shows an import's secret options", async () => {
+    const created = await admin.call("POST", "/api/uploads", { name: "backup.zip", size: 4 });
+    const upload = created.data.upload as { id: string };
+    await admin.call("PUT", `/api/uploads/${upload.id}`, new Uint8Array([1, 2, 3, 4]), {
+      "content-range": "bytes 0-3/4",
+    });
+    const { messages } = await libraries(admin);
+    const started = await admin.call("POST", "/api/jobs", {
+      libraryId: messages,
+      kind: "threema",
+      uploads: [upload.id],
+      options: { password: "hunter2-secret", me: "Anna" },
+    });
+    expect(started.status).toBe(200);
+    const id = (started.data.job as { id: number }).id;
+    await waitForJob(admin, id);
+    const listed = await admin.call("GET", "/api/jobs?all=1");
+    expect(JSON.stringify(listed.data)).not.toContain("hunter2-secret");
+    expect(JSON.stringify(server.context.state.job(id))).not.toContain("hunter2-secret");
+    expect(server.context.state.job(id)?.options).toMatchObject({ me: "Anna" });
+    await admin.call("DELETE", `/api/uploads/${upload.id}`);
+  });
+
+  it("fails a queued job after a restart if it needed a secret", async () => {
+    const dataDir = join(work, "restart");
+    const first = new Context({ dataDir, runJobs: false, log: () => {} });
+    const user = await first.createUser({ username: "bea", password: "long enough" });
+    const lib = first.state.librariesFor(user.id).find((l) => l.app === "messages");
+    const job = first.state.createJob({
+      userId: user.id,
+      libraryId: lib?.id as number,
+      kind: "threema",
+      inputs: ["/nowhere.zip"],
+      options: { secrets: ["password"] },
+    });
+    await first.close();
+    const second = new Context({ dataDir, log: () => {} });
+    await second.idle();
+    expect(second.state.job(job.id)).toMatchObject({ status: "failed" });
+    expect(second.state.job(job.id)?.error).toMatch(/start it again/);
+    await second.close();
+  });
+
+  it("doesn't give a deleted user's libraries to a new user of the same name", async () => {
+    const made = await admin.call("POST", "/api/admin/users", {
+      username: "temp",
+      password: "long enough",
+    });
+    const id = (made.data.user as { id: number }).id;
+    expect((await admin.call("DELETE", `/api/admin/users/${id}`)).status).toBe(200);
+    const again = await admin.call("POST", "/api/admin/users", {
+      username: "temp",
+      password: "long enough",
+    });
+    expect(again.status).toBe(400);
+    const users = (await admin.call("GET", "/api/admin/users")).data.users as {
+      username: string;
+    }[];
+    expect(users.map((u) => u.username)).not.toContain("temp");
   });
 });

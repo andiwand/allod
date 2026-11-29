@@ -46,15 +46,20 @@ export function parseMediaName(name: string): MediaName {
   let stem = dot > 0 ? name.slice(0, dot) : name;
   const ext = dot > 0 ? name.slice(dot) : "";
   const result: MediaName = { stem, ext, edited: false };
-  const dup = DUPLICATE.exec(stem);
-  if (dup?.[1] !== undefined && dup[2] !== undefined) {
-    stem = dup[1];
-    result.dup = Number(dup[2]);
-  }
+  const takeDup = () => {
+    const dup = DUPLICATE.exec(stem);
+    if (dup?.[1] !== undefined && dup[2] !== undefined) {
+      stem = dup[1];
+      result.dup = Number(dup[2]);
+    }
+  };
+  // Both "IMG-edited(1).jpg" and "IMG(1)-edited.jpg" occur.
+  takeDup();
   const edited = EDITED.exec(stem);
   if (edited) {
     stem = stem.slice(0, edited.index);
     result.edited = true;
+    if (result.dup === undefined) takeDup();
   }
   result.stem = stem;
   return result;
@@ -109,62 +114,64 @@ export function matchSidecars(
   folder: FolderFiles,
   titles: Map<string, string> = new Map(),
 ): Map<string, string> {
-  const jsons = folder.json
-    .map((name) => ({ name, parsed: parseJsonName(name) }))
-    .filter((j): j is { name: string; parsed: JsonName } => j.parsed !== undefined);
+  // Every name that can match is a prefix of "<name>.supplemental-metadata", so sidecars are
+  // looked up by prefix instead of compared with every file (year folders hold thousands).
+  const byBase = new Map<string, { name: string; parsed: JsonName }[]>();
+  for (const name of folder.json) {
+    const parsed = parseJsonName(name);
+    if (!parsed) continue;
+    byBase.set(parsed.base, [...(byBase.get(parsed.base) ?? []), { name, parsed }]);
+  }
   const result = new Map<string, string>();
 
-  const find = (media: MediaName, originalName: string): string | undefined => {
+  const find = (media: MediaName): string | undefined => {
+    const full = `${media.stem}${media.ext}`.toLowerCase();
+    const long = `${media.stem}${media.ext}${SUPPLEMENTAL}`;
     let best: { name: string; score: number } | undefined;
-    for (const json of jsons) {
-      const s = score(media, json.parsed);
-      if (s === 0) continue;
-      const title = titles.get(json.name);
-      const bonus = title && title.toLowerCase() === originalName.toLowerCase() ? 5 : 0;
-      if (!best || s + bonus > best.score) best = { name: json.name, score: s + bonus };
+    for (let n = 1; n <= long.length; n++) {
+      for (const json of byBase.get(long.slice(0, n)) ?? []) {
+        const s = score(media, json.parsed);
+        if (s === 0) continue;
+        const bonus = titles.get(json.name)?.toLowerCase() === full ? 5 : 0;
+        if (!best || s + bonus > best.score) best = { name: json.name, score: s + bonus };
+      }
     }
     return best?.name;
   };
 
-  for (const name of folder.media) {
-    const parsed = parseMediaName(name);
-    // Edited copies share the original's sidecar: look it up without the suffix.
-    const lookup: MediaName = parsed.edited ? { ...parsed, edited: false } : parsed;
-    const original = `${lookup.stem}${lookup.ext}`;
-    const match = find(lookup, original);
+  // Edited copies share the original's sidecar: look it up without the suffix.
+  const parsed = new Map(folder.media.map((name) => [name, parseMediaName(name)]));
+  for (const [name, media] of parsed) {
+    const match = find(media);
     if (match) result.set(name, match);
   }
 
   // Files still without a sidecar (Live Photo videos, edits of renamed files) take the sidecar
   // of a file with the same stem in the folder.
-  for (const name of folder.media) {
-    if (result.has(name)) continue;
-    const parsed = parseMediaName(name);
-    for (const other of folder.media) {
-      if (other === name || !result.has(other)) continue;
-      const o = parseMediaName(other);
-      if (
-        o.stem.toLowerCase() === parsed.stem.toLowerCase() &&
-        (o.dup ?? 0) === (parsed.dup ?? 0)
-      ) {
-        const json = result.get(other);
-        if (json) result.set(name, json);
-        break;
-      }
-    }
+  const stemKey = (m: MediaName) => `${m.stem.toLowerCase()}\u0000${m.dup ?? 0}`;
+  const byStem = new Map<string, string>();
+  for (const [name, media] of parsed) {
+    const json = result.get(name);
+    if (json && !byStem.has(stemKey(media))) byStem.set(stemKey(media), json);
+  }
+  for (const [name, media] of parsed) {
+    const json = result.has(name) ? undefined : byStem.get(stemKey(media));
+    if (json) result.set(name, json);
   }
 
   // Last resort: a sidecar whose title is the file's name and that no one else took.
   const used = new Set(result.values());
+  const byTitle = new Map<string, string[]>();
+  for (const name of folder.json) {
+    const title = titles.get(name)?.toLowerCase();
+    if (title && !used.has(name)) byTitle.set(title, [...(byTitle.get(title) ?? []), name]);
+  }
   for (const name of folder.media) {
     if (result.has(name)) continue;
-    for (const json of jsons) {
-      if (used.has(json.name)) continue;
-      if (titles.get(json.name)?.toLowerCase() === name.toLowerCase()) {
-        result.set(name, json.name);
-        used.add(json.name);
-        break;
-      }
+    const json = byTitle.get(name.toLowerCase())?.find((j) => !used.has(j));
+    if (json) {
+      result.set(name, json);
+      used.add(json);
     }
   }
   return result;

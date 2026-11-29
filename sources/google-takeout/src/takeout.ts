@@ -11,7 +11,6 @@ import { type ArchiveEntry, type ArchivePart, openPart } from "@allod/archive";
 import {
   type AlbumRef,
   type IngestResult,
-  type ItemGroup,
   type ItemHints,
   type ItemMember,
   isMediaName,
@@ -102,7 +101,9 @@ interface Folder {
 }
 
 interface PlannedMember {
+  /** Path and size: how done.txt knows the file. */
   key: string;
+  path: string;
   role: Role;
   hints: ItemHints;
 }
@@ -168,6 +169,26 @@ function isAlbumJson(value: unknown): value is AlbumJson {
   return isRecord(value) && typeof value.title === "string" && !isMediaJson(value);
 }
 
+/** Only the fields we use: a big Takeout has a sidecar for each of its many thousand files. */
+const JSON_FIELDS = [
+  "title",
+  "description",
+  "photoTakenTime",
+  "creationTime",
+  "geoData",
+  "people",
+  "url",
+  "favorited",
+  "archived",
+  "trashed",
+  "googlePhotosOrigin",
+];
+
+function slim(json: unknown): unknown {
+  if (!isRecord(json)) return json;
+  return Object.fromEntries(JSON_FIELDS.filter((k) => k in json).map((k) => [k, json[k]]));
+}
+
 function seconds(value: { timestamp?: string } | undefined): number | undefined {
   const n = Number(value?.timestamp);
   return Number.isFinite(n) && n > 0 ? n * 1000 : undefined;
@@ -196,10 +217,10 @@ async function scan(parts: ArchivePart[], options: TakeoutOptions) {
       const { folder, name } = folderOf(entry.path);
       if (name.toLowerCase().endsWith(".json")) {
         try {
-          folderFor(folder).json.set(
-            name,
-            JSON.parse((await readAll(open(), MAX_JSON_BYTES)).toString("utf8")),
+          const json: unknown = JSON.parse(
+            (await readAll(open(), MAX_JSON_BYTES)).toString("utf8"),
           );
+          folderFor(folder).json.set(name, slim(json));
         } catch (error) {
           options.onProgress?.({
             phase: "error",
@@ -297,16 +318,21 @@ function plan(folders: Map<string, Folder>, options: TakeoutOptions) {
       for (const file of sorted) {
         const jsonName = sidecars.get(file.name);
         const json = jsonName ? folder.json.get(jsonName) : undefined;
-        if (!isMediaJson(json)) withoutSidecar++;
         const media = isMediaJson(json) ? json : undefined;
         if (isTrash || media?.trashed) {
           trashed++;
           continue;
         }
+        if (!media) withoutSidecar++;
         const hints = hintsFrom(file, media, crowded);
         if (isArchive) hints.archived = true;
         if (album) hints.albums = [album];
-        const member: PlannedMember = { key: entryKey(file), role: roleOf(file), hints };
+        const member: PlannedMember = {
+          key: `${file.path}\u0000${file.size}`,
+          path: file.path,
+          role: roleOf(file),
+          hints,
+        };
         group.members.push(member);
         memberOf.set(`${file.part}\u0000${file.path}`, { group, member });
       }
@@ -314,10 +340,6 @@ function plan(folders: Map<string, Folder>, options: TakeoutOptions) {
     }
   }
   return { groups, memberOf, albums: [...albums].sort(), trashed, withoutSidecar };
-}
-
-function entryKey(file: { path: string; size: number }): string {
-  return `${file.path}\u0000${file.size}`;
 }
 
 function hintsFrom(
@@ -399,11 +421,15 @@ export async function importTakeout(
     errors: [],
   };
 
+  // A group is read again as a whole if any of its files is new, so that a new Live Photo video
+  // finds the photo imported before (as a duplicate) and takes its name.
   const remaining = new Map<PlannedGroup, number>();
   for (const group of planned.groups) {
-    const left = group.members.filter((m) => !done.has(m.key)).length;
-    summary.alreadyDone += group.members.length - left;
-    if (left > 0) remaining.set(group, left);
+    if (group.members.every((m) => done.has(m.key))) {
+      summary.alreadyDone += group.members.length;
+    } else {
+      remaining.set(group, group.members.length);
+    }
   }
   options.onProgress?.({
     phase: "plan",
@@ -424,10 +450,9 @@ export async function importTakeout(
       .filter((m) => files.has(m))
       .map((m) => ({ role: m.role, hints: m.hints, file: files.get(m) as StagedFile }));
     if (members.length === 0) return;
-    // The primary must be first; if it was imported before, the group's order still holds.
-    const itemGroup: ItemGroup = { members };
     try {
-      const results = await library.ingest(itemGroup, sourceId);
+      // The library takes the staged files, also when it fails.
+      const results = await library.ingest({ members }, sourceId);
       for (const r of results) {
         if (r.status === "added") summary.added++;
         else if (r.status === "duplicate") summary.duplicates++;
@@ -448,35 +473,45 @@ export async function importTakeout(
         path,
       });
     } catch (error) {
-      for (const m of members) await library.discard(m.file);
       const message = (error as Error).message;
       summary.errors.push({ path, message });
       options.onProgress?.({ phase: "error", path, message });
     }
   };
 
-  for (const [index, part] of parts.entries()) {
-    await part.forEach(async (entry, open) => {
-      const found = planned.memberOf.get(`${index}\u0000${entry.path}`);
-      if (!found || done.has(found.member.key) || !remaining.has(found.group)) return;
-      const where = `${part.name}:${entry.path}`;
-      let file: StagedFile;
-      try {
-        file = await library.stage(open(), entry.mtime);
-      } catch (error) {
-        summary.errors.push({ path: where, message: (error as Error).message });
-        return;
-      }
-      const files = staged.get(found.group) ?? new Map<PlannedMember, StagedFile>();
-      files.set(found.member, file);
-      staged.set(found.group, files);
-      const left = (remaining.get(found.group) ?? 1) - 1;
-      remaining.set(found.group, left);
-      if (left === 0) await ingest(found.group, part.name, where);
-    });
+  try {
+    for (const [index, part] of parts.entries()) {
+      await part.forEach(async (entry, open) => {
+        const found = planned.memberOf.get(`${index}\u0000${entry.path}`);
+        if (!found || !remaining.has(found.group)) return;
+        const where = `${part.name}:${entry.path}`;
+        let file: StagedFile;
+        try {
+          file = await library.stage(open(), entry.mtime);
+        } catch (error) {
+          const message = (error as Error).message;
+          summary.errors.push({ path: where, message });
+          options.onProgress?.({ phase: "error", path: where, message });
+          return;
+        }
+        const files = staged.get(found.group) ?? new Map<PlannedMember, StagedFile>();
+        files.set(found.member, file);
+        staged.set(found.group, files);
+        const left = (remaining.get(found.group) ?? 1) - 1;
+        remaining.set(found.group, left);
+        if (left === 0) await ingest(found.group, part.name, where);
+      });
+    }
+  } catch (error) {
+    // A broken part: what is staged and waiting for the rest of its group must not stay behind.
+    for (const files of staged.values()) for (const f of files.values()) await library.discard(f);
+    throw error;
   }
 
-  // Groups whose files never all arrived (a missing part): import what is there.
-  for (const group of [...staged.keys()]) await ingest(group, "", "(incomplete group)");
+  // Groups whose files never all arrived (a missing part, a file that could not be read): import
+  // what is there.
+  for (const group of [...staged.keys()]) {
+    await ingest(group, "", group.members[0]?.path ?? "");
+  }
   return summary;
 }

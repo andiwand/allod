@@ -233,4 +233,52 @@ describe("telegram exports", () => {
       'title = "Mara K."',
     );
   });
+
+  it("gives a file used by several messages and chats to each, and stays inside the export", async () => {
+    const dir = join(work, "Shared");
+    await mkdir(join(dir, "files"), { recursive: true });
+    await writeFile(join(dir, "files", "plan.pdf"), "pdf bytes");
+    await writeFile(join(work, "outside.txt"), "not part of the export");
+    const message = (id: number, file: string) => ({
+      id,
+      type: "message",
+      date_unixtime: unix(`2024-08-16T16:0${id}:00Z`),
+      from: "Mara",
+      from_id: "user7",
+      file,
+      media_type: "file",
+      text: "",
+    });
+    await writeFile(
+      join(dir, "result.json"),
+      JSON.stringify({
+        chats: {
+          list: [
+            {
+              name: "One",
+              type: "personal_chat",
+              id: 1,
+              messages: [message(1, "files/plan.pdf"), message(2, "files/plan.pdf")],
+            },
+            {
+              name: "Two",
+              type: "personal_chat",
+              id: 2,
+              messages: [message(3, "./files/../files/plan.pdf"), message(4, "../outside.txt")],
+            },
+          ],
+        },
+      }),
+    );
+    const library = await archive("shared");
+    const r = await importTelegramExport(library, dir);
+    expect(r.chats.map((c) => [c.title, c.added, c.media, c.omitted])).toEqual([
+      ["One", 2, 1, 0],
+      ["Two", 2, 1, 1],
+    ]);
+    for (const chat of ["One", "Two"]) {
+      expect(await readdir(join(library.root, "telegram", chat, "media"))).toEqual(["plan.pdf"]);
+    }
+    expect(await readdir(join(library.root, ".allod", "tmp"))).toEqual([]);
+  });
 });

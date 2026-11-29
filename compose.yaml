@@ -4,7 +4,7 @@
 # Imports: upload in the web app, or put exports into ./import and pick them there (as admin).
 services:
   allod:
-    image: ghcr.io/andiwand/allod:main
+    image: ghcr.io/andiwand/allod:latest # or a version, e.g. :0.1.0; :main follows every commit
     # build: .   # to build the image from this checkout instead
     restart: unless-stopped
     ports:
@@ -12,8 +12,10 @@ services:
     volumes:
       # Your data: plain files you can back up with any tool (it must keep hard links).
       - ./data:/data
+      # The server's accounts, sessions, import jobs and settings. Back it up too; don't share it.
+      - ./config:/config
       # Takeouts and other exports to import; read-only.
       - ./import:/import:ro
     environment:
-      # Your time zone: a new library reads photo times without a zone in it (see allod.toml).
+      # Your time zone: new libraries read photo and WhatsApp times without a zone in it.
       TZ: Etc/UTC

@@ -1,7 +1,7 @@
 // A Photos library on disk: intake, naming, sidecars, albums. See spec/photos.md.
 
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { constants, createReadStream, createWriteStream } from "node:fs";
 import {
   appendFile,
   copyFile,
@@ -16,7 +16,7 @@ import {
   utimes,
   writeFile,
 } from "node:fs/promises";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { Readable } from "node:stream";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -113,7 +113,7 @@ export class PhotoLibrary {
       new MetadataReader(),
       options.onWarning ?? (() => {}),
     );
-    if (index.isEmpty() || index.itemsMissing()) await library.rebuildIndex();
+    if (index.isEmpty()) await library.rebuildIndex();
     await library.loadDeleted();
     return library;
   }
@@ -155,15 +155,19 @@ export class PhotoLibrary {
       try {
         record = await this.readSidecar(target.path);
       } catch {}
-      // Album links: every file in the album folders with the same inode.
+      // Album links: files in its album folders with the same inode, or copies of it (on file
+      // systems without hard links).
       const info = await stat(abs).catch(() => undefined);
       if (info) {
         for (const album of record?.albums ?? []) {
           const dir = join(this.root, ALBUMS_DIR, ...album.split("/"));
-          for (const name of await this.listDir(relative(this.root, dir))) {
-            const link = join(dir, name);
-            const other = await stat(link).catch(() => undefined);
-            if (other && other.ino === info.ino && other.dev === info.dev) await unlink(link);
+          for (const name of await listDir(dir)) {
+            const other = await stat(join(dir, name)).catch(() => undefined);
+            if (!other?.isFile() || other.size !== info.size) continue;
+            const same = other.ino === info.ino && other.dev === info.dev;
+            if (same || (await hashFile(join(dir, name))) === target.sha256) {
+              await unlink(join(dir, name));
+            }
           }
         }
       }
@@ -227,38 +231,39 @@ export class PhotoLibrary {
     await rm(file.path, { force: true });
   }
 
-  /** True if a file with this hash is already in the library. */
-  has(sha256: string): boolean {
-    return this.index.get(sha256) !== undefined;
+  /**
+   * Takes a group of staged files into the library, by the intake steps of spec/sources.md. The
+   * staged files are used up, also when it fails.
+   */
+  async ingest(group: ItemGroup, sourceId: string): Promise<IngestResult[]> {
+    try {
+      return await this.ingestGroup(group.members, sourceId);
+    } finally {
+      for (const member of group.members) await this.discard(member.file);
+    }
   }
 
-  /** Takes a group of staged files into the library, by the intake steps of spec/sources.md. */
-  async ingest(group: ItemGroup, sourceId: string): Promise<IngestResult[]> {
-    const [primary, ...rest] = group.members;
-    if (!primary) return [];
+  private async ingestGroup(members: ItemMember[], sourceId: string): Promise<IngestResult[]> {
     const at = isoWithOffset(DateTime.now());
-    const albums = mergeAlbums(group.members.map((m) => m.hints.albums ?? []));
     const results: IngestResult[] = [];
 
     // 0. Content the user deleted stays out, whichever backup it comes from.
     const kept: ItemMember[] = [];
-    for (const member of group.members) {
-      if (this.deleted.has(member.file.sha256)) {
-        await this.discard(member.file);
+    for (const member of members) {
+      if (!this.deleted.has(member.file.sha256)) kept.push(member);
+      else
         results.push({
           status: "deleted",
           origin: "unknown",
           dateConfidence: "none",
           role: member.role,
         });
-      } else {
-        kept.push(member);
-      }
     }
-    if (kept.length < group.members.length) {
-      if (kept.length === 0) return results;
-      return [...results, ...(await this.ingest({ members: kept }, sourceId))];
-    }
+    const [primary, ...rest] = kept;
+    if (!primary) return results;
+    const albums = mergeAlbums(kept.map((m) => m.hints.albums ?? []));
+    // Pairs know each other by their shared base name.
+    const paired = kept.length > 1;
 
     // 1. The primary member decides the name, the origin and the destination of the group.
     let base: Base;
@@ -267,9 +272,10 @@ export class PhotoLibrary {
     const existingPath = this.index.get(primary.file.sha256);
     if (existingPath !== undefined) {
       const record = await this.mergeDuplicate(existingPath, primary, sourceId, at, albums);
-      await this.discard(primary.file);
-      base = baseOf(existingPath, primary.role);
+      base = baseOf(existingPath, record.role);
       origin = record.origin;
+      groupTime = timeOf(record);
+      if (paired) await this.setPair(existingPath, base.name);
       results.push(result("duplicate", existingPath, record));
     } else {
       const facts = await this.metadata.read(primary.file.path, primary.hints.originalName);
@@ -285,8 +291,7 @@ export class PhotoLibrary {
       );
       const destination = this.config.origins[origin];
       if (destination === "skip") {
-        for (const member of group.members) {
-          await this.discard(member.file);
+        for (const member of kept) {
           results.push({
             status: "skipped",
             origin,
@@ -297,11 +302,10 @@ export class PhotoLibrary {
         return results;
       }
       const top = destination === "library" ? LIBRARY_DIR : join(RECEIVED_DIR, origin);
-      base = await this.reserveBase(top, this.relativeBase(primary, groupTime, facts));
-      const path = await this.place(primary, base, facts, groupTime, origin, sourceId, at, albums);
-      results.push(
-        result("added", path, { origin, dateConfidence: groupTime.confidence }, primary.role),
-      );
+      base = this.reserveBase(top, this.relativeBase(primary, groupTime, facts, sourceId));
+      const record = buildRecord(primary, facts, groupTime, origin, sourceId, at, albums);
+      const path = await this.place(primary, base, record, albums, sourceId, true, paired);
+      results.push(result("added", path, record));
     }
 
     // 2. The other members take the primary's base name.
@@ -309,20 +313,17 @@ export class PhotoLibrary {
       const existing = this.index.get(member.file.sha256);
       if (existing !== undefined) {
         const record = await this.mergeDuplicate(existing, member, sourceId, at, albums);
-        await this.discard(member.file);
+        // Only a file already under this base joins the pair; one elsewhere keeps its own.
+        if (isUnder(existing, base)) await this.setPair(existing, base.name);
         results.push(result("duplicate", existing, record));
         continue;
       }
       const facts = await this.metadata.read(member.file.path, member.hints.originalName);
       let time = this.resolveTime(member, facts);
       if (groupTime && rank(groupTime.confidence) > rank(time.confidence)) time = groupTime;
-      const path = await this.place(member, base, facts, time, origin, sourceId, at, albums);
-      results.push(result("added", path, { origin, dateConfidence: time.confidence }, member.role));
-    }
-
-    // 3. Pairs know each other by their shared base name.
-    if (group.members.length > 1) {
-      for (const r of results) if (r.path) await this.setPair(r.path, base.name);
+      const record = buildRecord(member, facts, time, origin, sourceId, at, albums);
+      const path = await this.place(member, base, record, albums, sourceId, false, paired);
+      results.push(result("added", path, record));
     }
     return results;
   }
@@ -345,7 +346,12 @@ export class PhotoLibrary {
   }
 
   /** The path below library/ (or received/<origin>/) by the template, without extension. */
-  private relativeBase(member: ItemMember, time: ResolvedTime, facts: FileFacts): string {
+  private relativeBase(
+    member: ItemMember,
+    time: ResolvedTime,
+    facts: FileFacts,
+    sourceId: string,
+  ): string {
     const template = this.config.layout.library;
     if (!time.taken && usesTaken(template)) {
       return `${UNDATED_DIR}/${safeSegment(stem(member.hints.originalName))}`;
@@ -353,6 +359,7 @@ export class PhotoLibrary {
     const values: Parameters<typeof renderTemplate>[1] = {
       original: stem(member.hints.originalName),
       sha256: member.file.sha256,
+      source: sourceId,
       kind: facts.kind,
     };
     if (time.taken) values.taken = time.taken;
@@ -360,61 +367,66 @@ export class PhotoLibrary {
     return renderTemplate(template, values);
   }
 
-  /** Finds a base name no other group uses: the first one keeps it, later ones get _2, _3, … */
-  private async reserveBase(top: string, relativeBase: string): Promise<Base> {
+  /**
+   * Finds a base name no other group uses: the first one keeps it, later ones get _2, _3, … A
+   * base counts as used when any file has it, whatever its extension, since pairs share it.
+   */
+  private reserveBase(top: string, relativeBase: string): Base {
     const full = join(top, relativeBase);
     const dir = dirname(full);
     const name = basename(full);
-    const entries = await this.listDir(dir);
-    const taken = (candidate: string) =>
-      entries.some((e) => e.startsWith(`${candidate}.`) || e.startsWith(`${candidate}_edited.`));
+    const prefix = `${toPosix(dir)}/`;
+    const entries = this.index.withPrefix(`${prefix}${name}`).map((p) => p.slice(prefix.length));
     let candidate = name;
-    for (let n = 2; taken(candidate); n++) candidate = `${name}_${n}`;
+    for (let n = 2; entries.some((e) => usesBase(e, candidate)); n++) candidate = `${name}_${n}`;
     return { dir, name: candidate };
   }
 
-  private async listDir(dir: string): Promise<string[]> {
-    try {
-      return await readdir(join(this.root, dir));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw error;
-    }
-  }
-
-  /** Moves a staged file into place, writes its sidecar, indexes it and links it into albums. */
+  /**
+   * Moves a staged file into place, writes its sidecar, indexes it and links it into albums. A
+   * file already on disk is never overwritten: the primary takes the next base (_2, …), the other
+   * members the next name. Returns the path.
+   */
   private async place(
     member: ItemMember,
     base: Base,
-    facts: FileFacts,
-    time: ResolvedTime,
-    origin: Origin,
-    sourceId: string,
-    at: string,
+    record: PhotoRecord,
     albums: AlbumRef[],
+    sourceId: string,
+    primary: boolean,
+    paired: boolean,
   ): Promise<string> {
     const ext = normalizedExtension(member.hints.originalName);
-    const entries = await this.listDir(base.dir);
-    let name = `${base.name}${ROLE_SUFFIX[member.role]}`;
+    const suffix = ROLE_SUFFIX[member.role];
     const fileName = (n: string) => (ext ? `${n}.${ext}` : n);
-    for (let n = 2; entries.includes(fileName(name)); n++) {
-      name = `${base.name}${ROLE_SUFFIX[member.role]}_${n}`;
+    const first = base.name;
+    await mkdir(join(this.root, base.dir), { recursive: true });
+    let name = `${first}${suffix}`;
+    for (let n = 2; ; n++) {
+      if (await moveNew(member.file.path, join(this.root, base.dir, fileName(name)))) break;
+      if (primary) base.name = `${first}_${n}`;
+      name = primary ? `${base.name}${suffix}` : `${first}${suffix}_${n}`;
     }
     const relPath = join(base.dir, fileName(name));
     const absPath = join(this.root, relPath);
-
-    await mkdir(dirname(absPath), { recursive: true });
-    await rename(member.file.path, absPath);
-    if (time.taken) {
-      const when = time.taken.toJSDate();
-      await utimes(absPath, when, when);
+    try {
+      if (record.taken) {
+        const when = new Date(record.taken);
+        await utimes(absPath, when, when);
+      }
+      if (paired) record.pair = base.name;
+      await this.writeSidecar(relPath, record);
+      this.index.put(member.file.sha256, toPosix(relPath));
+    } catch (error) {
+      // Without its sidecar the file is not part of the library; the source still has it.
+      await rm(absPath, { force: true });
+      await rm(`${absPath}.xmp`, { force: true });
+      this.index.remove(toPosix(relPath));
+      throw error;
     }
-
-    const record = buildRecord(member, facts, time, origin, sourceId, at);
-    record.albums = albums.map((a) => albumPath(a));
-    await this.writeSidecar(relPath, record);
-    this.index.put(member.file.sha256, toPosix(relPath));
-    for (const album of albums) await this.linkIntoAlbum(album, relPath, sourceId);
+    for (const album of albums) {
+      await this.linkIntoAlbum(album, relPath, member.file.sha256, sourceId);
+    }
     return toPosix(relPath);
   }
 
@@ -459,8 +471,12 @@ export class PhotoLibrary {
         changed = true;
       }
     }
+    if (hints.archived && !record.archived) {
+      record.archived = true;
+      changed = true;
+    }
     if (changed) await this.writeSidecar(relPath, record);
-    for (const album of albums) await this.linkIntoAlbum(album, relPath, sourceId);
+    for (const album of albums) await this.linkIntoAlbum(album, relPath, record.sha256, sourceId);
     return record;
   }
 
@@ -509,14 +525,25 @@ export class PhotoLibrary {
   resolve(path: string): string {
     const abs = join(this.root, path);
     const rel = relative(this.root, abs);
-    if (rel.startsWith("..") || rel.startsWith(sep) || path.includes("\0")) {
+    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel) || path.includes("\0")) {
       throw new Error("path outside the library");
     }
     return abs;
   }
 
-  /** Puts a hard link to the library file into the album folder. See "Albums" in spec/photos.md. */
-  private async linkIntoAlbum(album: AlbumRef, relPath: string, sourceId: string): Promise<void> {
+  /** False once a file system refused a hard link: albums then hold copies. */
+  private hardLinks = true;
+
+  /**
+   * Puts a hard link to the library file into the album folder, under the file's name or, if a
+   * different file has it, with _2, _3, … See "Albums" in spec/photos.md.
+   */
+  private async linkIntoAlbum(
+    album: AlbumRef,
+    relPath: string,
+    sha256: string,
+    sourceId: string,
+  ): Promise<void> {
     const dir = join(this.root, ALBUMS_DIR, ...albumPath(album).split("/"));
     await mkdir(dir, { recursive: true });
     await this.writeAlbumFile(dir, album, sourceId);
@@ -527,27 +554,29 @@ export class PhotoLibrary {
     for (let n = 1; ; n++) {
       const target = join(dir, n === 1 ? name : `${stem(name)}_${n}${ext ? `.${ext}` : ""}`);
       try {
-        await link(source, target);
+        if (this.hardLinks) await link(source, target);
+        else await copyFile(source, target, constants.COPYFILE_EXCL);
         return;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === "EEXIST") {
-          if (await sameFile(source, target)) return;
-          if ((await hashFile(target)) === (await hashFile(source))) {
+          const [a, b] = await Promise.all([stat(source), stat(target)]);
+          if (a.ino === b.ino && a.dev === b.dev) return;
+          if (a.size === b.size && (await hashFile(target)) === sha256) {
             // A copy (a sync tool broke the link): turn it back into a link.
-            await unlink(target);
-            await link(source, target);
+            if (this.hardLinks) await replaceWithLink(source, target);
             return;
           }
           continue;
         }
-        if (code === "EXDEV" || code === "EPERM" || code === "ENOTSUP") {
+        if (this.hardLinks && (code === "EXDEV" || code === "EPERM" || code === "ENOTSUP")) {
+          this.hardLinks = false;
           this.onWarning({
             message: "this file system has no hard links; albums hold copies instead",
             path: dir,
           });
-          await copyFile(source, target);
-          return;
+          n--;
+          continue;
         }
         throw error;
       }
@@ -555,59 +584,82 @@ export class PhotoLibrary {
   }
 
   private async writeAlbumFile(dir: string, album: AlbumRef, sourceId: string): Promise<void> {
-    const path = join(dir, ALBUM_FILE);
-    try {
-      await stat(path);
-      return;
-    } catch {}
     const data: Record<string, unknown> = {};
     const folderName = albumPath(album).split("/").at(-1);
     if (album.title && album.title !== folderName) data.title = album.title;
     if (album.description) data.description = album.description;
     if (album.sourceId) data.sources = { [sourceId]: album.sourceId };
-    await writeFile(path, `${stringify(data)}\n`, { flag: "wx" }).catch((error) => {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    });
+    await writeFile(join(dir, ALBUM_FILE), `${stringify(data)}\n`, { flag: "wx" }).catch(
+      (error) => {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      },
+    );
   }
 
   /** Builds the index again from the sidecars in library/ and received/. */
   async rebuildIndex(): Promise<number> {
     let count = 0;
-    for (const top of [LIBRARY_DIR, RECEIVED_DIR]) {
-      for await (const sidecar of walk(join(this.root, top))) {
-        if (!sidecar.endsWith(".xmp")) continue;
-        try {
-          const record = parseXmp(await readFile(sidecar, "utf8"));
-          const relPath = relative(this.root, sidecar.slice(0, -".xmp".length));
-          this.index.put(record.sha256, toPosix(relPath));
-          this.index.putItem(toPosix(relPath), record);
+    await this.index.refill(async () => {
+      for (const top of [LIBRARY_DIR, RECEIVED_DIR]) {
+        for await (const sidecar of walk(join(this.root, top))) {
+          if (!sidecar.endsWith(".xmp")) continue;
+          const file = sidecar.slice(0, -".xmp".length);
+          let record: PhotoRecord;
+          try {
+            record = parseXmp(await readFile(sidecar, "utf8"));
+          } catch {
+            this.onWarning({ message: "not an Allod sidecar, skipped", path: sidecar });
+            continue;
+          }
+          if (!(await stat(file).catch(() => undefined))?.isFile()) {
+            this.onWarning({ message: "sidecar without its file, skipped", path: sidecar });
+            continue;
+          }
+          const relPath = toPosix(relative(this.root, file));
+          this.index.put(record.sha256, relPath);
+          this.index.putItem(relPath, record);
           count++;
-        } catch {
-          this.onWarning({ message: "not an Allod sidecar, skipped", path: sidecar });
         }
       }
-    }
+    });
     return count;
   }
 }
 
-function result(
-  status: "added" | "duplicate",
-  path: string,
-  record: Pick<PhotoRecord, "origin" | "dateConfidence"> & { role?: Role },
-  role?: Role,
-): IngestResult {
+function result(status: "added" | "duplicate", path: string, record: PhotoRecord): IngestResult {
   return {
     status,
     path,
     origin: record.origin,
     dateConfidence: record.dateConfidence,
-    role: role ?? record.role ?? "original",
+    role: record.role,
   };
 }
 
 function rank(confidence: string): number {
   return ["none", "low", "medium", "high", "user"].indexOf(confidence);
+}
+
+/** The capture time a file has in its sidecar, for the other members of its group. */
+function timeOf(record: PhotoRecord): ResolvedTime | undefined {
+  if (!record.taken || record.dateConfidence === "none") return undefined;
+  const taken = DateTime.fromISO(record.taken, { setZone: true });
+  if (!taken.isValid) return undefined;
+  const time: ResolvedTime = {
+    taken,
+    confidence: record.dateConfidence === "user" ? "high" : record.dateConfidence,
+  };
+  if (record.dateSource) time.source = record.dateSource;
+  return time;
+}
+
+/** True if a file name in a folder has this base: "x.jpg", "x_edited.jpg" for "x". */
+function usesBase(fileName: string, base: string): boolean {
+  return fileName.startsWith(`${base}.`) || fileName.startsWith(`${base}_edited.`);
+}
+
+function isUnder(relPath: string, base: Base): boolean {
+  return dirname(relPath) === toPosix(base.dir) && usesBase(basename(relPath), base.name);
 }
 
 /** The base of an existing file, for pairing new members with it. */
@@ -626,6 +678,7 @@ function buildRecord(
   origin: Origin,
   sourceId: string,
   at: string,
+  albums: AlbumRef[],
 ): PhotoRecord {
   const hints = member.hints;
   const record: PhotoRecord = {
@@ -635,7 +688,7 @@ function buildRecord(
     origin,
     role: member.role,
     subjects: [...new Set(hints.people ?? [])],
-    albums: [],
+    albums: albums.map(albumPath),
     provenance: [
       hints.sourceItemId
         ? { source: sourceId, id: hints.sourceItemId, at }
@@ -687,9 +740,35 @@ function toPosix(path: string): string {
   return sep === "/" ? path : path.split(sep).join("/");
 }
 
-async function sameFile(a: string, b: string): Promise<boolean> {
-  const [sa, sb] = await Promise.all([stat(a), stat(b)]);
-  return sa.ino === sb.ino && sa.dev === sb.dev;
+/** Moves a file to `to` unless something is there already; false if it is. */
+async function moveNew(from: string, to: string): Promise<boolean> {
+  try {
+    await link(from, to);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    // No hard links on this file system: check, then rename.
+    if (await stat(to).catch(() => undefined)) return false;
+    await rename(from, to);
+    return true;
+  }
+  await unlink(from);
+  return true;
+}
+
+/** Replaces `target` with a hard link to `source`, in one step. */
+async function replaceWithLink(source: string, target: string): Promise<void> {
+  const tmp = `${target}.${randomUUID()}.tmp`;
+  await link(source, tmp);
+  await rename(tmp, target);
+}
+
+async function listDir(dir: string): Promise<string[]> {
+  try {
+    return await readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
 }
 
 async function hashFile(path: string): Promise<string> {

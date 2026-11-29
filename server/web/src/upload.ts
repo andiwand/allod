@@ -1,7 +1,7 @@
 // Uploads in chunks, resuming where the server says it is (after a dropped connection or a
 // reload with the same file chosen again).
 
-import { ApiError, post } from "@allod/web-ui";
+import { ApiError, api, post } from "@allod/web-ui";
 
 const CHUNK = 8 * 1024 * 1024;
 
@@ -12,58 +12,64 @@ export interface UploadInfo {
   received: number;
 }
 
+/** Announces an upload; the server checks the quota here. */
+export async function createUpload(file: File): Promise<UploadInfo> {
+  return (await post<{ upload: UploadInfo }>("/api/uploads", { name: file.name, size: file.size }))
+    .upload;
+}
+
+/** Sends the rest of `file` to the upload `info`, from where the server is. */
 export async function upload(
   file: File,
+  info: UploadInfo,
   onProgress: (received: number) => void,
   signal?: AbortSignal,
-  existing?: UploadInfo,
 ): Promise<UploadInfo> {
-  let info =
-    existing ??
-    (await post<{ upload: UploadInfo }>("/api/uploads", { name: file.name, size: file.size }))
-      .upload;
+  let current = info;
   let offset = info.received;
   let failures = 0;
   while (offset < file.size) {
     if (signal?.aborted) throw new DOMException("cancelled", "AbortError");
     const end = Math.min(offset + CHUNK, file.size) - 1;
     try {
-      const res = await fetch(`/api/uploads/${info.id}`, {
-        method: "PUT",
-        headers: { "x-allod": "1", "content-range": `bytes ${offset}-${end}/${file.size}` },
-        body: file.slice(offset, end + 1),
-        credentials: "same-origin",
-        ...(signal ? { signal } : {}),
-      });
-      const data = (await res.json().catch(() => ({}))) as { upload?: UploadInfo; error?: string };
-      if (res.status === 409) {
+      const res = await api<{ upload: UploadInfo }>(
+        "PUT",
+        `/api/uploads/${encodeURIComponent(current.id)}`,
+        undefined,
+        {
+          headers: { "content-range": `bytes ${offset}-${end}/${file.size}` },
+          body: file.slice(offset, end + 1),
+          ...(signal ? { signal } : {}),
+        },
+      );
+      current = res.upload;
+      offset = current.received;
+      failures = 0;
+      onProgress(offset);
+    } catch (error) {
+      if ((error as Error).name === "AbortError") throw error;
+      if (error instanceof ApiError && error.status === 409) {
         // The server has a different offset: continue from there.
-        const expected = Number(/expected offset (\d+)/.exec(data.error ?? "")?.[1]);
+        const expected = Number(/expected offset (\d+)/i.exec(error.message)?.[1]);
         if (Number.isFinite(expected)) {
           offset = expected;
           continue;
         }
       }
-      if (!res.ok || !data.upload)
-        throw new ApiError(res.status, data.error ?? `Error ${res.status}`);
-      info = data.upload;
-      offset = info.received;
-      failures = 0;
-      onProgress(offset);
-    } catch (error) {
-      if ((error as Error).name === "AbortError") throw error;
       if (
         error instanceof ApiError &&
         error.status >= 400 &&
         error.status < 500 &&
-        error.status !== 408
+        error.status !== 408 &&
+        error.status !== 409
       )
         throw error;
+      // A dropped connection, a busy server, or a chunk still being written (409): try again.
       failures++;
       if (failures > 8) throw error;
       // Wait a little longer each time, then ask again.
       await new Promise((r) => setTimeout(r, Math.min(30_000, 1000 * 2 ** failures)));
     }
   }
-  return info;
+  return current;
 }

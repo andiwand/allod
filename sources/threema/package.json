@@ -9,10 +9,6 @@
   },
   "dependencies": {
     "@allod/messages-server": "workspace:*",
-    "@zip.js/zip.js": "^2.7.0",
-    "luxon": "^3.7.0"
-  },
-  "devDependencies": {
-    "@types/luxon": "^3.7.0"
+    "@zip.js/zip.js": "^2.7.0"
   }
 }

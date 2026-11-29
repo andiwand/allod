@@ -138,6 +138,20 @@ export async function makeProfile(dir: string) {
     sourceServiceId: "aci-mara",
     attachments: [{ path: "ab/missing", contentType: "video/mp4" }],
   });
+  // Not kept: a type of no interest, and a message with nothing to show.
+  msg({
+    id: "m9",
+    conversationId: "c-mara",
+    type: "joined-signal-notification",
+    sent_at: t("2024-08-16T18:18:00Z"),
+  });
+  msg({
+    id: "m10",
+    conversationId: "c-mara",
+    type: "incoming",
+    sent_at: t("2024-08-16T18:19:00Z"),
+    sourceServiceId: "aci-mara",
+  });
   msg({
     id: "g1",
     conversationId: "c-group",

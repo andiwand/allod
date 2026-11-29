@@ -30,7 +30,9 @@ photos/                          the library root (any folder the user picks)
     undated/                     files whose capture time is unknown (see "Capture time")
   received/
     messenger/                   media that did not come from the camera (see "Own photos and
-    download/                    received media"), outside the timeline
+      2024/2024-05/…             received media"), outside the timeline, same naming
+      undated/
+    download/
   albums/
     Italy 2024/
       .album.toml                album metadata
@@ -96,7 +98,7 @@ was used (`allod:dateSource`) and how sure it is (`allod:dateConfidence`):
 | 3 | time given by a source that knows it (PhotoKit, iCloud)             | high |
 | 4 | a date and time in the original name (`IMG_20240501_143012.jpg`, `PXL_…`, `Screenshot_…`) | medium |
 | 5 | `photoTakenTime` from a Takeout sidecar, if it is not the upload time (see below) | medium |
-| 6 | a date only in the original name (`IMG-20240501-WA0003.jpg`): that day, time unknown | low |
+| 6 | a date only in the original name (`IMG-20240501-WA0003.jpg`): that day, 12:00 as a placeholder | low |
 | 7 | none of these: the file's modification time, or the upload time      | **none** |
 
 Rules:
@@ -110,9 +112,9 @@ Rules:
 - The capture time is written into the sidecar (never into the file), so it stays fixed even
   if the template changes.
 
-Files with confidence `none` go to `library/undated/` instead of the date tree, named by the
-template with `{taken}` left out (the hash or original name instead). They are not shown in the
-timeline. The website's **Fix dates** view shows them in groups (same intake, same original
+Files with confidence `none` go to `library/undated/` (or `received/<origin>/undated/`) instead
+of the date tree, named by their original name (made safe for file names). They are not shown in
+the timeline. The website's **Fix dates** view (planned) shows them in groups (same intake, same original
 folder, neighbours by name) and lets the user set a date for a group, from a neighbouring photo,
 or from a folder or album name. A fixed date gets confidence `user` and moves the file into the
 date tree. `low` dates stay in the date tree but are listed in the same view for checking.
@@ -147,8 +149,8 @@ download = "received"
 
 - `library`: the normal library and timeline.
 - `received`: kept, but in `received/<origin>/` with the same naming, outside the timeline. The
-  website's **Received** view shows them for sorting: keep (moves into `library/`) or delete
-  (goes to the trash). Keeping one photo from a chat, for example a group photo a friend sent,
+  website's **Received** view shows them for sorting: keep (moves into `library/`, planned) or
+  delete (for good; its fingerprint stays in `deleted.jsonl`). Keeping one photo from a chat, for example a group photo a friend sent,
   is one click.
 - `skip`: not taken at all. The intake still notes the hash in the source state, so the file
   is not offered again.
@@ -208,15 +210,19 @@ it right. Only the time changes, never the bytes.
 - An album is a folder below `albums/`. Nested folders group albums (`Family/Christmas 2023`).
 - Its contents are **hard links** to files in `library/`. Only the media files are linked, not
   the sidecars.
+- A link has the library file's name; if a different file in the album has that name, `_2`,
+  `_3`, … before the extension.
 - `.album.toml` holds what the folder can't: title (if it differs from the folder name),
-  description, cover, sort order, and the album's id at each source.
+  description and the album's id at each source; cover and sort order are planned.
 - Membership has two records that Allod keeps in step: the links in the album folder and
-  `allod:albums` in the sidecar. On a scan, the folder wins: a file the user drops into an album
-  folder joins the album, a link the user deletes leaves it.
+  `allod:albums` in the sidecar. On a scan of the album folders (planned), the folder wins: a
+  file the user drops into an album folder joins the album, a link the user deletes leaves it.
 - **When a link becomes a copy.** Hard links only work on one file system, and some tools
   (Syncthing, plain `cp`, many cloud drives) copy them as separate files. A file in an album
   folder whose hash matches a library file is treated as a member, and Allod turns it back into a
-  link. A file with an unknown hash is added to the library first, then linked.
+  link when an import adds the file to that album again (and, with the scan, always). A file
+  with an unknown hash is added to the library first, then linked (planned, with the scan).
+- On a file system without hard links, album folders hold copies; Allod warns once.
 - Backups must keep hard links (`rsync -H`, restic, Borg and Time Machine do). Otherwise the
   album folders take extra space, but nothing is lost.
 - Smart albums (favourites, videos, a person) are not folders; they are queries in the app.
@@ -230,11 +236,13 @@ Files that belong together share one base name and differ in extension or suffix
 | Live Photo           | `…143012.heic` + `…143012.mov` |
 | RAW + JPEG           | `…143012.dng` + `…143012.jpg` |
 | Edited version       | `…143012.jpg` + `…143012_edited.jpg` |
-| Burst                | `…143012.jpg`, `…143012_2.jpg`, … with `allod:pair` set to the burst |
+| Burst (planned)      | `…143012.jpg`, `…143012_2.jpg`, … with `allod:pair` set to the burst |
 
 Pairs are found by the source (iCloud and PhotoKit know them, Takeout gives `-edited` names) or
-by matching capture time and content identifiers (`ContentIdentifier` in Apple files). Albums
-link every file of a pair.
+by matching capture time and content identifiers (`ContentIdentifier` in Apple files, planned).
+Albums link every file of a pair. A base name counts as taken when any file has it, whatever its
+extension, so a new group never looks like part of an existing pair. The gallery shows one file
+per pair: the original, else the edit, else the RAW, else the video.
 
 ## Duplicates
 
@@ -280,10 +288,16 @@ the user can confirm or remove them, which writes the decision into the sidecar.
 
 ## Changing the layout
 
-When the templates in `allod.toml` change, `allod photos relayout` first prints every move it
+(Planned.) When the templates in `allod.toml` change, `allod photos relayout` first prints every move it
 would make and runs only when confirmed. It moves files in `library/` together with their
 sidecars and recreates the links in `albums/`. Capture times come from the sidecars, so the
 result does not depend on when files were imported.
+
+## Needs you (planned)
+
+Possible duplicates, uncertain tags and undated photos are collected on one review page, where
+the user decides. The answers are written into the sidecars (dates, tags) and `deleted.jsonl`
+(what goes), never kept only in a cache.
 
 ## Open points
 

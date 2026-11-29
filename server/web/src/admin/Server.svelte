@@ -3,7 +3,7 @@ import { bytes, get, Icon, put } from "@allod/web-ui";
 
 interface Info {
   dataDir: string;
-  stateDir: string;
+  configDir: string;
   disk: { total: number; free: number };
   tools: Record<string, boolean>;
 }
@@ -60,7 +60,7 @@ const TOOLS: Record<string, string> = {
       <div class="bar"><i style:width="{info.disk.total ? (used / info.disk.total) * 100 : 0}%"></i></div>
       <dl>
         <dt>Data</dt><dd><code>{info.dataDir}</code></dd>
-        <dt>Accounts and jobs</dt><dd><code>{info.stateDir}</code></dd>
+        <dt>Accounts and settings</dt><dd><code>{info.configDir}</code></dd>
         <dt>Version</dt><dd>{version}</dd>
       </dl>
     </section>

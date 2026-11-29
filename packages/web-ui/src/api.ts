@@ -31,19 +31,25 @@ export async function api<T>(
   try {
     res = await fetch(path, {
       method,
-      headers,
       credentials: "same-origin",
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       ...init,
+      headers: { ...headers, ...(init.headers as Record<string, string> | undefined) },
     });
-  } catch {
+  } catch (error) {
+    if ((error as Error).name === "AbortError") throw error;
     throw new ApiError(0, "The server can't be reached. Check the connection and try again.");
   }
   const type = res.headers.get("content-type") ?? "";
   const data = type.includes("json") ? await res.json().catch(() => ({})) : {};
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith("/api/login")) for (const l of unauthorized) l();
-    throw new ApiError(res.status, (data as { error?: string }).error ?? `Error ${res.status}`);
+    const message = (data as { error?: string }).error;
+    // The server writes its messages in lower case, to be read as sentences here.
+    throw new ApiError(
+      res.status,
+      message ? message.charAt(0).toUpperCase() + message.slice(1) : `Error ${res.status}`,
+    );
   }
   return data as T;
 }

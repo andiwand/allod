@@ -2,9 +2,8 @@
 // source; adding a source here makes it available on the website.
 
 import { createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { dirname, join, relative } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { openPart } from "@allod/archive";
 import type { MessageLibrary } from "@allod/messages-server";
@@ -27,6 +26,8 @@ export interface ImportRun {
   library: PhotoLibrary | MessageLibrary;
   inputs: string[];
   options: Record<string, unknown>;
+  /** Scratch space on the data disk, for sources that need files unpacked. */
+  tmpDir: string;
   onProgress: (p: Progress) => void;
 }
 
@@ -45,20 +46,34 @@ export interface ImportKind {
 
 const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
+/** An archive may unpack to this many times its size; more is a zip bomb, not a backup. */
+const MAX_RATIO = 100;
+
 /** Unpacks a .zip into a temporary folder (for sources that need real files, like databases). */
-async function unpacked<T>(path: string, run: (folder: string) => Promise<T>): Promise<T> {
-  if ((await stat(path)).isDirectory()) return run(path);
-  const dir = await mkdtemp(join(tmpdir(), "allod-unpack-"));
+async function unpacked<T>(
+  path: string,
+  tmp: string,
+  run: (folder: string) => Promise<T>,
+): Promise<T> {
+  const info = await stat(path);
+  if (info.isDirectory()) return run(path);
+  await mkdir(tmp, { recursive: true });
+  const dir = await mkdtemp(join(tmp, "unpack-"));
   try {
     const part = await openPart(path);
+    let bytes = 0;
     await part.forEach(async (entry, open) => {
       const target = join(dir, entry.path);
-      if (!target.startsWith(dir)) return;
+      const rel = relative(dir, target);
+      if (!rel || rel.startsWith("..")) return;
+      bytes += entry.size;
+      if (bytes > Math.max(info.size, 1e6) * MAX_RATIO) {
+        throw new Error(`${path}: unpacks to far more than its size; is it damaged?`);
+      }
       await mkdir(dirname(target), { recursive: true });
       await pipeline(open(), createWriteStream(target));
     });
     // A zipped folder: use the folder inside if there is just one.
-    const { readdir } = await import("node:fs/promises");
     const top = await readdir(dir, { withFileTypes: true });
     const only = top.length === 1 && top[0]?.isDirectory() ? join(dir, top[0].name) : dir;
     return await run(only);
@@ -122,6 +137,8 @@ export const importKinds: ImportKind[] = [
     ],
     async run({ library, inputs, options, onProgress }) {
       const chats: Record<string, unknown>[] = [];
+      const me = text(options.me);
+      const order = text(options.dateOrder);
       for (const [i, path] of inputs.entries()) {
         onProgress({
           phase: "Importing",
@@ -129,8 +146,6 @@ export const importKinds: ImportKind[] = [
           total: inputs.length,
           message: path.split("/").at(-1) ?? "",
         });
-        const me = text(options.me);
-        const order = text(options.dateOrder);
         const r = await importWhatsAppExport(library as MessageLibrary, path, {
           ...(me ? { me } : {}),
           ...(order === "dmy" || order === "mdy" || order === "ymd"
@@ -177,11 +192,11 @@ export const importKinds: ImportKind[] = [
     options: [
       { id: "key", label: "Database key (if needed)", placeholder: "64 hex digits", secret: true },
     ],
-    async run({ library, inputs, options, onProgress }) {
+    async run({ library, inputs, options, tmpDir, onProgress }) {
       const chats = [];
+      const key = text(options.key);
       for (const path of inputs) {
-        const key = text(options.key);
-        const r = await unpacked(path, (folder) =>
+        const r = await unpacked(path, tmpDir, (folder) =>
           importSignalDesktop(library as MessageLibrary, folder, {
             ...(key ? { key } : {}),
             onProgress: (done, total, title) =>
@@ -210,9 +225,9 @@ export const importKinds: ImportKind[] = [
     ],
     async run({ library, inputs, options, onProgress }) {
       const chats = [];
+      const password = text(options.password);
+      const me = text(options.me);
       for (const path of inputs) {
-        const password = text(options.password);
-        const me = text(options.me);
         const r = await importThreemaBackup(library as MessageLibrary, path, {
           ...(password ? { password } : {}),
           ...(me ? { me } : {}),

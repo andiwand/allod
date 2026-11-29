@@ -57,8 +57,8 @@ FROM node:${NODE_VERSION}-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends perl tini ffmpeg libheif-examples \
  && rm -rf /var/lib/apt/lists/* \
- && mkdir -p /data /import \
- && chown node:node /data
+ && mkdir -p /data /config /import \
+ && chown node:node /data /config
 COPY --from=deps /app /app
 COPY --from=web /app/server/web/dist /app/server/web/dist
 
@@ -66,10 +66,11 @@ ENV NODE_ENV=production \
     PORT=8080 \
     HOST=0.0.0.0 \
     ALLOD_DATA=/data \
+    ALLOD_CONFIG=/config \
     ALLOD_IMPORT=/import
 USER node
 WORKDIR /data
-VOLUME ["/data"]
+VOLUME ["/data", "/config"]
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
   CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||8080)+'/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
@@ -77,7 +78,8 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
 LABEL org.opencontainers.image.title="Allod" \
       org.opencontainers.image.description="Your photos, calendar, notes, documents, mail and messages, owned outright." \
       org.opencontainers.image.source="https://github.com/andiwand/allod" \
-      org.opencontainers.image.url="https://andiwand.github.io/allod/"
+      org.opencontainers.image.url="https://andiwand.github.io/allod/" \
+      org.opencontainers.image.licenses="MIT"
 
 ENTRYPOINT ["/usr/bin/tini", "--", "node", "--disable-warning=ExperimentalWarning", "/app/server/src/cli.ts"]
 CMD ["serve"]

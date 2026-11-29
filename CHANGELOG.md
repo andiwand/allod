@@ -1,0 +1,25 @@
+# Changelog
+
+## 0.1.0 — 2026-11-29
+
+The first release: Photos and Messages on your own server.
+
+- **Photos.** Import a Google Photos Takeout (folders, `.zip`, `.tgz`, split over parts) into a
+  plain folder library: every photo once, named by when it was taken, with an XMP sidecar for
+  places, people, albums and where it came from. Live Photos and edits stay together. Albums
+  are folders of hard links. Upload or copy times never pose as capture times: such photos wait
+  in `undated/`. Chat images, memes and downloads go to `received/`, outside the timeline.
+- **Messages.** Archive chats from WhatsApp (chat exports, iPhone and Android, any language),
+  Telegram (Desktop export), Signal Desktop (its encrypted database and attachments) and Threema
+  (Android data backup). Each chat is a folder with `messages.jsonl` and its media; importing
+  again adds only what is new. The same conversation on several services shows as one.
+- **Web app.** A timeline with a viewer that shows what Allod knows about each photo; chats
+  with search across all of them; imports by upload or from the server's import folder; users,
+  quotas and shared libraries for admins. Light and dark, phone and desktop.
+- **Deleting is for good**, with fingerprints, so no later import brings it back.
+- **Server.** One Docker image (`ghcr.io/andiwand/allod`, amd64 and arm64) with two volumes:
+  `/data` for your files and `/config` for accounts and settings. See the README for setup,
+  HTTPS behind a reverse proxy, and backups.
+
+Known limits: thumbnails are made when first shown; message search scans the files; files put
+into a library by hand are not picked up; no phone app yet.

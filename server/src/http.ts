@@ -3,7 +3,7 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { extname } from "node:path";
+import { basename, extname } from "node:path";
 
 export class HttpError extends Error {
   readonly status: number;
@@ -74,9 +74,13 @@ export class Router {
       pathMatched = true;
       if (route.method !== method && !(method === "HEAD" && route.method === "GET")) continue;
       const params: Record<string, string> = {};
-      route.keys.forEach((key, i) => {
-        params[key] = decodeURIComponent(m[i + 1] ?? "");
-      });
+      try {
+        route.keys.forEach((key, i) => {
+          params[key] = decodeURIComponent(m[i + 1] ?? "");
+        });
+      } catch {
+        throw new HttpError(400, "malformed path");
+      }
       return { handler: route.handler, params };
     }
     if (pathMatched) throw new HttpError(405, "method not allowed");
@@ -84,6 +88,7 @@ export class Router {
   }
 }
 
+/** Reads a JSON object from the request body. */
 export async function readJson<T>(req: Request, limit = 1024 * 1024): Promise<T> {
   const type = req.raw.headers["content-type"] ?? "";
   if (!type.startsWith("application/json")) throw new HttpError(415, "send JSON");
@@ -94,11 +99,16 @@ export async function readJson<T>(req: Request, limit = 1024 * 1024): Promise<T>
     if (size > limit) throw new HttpError(413, "request too large");
     chunks.push(chunk as Buffer);
   }
+  let body: unknown;
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as T;
+    body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
   } catch {
     throw new HttpError(400, "invalid JSON");
   }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw new HttpError(400, "send a JSON object");
+  }
+  return body as T;
 }
 
 export function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -149,11 +159,17 @@ export function contentType(path: string): string {
   return TYPES[extname(path).toLowerCase()] ?? "application/octet-stream";
 }
 
-/** Sends a file, with Range support (videos and audio seek with it). */
+/** Types a browser shows without running anything; other user files are downloads. */
+const INLINE = /^(image\/(?!svg)|video\/|audio\/)/;
+
+/**
+ * Sends a file, with Range support (videos and audio seek with it). An `untrusted` file (user
+ * data, like a chat's attachments) never runs as a page of this site.
+ */
 export async function sendFile(
   req: Request,
   path: string,
-  options: { cache?: string; download?: string; type?: string } = {},
+  options: { cache?: string; download?: string; type?: string; untrusted?: boolean } = {},
 ): Promise<void> {
   let info: Awaited<ReturnType<typeof stat>>;
   try {
@@ -164,28 +180,34 @@ export async function sendFile(
   if (!info.isFile()) throw new HttpError(404, "not found");
   const size = info.size;
   const etag = `"${info.size.toString(36)}-${Math.floor(info.mtimeMs).toString(36)}"`;
+  const type = options.type ?? contentType(path);
   const headers: Record<string, string | number> = {
-    "content-type": options.type ?? contentType(path),
+    "content-type": type,
     "accept-ranges": "bytes",
     "cache-control": options.cache ?? "private, max-age=3600",
     etag,
     "x-content-type-options": "nosniff",
   };
-  if (options.download) {
-    headers["content-disposition"] =
-      `attachment; filename*=UTF-8''${encodeURIComponent(options.download)}`;
+  let download = options.download;
+  if (options.untrusted) {
+    headers["content-security-policy"] = "sandbox; default-src 'none'";
+    if (!INLINE.test(type)) download ??= basename(path);
+  }
+  if (download) {
+    headers["content-disposition"] = `attachment; filename*=UTF-8''${encodeURIComponent(download)}`;
   }
   if (req.raw.headers["if-none-match"] === etag) {
     req.res.writeHead(304, headers);
     req.res.end();
     return;
   }
+  // One range only; several ranges, or a malformed one, get the whole file.
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.raw.headers.range ?? "");
   let start = 0;
   let end = size - 1;
   let status = 200;
-  if (range) {
-    if (range[1] === "" && range[2] !== "") {
+  if (range && (range[1] !== "" || range[2] !== "")) {
+    if (range[1] === "") {
       start = Math.max(0, size - Number(range[2]));
     } else {
       start = Number(range[1]);
@@ -231,7 +253,11 @@ export function parseCookies(header: string | undefined): Record<string, string>
 }
 
 export function intParam(value: string | null | undefined, name: string): number {
-  const n = Number(value);
-  if (!Number.isInteger(n) || n < 0) throw new HttpError(400, `${name}: not a number`);
-  return n;
+  if (!/^\d{1,15}$/.test(value ?? "")) throw new HttpError(400, `${name}: not a number`);
+  return Number(value);
+}
+
+/** A page size from the query: `fallback` if missing, at most `max`. */
+export function limitParam(value: string | null, fallback: number, max: number): number {
+  return value === null ? fallback : Math.min(Math.max(intParam(value, "limit"), 1), max);
 }

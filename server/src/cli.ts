@@ -1,5 +1,5 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
-// The Allod command line. For now: importing a Google Photos Takeout into a Photos library.
+// The Allod command line: the server, its users, and imports into Photos and Messages libraries.
 
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -23,7 +23,8 @@ const HELP = `${pc.bold("allod")} – your data, owned outright
 
 ${pc.bold("Usage")}
   allod serve [--data <folder>] [--port 8080]
-  allod users add <username> [--admin] [--quota 50GB]
+  allod users add <username> [--admin] [--name <name>] [--quota 50GB]
+  allod users list
   allod photos import google-takeout <part>... --library <folder>
   allod photos reindex --library <folder>
   allod messages import whatsapp <export>... --library <folder>
@@ -31,10 +32,16 @@ ${pc.bold("Usage")}
 ${pc.bold("Serve")}
   Runs the Allod server with its web app: photos, messages, imports, users.
   --data <folder>    Where user data lives (or ALLOD_DATA; default ./data).
-  --state <folder>   Accounts and jobs (or ALLOD_STATE; default <data>/.allod-server).
+  --config <folder>  Accounts, sessions, jobs and settings (or ALLOD_CONFIG; default "config"
+                     next to the data folder). Keep it apart from the data you share.
   --import <folder>  A folder admins may import from (or ALLOD_IMPORT; repeatable).
   --port, --host     Where to listen (or PORT and HOST; default 8080 on 0.0.0.0).
+  --trust-proxy      Behind a reverse proxy: read the client's address from X-Forwarded-For
+                     (or ALLOD_TRUST_PROXY=1). Only with a proxy in front.
   The first visit asks for a setup code that the server prints in its log.
+
+${pc.bold("Users")}
+  The password comes from ALLOD_PASSWORD or a prompt. Takes --data and --config like serve.
 
 ${pc.bold("Import a Google Photos Takeout")}
   <part>             Takeout parts: .zip, .tgz or unpacked folders. Give all parts of one
@@ -267,11 +274,11 @@ function expandParts(paths: string[]): string[] {
 
 function serverDirs(values: {
   data?: string | undefined;
-  state?: string | undefined;
+  config?: string | undefined;
   import?: string[] | undefined;
 }) {
   const data = fromCwd(values.data ?? process.env.ALLOD_DATA ?? "data");
-  const state = values.state ?? process.env.ALLOD_STATE;
+  const config = values.config ?? process.env.ALLOD_CONFIG;
   const roots =
     values.import && values.import.length > 0
       ? values.import
@@ -280,7 +287,7 @@ function serverDirs(values: {
           .filter(Boolean);
   return {
     dataDir: data,
-    ...(state ? { stateDir: fromCwd(state) } : {}),
+    ...(config ? { configDir: fromCwd(config) } : {}),
     importRoots: roots.map(fromCwd),
   };
 }
@@ -292,16 +299,20 @@ async function serveCommand(args: string[]): Promise<void> {
       port: { type: "string" },
       host: { type: "string" },
       data: { type: "string" },
-      state: { type: "string" },
+      config: { type: "string" },
       import: { type: "string", multiple: true },
+      "trust-proxy": { type: "boolean" },
     },
   });
-  const port = Number(values.port ?? process.env.PORT ?? 8080);
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) fail(`not a port: ${values.port}`);
+  const given = values.port ?? process.env.PORT ?? "8080";
+  const port = Number(given);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) fail(`not a port: ${given}`);
   const server = await serve({
     port,
     host: values.host ?? process.env.HOST ?? "0.0.0.0",
     ...serverDirs(values),
+    trustProxy:
+      values["trust-proxy"] === true || /^(1|true|yes)$/i.test(process.env.ALLOD_TRUST_PROXY ?? ""),
   });
   let stopping = false;
   const shutdown = (signal: string) => {
@@ -317,7 +328,7 @@ async function serveCommand(args: string[]): Promise<void> {
   process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
-/** `allod users add <name> [--admin] [--quota 50GB]`: the password comes from ALLOD_PASSWORD or a prompt. */
+/** `allod users add|list`: the password comes from ALLOD_PASSWORD or a prompt. */
 async function usersCommand(args: string[]): Promise<void> {
   const [command, ...rest] = args;
   const { values, positionals } = parseArgs({
@@ -325,13 +336,14 @@ async function usersCommand(args: string[]): Promise<void> {
     allowPositionals: true,
     options: {
       data: { type: "string" },
-      state: { type: "string" },
+      config: { type: "string" },
       admin: { type: "boolean" },
       name: { type: "string" },
       quota: { type: "string" },
     },
   });
-  const context = new Context(serverDirs(values));
+  // Jobs are the server's: this may run beside it.
+  const context = new Context({ ...serverDirs(values), runJobs: false });
   try {
     if (command === "list") {
       for (const u of context.state.users()) {
@@ -367,12 +379,29 @@ function parseBytes(text: string): number {
   return Math.round(Number(m[1]) * unit);
 }
 
+/** Asks for a password without showing what is typed. */
 async function prompt(question: string): Promise<string> {
   const { createInterface } = await import("node:readline/promises");
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const { Writable } = await import("node:stream");
+  let muted = false;
+  const output = new Writable({
+    write(chunk, encoding, done) {
+      if (!muted) process.stdout.write(chunk, encoding);
+      done();
+    },
+  });
+  const rl = createInterface({
+    input: process.stdin,
+    output,
+    terminal: process.stdin.isTTY === true,
+  });
   try {
-    return await rl.question(question);
+    const answer = rl.question(question);
+    muted = true;
+    return await answer;
   } finally {
+    muted = false;
+    process.stdout.write("\n");
     rl.close();
   }
 }

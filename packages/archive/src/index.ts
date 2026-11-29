@@ -4,7 +4,7 @@
 import { createReadStream } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { basename, join, relative, sep } from "node:path";
-import { PassThrough, Readable } from "node:stream";
+import { PassThrough, pipeline, type Readable } from "node:stream";
 import { createGunzip } from "node:zlib";
 import { extract } from "tar-stream";
 import yauzl from "yauzl";
@@ -17,8 +17,9 @@ export interface ArchiveEntry {
 }
 
 /**
- * Called for every file in a part, in the part's order. `open` gives the bytes; the stream must
- * be read to the end before the visit returns. Entries that are not opened are skipped cheaply.
+ * Called for every file in a part, in the part's order. `open` gives the bytes; read them before
+ * the visit returns. Entries that are not opened are skipped cheaply, and in archives what is
+ * left unread is skipped too. A broken entry fails its stream; a broken archive fails `forEach`.
  */
 export type Visit = (entry: ArchiveEntry, open: () => Readable) => Promise<void>;
 
@@ -77,13 +78,18 @@ function zipPart(path: string): ArchivePart {
       return new Promise((resolve, reject) => {
         yauzl.open(path, { lazyEntries: true, autoClose: false }, (error, zip) => {
           if (error || !zip) return reject(error ?? new Error(`cannot open ${path}`));
+          let closed = false;
+          const close = () => {
+            if (!closed) zip.close();
+            closed = true;
+          };
           const fail = (e: unknown) => {
-            zip.close();
+            close();
             reject(e);
           };
           zip.on("error", fail);
           zip.on("end", () => {
-            zip.close();
+            close();
             resolve();
           });
           zip.on("entry", (entry: yauzl.Entry) => {
@@ -93,26 +99,23 @@ function zipPart(path: string): ArchivePart {
               size: entry.uncompressedSize,
               mtime: entry.getLastModDate(),
             };
-            let pending: Promise<Readable> | undefined;
+            let pending: Promise<void> | undefined;
             const open = (): Readable => {
               // yauzl opens streams asynchronously; hand out a stream that fills when it's ready.
+              // A broken entry fails only its own stream, not the walk.
               const out = new PassThrough();
-              pending = new Promise((res, rej) => {
+              pending = new Promise((done) => {
                 zip.openReadStream(entry, (e, stream) => {
-                  if (e || !stream) {
-                    out.destroy(e ?? new Error("cannot read entry"));
-                    return rej(e);
-                  }
-                  stream.on("error", (err) => out.destroy(err));
-                  stream.pipe(out);
-                  res(stream);
+                  if (e || !stream) out.destroy(e ?? new Error("cannot read entry"));
+                  else pipeline(stream, out, () => {});
+                  done();
                 });
               });
               return out;
             };
             visit(archiveEntry, open)
               .then(async () => {
-                if (pending) await pending;
+                await pending;
                 zip.readEntry();
               })
               .catch(fail);
@@ -131,38 +134,40 @@ function tarPart(path: string, gzip: boolean): ArchivePart {
     async forEach(visit) {
       const tar = extract();
       const file = createReadStream(path);
-      const failed = new Promise<never>((_, reject) => {
-        file.on("error", reject);
-        if (gzip) {
-          const gunzip = createGunzip();
-          gunzip.on("error", reject);
-          file.pipe(gunzip).pipe(tar);
-        } else {
-          file.pipe(tar);
+      // A broken file or gzip stream ends the walk with its error.
+      const fail = (error: Error) => tar.destroy(error);
+      file.on("error", fail);
+      if (gzip) file.pipe(createGunzip().on("error", fail)).pipe(tar);
+      else file.pipe(tar);
+      for await (const stream of tar) {
+        const header = stream.header;
+        if (header.type !== "file") {
+          stream.resume();
+          continue;
         }
-      });
-      failed.catch(() => {});
-      const entries = (async () => {
-        for await (const stream of tar) {
-          const header = stream.header;
-          if (header.type !== "file") {
-            stream.resume();
-            continue;
-          }
-          const entry: ArchiveEntry = {
-            path: header.name.replace(/^\.\//, ""),
-            size: header.size ?? 0,
-          };
-          if (header.mtime) entry.mtime = header.mtime;
-          let opened = false;
-          await visit(entry, () => {
-            opened = true;
-            return Readable.from(stream);
+        const entry: ArchiveEntry = {
+          path: header.name.replace(/^\.\//, ""),
+          size: header.size ?? 0,
+        };
+        if (header.mtime) entry.mtime = header.mtime;
+        // The visitor gets its own stream: closing it early must not end the whole archive (a
+        // tar-stream entry that is destroyed destroys the extractor).
+        let out: PassThrough | undefined;
+        await visit(entry, () => {
+          const o = new PassThrough();
+          stream.on("data", (chunk: unknown) => {
+            if (!o.destroyed && !o.write(chunk)) stream.pause();
           });
-          if (!opened) stream.resume();
-        }
-      })();
-      await Promise.race([entries, failed]);
+          o.on("drain", () => stream.resume());
+          stream.on("end", () => o.end());
+          stream.on("error", (e: Error) => o.destroy(e));
+          out = o;
+          return o;
+        });
+        // Whatever the visitor left unread is skipped.
+        out?.destroy();
+        stream.resume();
+      }
     },
   };
 }

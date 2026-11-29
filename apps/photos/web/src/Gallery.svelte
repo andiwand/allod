@@ -1,6 +1,6 @@
 <script lang="ts">
 // A timeline of photos and videos: grouped by day, justified rows, more as you scroll.
-import { formatDay, get, Icon, qs } from "@allod/web-ui";
+import { formatDateTime, formatDay, get, Icon, plural, qs } from "@allod/web-ui";
 import { untrack } from "svelte";
 import { justify, type Row } from "./layout.ts";
 import { type GalleryItem, thumbUrl } from "./types.ts";
@@ -40,7 +40,12 @@ async function load(reset = false, before?: number) {
   try {
     const last = reset ? undefined : items.at(-1);
     const after =
-      before !== undefined ? `${before}:` : last ? `${last.sortMs}:${last.path}` : undefined;
+      before !== undefined
+        ? // Everything from that time back; the path sorts after any real one.
+          `${before}:\uffff`
+        : last
+          ? `${last.sortMs}:${last.path}`
+          : undefined;
     const res = await get<{ items: GalleryItem[] }>(
       `/api/photos/${library}/items${qs({ area, album, after, limit: PAGE })}`,
     );
@@ -123,7 +128,12 @@ function removed(paths: string[]) {
 </script>
 
 <div class="gallery" bind:clientWidth={width}>
-  {#if error}<p class="error-box">{error}</p>{/if}
+  {#if error}
+    <p class="error-box">
+      {error}
+      <button class="btn quiet small" onclick={() => load(items.length === 0)}>Try again</button>
+    </p>
+  {/if}
 
   {#each groups as group (group.key)}
     <section>
@@ -135,7 +145,7 @@ function removed(paths: string[]) {
               class="tile"
               style:width="{tile.width}px"
               onclick={() => (open = tile.index)}
-              aria-label={tile.item.taken ? formatDay(tile.item.taken) : tile.item.path}
+              aria-label="{tile.item.kind === 'video' ? 'Video' : 'Photo'}, {tile.item.taken ? formatDateTime(tile.item.taken) : 'no date'}"
             >
               <img src={thumbUrl(library, tile.item.path)} alt="" loading="lazy" decoding="async" />
               {#if tile.item.kind === "video"}
@@ -161,7 +171,7 @@ function removed(paths: string[]) {
 {#if years.length > 1 && !album && (area ?? "library") === "library"}
   <nav class="years" aria-label="Years">
     {#each years as y (y.year)}
-      <button onclick={() => jump(y.year)} title="{y.count} photos">{y.year}</button>
+      <button onclick={() => jump(y.year)} title={plural(y.count, "photo")}>{y.year}</button>
     {/each}
   </nav>
 {/if}
@@ -170,6 +180,7 @@ function removed(paths: string[]) {
   <Viewer
     {library}
     {items}
+    more={!done}
     bind:index={open}
     {canWrite}
     onClose={() => (open = null)}

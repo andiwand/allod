@@ -90,6 +90,13 @@ export interface ChatImportResult {
   total: number;
 }
 
+/** What a source reports per chat. */
+export interface ChatReport extends ChatImportResult {
+  title: string;
+  messages: number;
+  omitted: number;
+}
+
 export interface ChatSummary {
   /** Path of the chat folder relative to the archive: "whatsapp/Anna". */
   folder: string;
@@ -158,6 +165,16 @@ export function safeName(name: string): string {
   return s.slice(0, 120);
 }
 
+/** A message id: 16 hex characters of a hash of what identifies the message at its source. */
+export function messageId(...parts: (string | number | boolean)[]): string {
+  return createHash("sha256").update(parts.join("\u0000")).digest("hex").slice(0, 16);
+}
+
+/** Milliseconds since 1970 as ISO 8601 with the offset `zone` has then. */
+export function isoTime(ms: number, zone: string): string {
+  return DateTime.fromMillis(ms, { zone }).toISO({ suppressMilliseconds: true }) ?? "";
+}
+
 export function attachmentKind(name: string): AttachmentKind {
   const lower = name.toLowerCase();
   if (/^ptt-|\.opus$/.test(lower)) return "voice";
@@ -169,11 +186,17 @@ export function attachmentKind(name: string): AttachmentKind {
   return "other";
 }
 
-function sortMessages(a: Message, b: Message): number {
-  const ta = DateTime.fromISO(a.time).toMillis();
-  const tb = DateTime.fromISO(b.time).toMillis();
-  return ta - tb || a.id.localeCompare(b.id);
+/** Messages by time, then id (as messages.jsonl keeps them); each time parsed once. */
+function sortMessages(messages: Message[]): Message[] {
+  const at = new Map(messages.map((m) => [m, Date.parse(m.time)]));
+  return messages.sort(
+    (a, b) => (at.get(a) ?? 0) - (at.get(b) ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
 }
+
+/** Newest first by an ISO time with any offset. */
+const newestFirst = (a: string | undefined, b: string | undefined) =>
+  (b ? Date.parse(b) : 0) - (a ? Date.parse(a) : 0);
 
 export class MessageLibrary {
   readonly root: string;
@@ -211,6 +234,15 @@ export class MessageLibrary {
     const library = new MessageLibrary(root, config);
     await library.loadDeleted();
     return library;
+  }
+
+  private writes: Promise<unknown> = Promise.resolve();
+
+  /** Changes run one at a time: an import and a deletion must not overwrite each other. */
+  private exclusive<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.writes.then(work, work);
+    this.writes = run.catch(() => {});
+    return run;
   }
 
   private readonly deletedIds = new Set<string>();
@@ -252,50 +284,62 @@ export class MessageLibrary {
    * Deletes messages for good: they and their media (unless another message uses it) leave the
    * chat; their fingerprints stay in deleted.jsonl so no later export brings them back.
    */
-  async deleteMessages(folder: string, ids: string[]): Promise<number> {
-    const dir = this.resolve(folder);
-    const all = await this.readMessages(dir);
-    const remove = new Set(ids);
-    const gone = all.filter((m) => remove.has(m.id));
-    const kept = all.filter((m) => !remove.has(m.id));
-    const stillUsed = new Set(kept.flatMap((m) => (m.attachments ?? []).map((a) => a.file)));
-    const entries: { message?: string; sha256?: string; chat: string }[] = [];
-    for (const m of gone) {
-      entries.push({ message: m.id, chat: folder });
-      for (const a of m.attachments ?? []) {
-        entries.push({ sha256: a.sha256, chat: folder });
-        if (!stillUsed.has(a.file)) await rm(join(dir, a.file), { force: true });
+  deleteMessages(folder: string, ids: string[]): Promise<number> {
+    return this.exclusive(async () => {
+      const dir = this.resolve(folder);
+      const all = await this.readMessages(dir);
+      const remove = new Set(ids);
+      const gone = all.filter((m) => remove.has(m.id));
+      if (gone.length === 0) return 0;
+      const kept = all.filter((m) => !remove.has(m.id));
+      const stillUsed = new Set(kept.flatMap((m) => (m.attachments ?? []).map((a) => a.sha256)));
+      const entries: { message?: string; sha256?: string; chat: string }[] = [];
+      const removed = new Set<string>();
+      for (const m of gone) {
+        entries.push({ message: m.id, chat: folder });
+        for (const a of m.attachments ?? []) {
+          // Media another message still shows stays, and so may come in again.
+          if (stillUsed.has(a.sha256) || removed.has(a.sha256)) continue;
+          removed.add(a.sha256);
+          entries.push({ sha256: a.sha256, chat: folder });
+          await rm(join(dir, a.file), { force: true });
+        }
       }
-    }
-    await this.remember(entries);
-    await atomicWrite(
-      join(dir, MESSAGES_FILE),
-      kept.map((m) => JSON.stringify(m)).join("\n") + (kept.length > 0 ? "\n" : ""),
-    );
-    this.cache.delete(join(dir, MESSAGES_FILE));
-    return gone.length;
+      await this.remember(entries);
+      await atomicWrite(
+        join(dir, MESSAGES_FILE),
+        kept.map((m) => JSON.stringify(m)).join("\n") + (kept.length > 0 ? "\n" : ""),
+      );
+      this.cache.delete(join(dir, MESSAGES_FILE));
+      return gone.length;
+    });
   }
 
   /** Deletes a whole chat for good, keeping only the fingerprints of its messages and media. */
-  async deleteChat(folder: string): Promise<number> {
-    const dir = this.resolve(folder);
-    const all = await this.readMessages(dir);
-    await this.remember([
-      ...all.map((m) => ({ message: m.id, chat: folder })),
-      ...all.flatMap((m) => (m.attachments ?? []).map((a) => ({ sha256: a.sha256, chat: folder }))),
-    ]);
-    await rm(dir, { recursive: true, force: true });
-    this.cache.delete(join(dir, MESSAGES_FILE));
-    return all.length;
+  deleteChat(folder: string): Promise<number> {
+    return this.exclusive(async () => {
+      const dir = this.resolve(folder);
+      const all = await this.readMessages(dir);
+      const media = new Set(all.flatMap((m) => (m.attachments ?? []).map((a) => a.sha256)));
+      await this.remember([
+        ...all.map((m) => ({ message: m.id, chat: folder })),
+        ...[...media].map((sha256) => ({ sha256, chat: folder })),
+      ]);
+      await rm(dir, { recursive: true, force: true });
+      this.cache.delete(join(dir, MESSAGES_FILE));
+      return all.length;
+    });
   }
 
   /** Says who the user is in a chat (written to chat.toml), so their messages show as theirs. */
-  async setMe(folder: string, me: string | null): Promise<void> {
-    const path = join(this.resolve(folder), CHAT_FILE);
-    const info = parse(await readFile(path, "utf8")) as Record<string, unknown>;
-    if (me) info.me = me;
-    else delete info.me;
-    await atomicWrite(path, `${stringify(info)}\n`);
+  setMe(folder: string, me: string | null): Promise<void> {
+    return this.exclusive(async () => {
+      const path = join(this.resolve(folder), CHAT_FILE);
+      const info = parse(await readFile(path, "utf8")) as Record<string, unknown>;
+      if (me) info.me = me;
+      else delete info.me;
+      await atomicWrite(path, `${stringify(info)}\n`);
+    });
   }
 
   private readonly cache = new Map<
@@ -303,14 +347,15 @@ export class MessageLibrary {
     { mtimeMs: number; size: number; messages: Message[] }
   >();
 
-  /** The absolute folder of a chat, refusing anything outside the archive. */
-  resolve(relative: string): string {
-    const parts = relative.split("/").filter((p) => p !== "");
+  /** The absolute folder of a chat ("whatsapp/Anna"), refusing anything else. */
+  resolve(folder: string): string {
+    const parts = folder.split("/").filter((p) => p !== "");
     if (
-      parts.length === 0 ||
-      parts.some((p) => p === ".." || p === "." || p.startsWith(".allod"))
+      parts.length !== 2 ||
+      parts[0]?.startsWith(".") ||
+      parts.some((p) => p === "." || p === ".." || /[\\\0]/.test(p))
     ) {
-      throw new Error("path outside the archive");
+      throw new Error(`not a chat folder: ${folder}`);
     }
     return join(this.root, ...parts);
   }
@@ -355,7 +400,7 @@ export class MessageLibrary {
         result.push(summary);
       }
     }
-    return result.sort((a, b) => (b.last?.time ?? "").localeCompare(a.last?.time ?? ""));
+    return result.sort((a, b) => newestFirst(a.last?.time, b.last?.time));
   }
 
   /** The messages of a chat, oldest first; read once and kept while the file is unchanged. */
@@ -439,7 +484,7 @@ export class MessageLibrary {
       if (taken.has(c.folder)) continue;
       const key = separate.has(c.folder)
         ? `\u0000${c.folder}`
-        : `${c.kind ?? "direct"}:${normalizeTitle(c.title)}`;
+        : `${c.kind ?? "direct"}:${normalizeTitle(c.title) || c.title}`;
       byTitle.set(key, [...(byTitle.get(key) ?? []), c]);
     }
     for (const group of byTitle.values()) {
@@ -455,72 +500,92 @@ export class MessageLibrary {
         });
       }
     }
-    const last = new Map(all.map((c) => [c.folder, c.last?.time ?? ""]));
-    const newest = (c: Conversation) =>
-      c.chats
-        .map((f) => last.get(f) ?? "")
-        .sort()
-        .at(-1) ?? "";
-    return out.sort((a, b) => newest(b).localeCompare(newest(a)));
+    const last = new Map(all.map((c) => [c.folder, c.last?.time ? Date.parse(c.last.time) : 0]));
+    const newest = (c: Conversation) => Math.max(...c.chats.map((f) => last.get(f) ?? 0));
+    return out.sort((a, b) => newest(b) - newest(a));
   }
 
   /** Shows chats as one conversation from now on. */
-  async linkChats(chats: string[], title?: string): Promise<void> {
-    const file = await this.readConversationFile();
-    const set = new Set(chats);
-    const groups = file.groups
-      .map((g) => ({ ...g, chats: g.chats.filter((c) => !set.has(c)) }))
-      .filter((g) => g.chats.length > 0);
-    groups.push({ title: title ?? "", chats });
-    await this.writeConversationFile({
-      groups,
-      separate: file.separate.filter((c) => !set.has(c)),
+  linkChats(chats: string[], title?: string): Promise<void> {
+    return this.exclusive(async () => {
+      const file = await this.readConversationFile();
+      const set = new Set(chats);
+      const groups = file.groups
+        .map((g) => ({ ...g, chats: g.chats.filter((c) => !set.has(c)) }))
+        .filter((g) => g.chats.length > 0);
+      groups.push({ title: title ?? "", chats });
+      await this.writeConversationFile({
+        groups,
+        separate: file.separate.filter((c) => !set.has(c)),
+      });
     });
   }
 
   /** Takes a chat out of its conversation and keeps it on its own. */
-  async separateChat(chat: string): Promise<void> {
-    const file = await this.readConversationFile();
-    const groups = file.groups.map((g) => ({ ...g, chats: g.chats.filter((c) => c !== chat) }));
-    await this.writeConversationFile({ groups, separate: [...file.separate, chat] });
+  separateChat(chat: string): Promise<void> {
+    return this.exclusive(async () => {
+      const file = await this.readConversationFile();
+      const groups = file.groups.map((g) => ({ ...g, chats: g.chats.filter((c) => c !== chat) }));
+      await this.writeConversationFile({ groups, separate: [...file.separate, chat] });
+    });
   }
 
   /**
-   * Messages of several chats as one timeline, newest page first. `before` is the cursor of the
-   * oldest message the client has; `around` a time to centre on (for search hits).
+   * Messages of several chats as one timeline, a page at a time. `before` and `after` are
+   * cursors (see `cursor`) of the oldest and newest message the client has; `around` a time to
+   * centre on (for search hits); none of them: the newest page.
    */
   async blend(
     folders: string[],
-    options: { before?: string; around?: string; limit?: number } = {},
+    options: { before?: string; after?: string; around?: string; limit?: number } = {},
   ): Promise<{ messages: BlendedMessage[]; older: boolean; newer: boolean }> {
-    const limit = Math.min(options.limit ?? 200, 1000);
-    const all: BlendedMessage[] = [];
-    for (const folder of folders) {
+    const limit = Math.max(1, Math.min(options.limit ?? 200, 1000));
+    const all: { key: string; message: BlendedMessage }[] = [];
+    for (const folder of [...new Set(folders)]) {
       const info = parse(await readFile(join(this.resolve(folder), CHAT_FILE), "utf8")) as {
         service?: string;
       };
       const service =
         typeof info.service === "string" ? info.service : (folder.split("/")[0] ?? "");
-      for (const m of await this.chatMessages(folder)) all.push({ ...m, folder, service });
+      for (const m of await this.chatMessages(folder)) {
+        const message = { ...m, folder, service };
+        all.push({ key: MessageLibrary.cursor(message), message });
+      }
     }
-    const key = (m: BlendedMessage) =>
-      `${String(Date.parse(m.time)).padStart(15, "0")}|${m.folder}|${m.id}`;
-    all.sort((a, b) => key(a).localeCompare(key(b)));
-    let end = all.length;
-    if (options.around) {
-      const at = Date.parse(options.around);
-      const i = all.findIndex((m) => Date.parse(m.time) >= at);
-      end = Math.min(all.length, (i < 0 ? all.length : i) + Math.floor(limit / 2));
-    } else if (options.before) {
-      const cursor = options.before;
-      end = all.findIndex((m) => key(m) >= cursor);
-      if (end < 0) end = all.length;
+    // Plain string order, the same the cursors are compared with.
+    all.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    const firstAtOrAfter = (key: string) => {
+      let lo = 0;
+      let hi = all.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if ((all[mid] as { key: string }).key < key) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    let start: number;
+    let end: number;
+    if (options.after) {
+      start = firstAtOrAfter(`${options.after}\u0000`);
+      end = Math.min(all.length, start + limit);
+    } else {
+      if (options.around) {
+        const at = firstAtOrAfter(String(Date.parse(options.around)).padStart(15, "0"));
+        end = Math.min(all.length, at + Math.floor(limit / 2));
+      } else if (options.before) end = firstAtOrAfter(options.before);
+      else end = all.length;
+      start = Math.max(0, end - limit);
+      if (options.around) end = Math.min(all.length, start + limit);
     }
-    const start = Math.max(0, end - limit);
-    return { messages: all.slice(start, end), older: start > 0, newer: end < all.length };
+    return {
+      messages: all.slice(start, end).map((e) => e.message),
+      older: start > 0,
+      newer: end < all.length,
+    };
   }
 
-  /** The cursor of a blended message, for `blend({ before })`. */
+  /** The cursor of a blended message, for `blend({ before })` and `blend({ after })`. */
   static cursor(m: { time: string; folder: string; id: string }): string {
     return `${String(Date.parse(m.time)).padStart(15, "0")}|${m.folder}|${m.id}`;
   }
@@ -549,7 +614,7 @@ export class MessageLibrary {
         }
       }
     }
-    return hits.sort((a, b) => b.message.time.localeCompare(a.message.time)).slice(0, limit);
+    return hits.sort((a, b) => newestFirst(a.message.time, b.message.time)).slice(0, limit);
   }
 
   /** Writes a stream to the archive's temporary folder, hashing it on the way. */
@@ -608,7 +673,7 @@ export class MessageLibrary {
     }
   }
 
-  async readMessages(folder: string): Promise<Message[]> {
+  private async readMessages(folder: string): Promise<Message[]> {
     try {
       const text = await readFile(join(folder, MESSAGES_FILE), "utf8");
       return text
@@ -625,34 +690,47 @@ export class MessageLibrary {
    * Merges a chat into the archive: new messages are added, known ones (same id) kept as they
    * are, media stored once per content.
    */
-  async importChat(
+  importChat(
     chat: ChatInfo,
     incoming: IncomingMessage[],
     sourceId: string,
   ): Promise<ChatImportResult> {
+    return this.exclusive(async () => {
+      // Staged files can be shared by several messages: whatever wasn't moved in is discarded at
+      // the end, also when the import fails.
+      const moved = new Set<string>();
+      try {
+        return await this.merge(chat, incoming, sourceId, moved);
+      } finally {
+        for (const m of incoming) {
+          for (const a of m.attachments ?? []) {
+            if (!moved.has(a.file.path)) await this.discard(a.file);
+          }
+        }
+      }
+    });
+  }
+
+  private async merge(
+    chat: ChatInfo,
+    incoming: IncomingMessage[],
+    sourceId: string,
+    moved: Set<string>,
+  ): Promise<ChatImportResult> {
     // Messages the user deleted stay out; so does their media.
-    let deleted = 0;
-    const wanted: IncomingMessage[] = [];
-    for (const message of incoming) {
-      if (this.deletedIds.has(message.id)) {
-        deleted++;
-        for (const a of message.attachments ?? []) await this.discard(a.file);
-        continue;
-      }
-      const attachments = [];
-      for (const a of message.attachments ?? []) {
-        if (this.deletedMedia.has(a.file.sha256)) await this.discard(a.file);
-        else attachments.push(a);
-      }
-      wanted.push(
-        attachments.length === (message.attachments?.length ?? 0)
-          ? message
-          : { ...message, attachments },
+    const wanted = incoming
+      .filter((m) => !this.deletedIds.has(m.id))
+      .map((m) =>
+        m.attachments?.some((a) => this.deletedMedia.has(a.file.sha256))
+          ? {
+              ...m,
+              attachments: m.attachments.filter((a) => !this.deletedMedia.has(a.file.sha256)),
+            }
+          : m,
       );
-    }
-    incoming = wanted;
+    const deleted = incoming.length - wanted.length;
     const folder = await this.chatFolder(chat);
-    if (incoming.length === 0) {
+    if (wanted.length === 0) {
       const exists = await stat(folder).then(
         () => true,
         () => false,
@@ -662,51 +740,50 @@ export class MessageLibrary {
     const mediaDir = join(folder, MEDIA_DIR);
     await mkdir(mediaDir, { recursive: true });
 
-    const existing = await this.readMessages(folder);
-    const byId = new Map(existing.map((m) => [m.id, m]));
+    const byId = new Map((await this.readMessages(folder)).map((m) => [m.id, m]));
     const mediaByHash = new Map<string, Attachment>();
-    for (const m of existing) for (const a of m.attachments ?? []) mediaByHash.set(a.sha256, a);
+    for (const m of byId.values())
+      for (const a of m.attachments ?? []) mediaByHash.set(a.sha256, a);
     const mediaNames = new Set(await readdir(mediaDir));
 
     let added = 0;
     let media = 0;
-    for (const message of incoming) {
-      const known = byId.has(message.id);
-      const attachments: Attachment[] = [];
+    for (const message of wanted) {
+      const old = byId.get(message.id);
+      // A known message stays as it is, unless the export it came from lacked its media.
+      if (old && !(old.omitted && message.attachments?.length)) continue;
+      const attachments: Attachment[] = [...(old?.attachments ?? [])];
       for (const a of message.attachments ?? []) {
-        const stored = mediaByHash.get(a.file.sha256);
-        if (stored || known) {
-          await this.discard(a.file);
-          if (stored) attachments.push(stored);
-          continue;
+        let stored = mediaByHash.get(a.file.sha256);
+        if (!stored) {
+          const name = uniqueName(safeName(a.name), mediaNames);
+          mediaNames.add(name);
+          await rename(a.file.path, join(mediaDir, name));
+          moved.add(a.file.path);
+          stored = {
+            file: `${MEDIA_DIR}/${name}`,
+            sha256: a.file.sha256,
+            size: a.file.size,
+            kind: a.kind,
+          };
+          mediaByHash.set(a.file.sha256, stored);
+          media++;
         }
-        const name = uniqueName(safeName(a.name), mediaNames);
-        mediaNames.add(name);
-        await rename(a.file.path, join(mediaDir, name));
-        const attachment: Attachment = {
-          file: `${MEDIA_DIR}/${name}`,
-          sha256: a.file.sha256,
-          size: a.file.size,
-          kind: a.kind,
-        };
-        mediaByHash.set(a.file.sha256, attachment);
-        attachments.push(attachment);
-        media++;
+        const sha256 = stored.sha256;
+        if (!attachments.some((x) => x.sha256 === sha256)) attachments.push(stored);
       }
-      if (known) continue;
       const { attachments: _staged, ...rest } = message;
-      const stored: Message = attachments.length > 0 ? { ...rest, attachments } : rest;
-      byId.set(stored.id, stored);
-      added++;
+      byId.set(message.id, attachments.length > 0 ? { ...rest, attachments } : rest);
+      if (!old) added++;
     }
 
-    const all = [...byId.values()].sort(sortMessages);
+    const all = sortMessages([...byId.values()]);
     await atomicWrite(
       join(folder, MESSAGES_FILE),
       all.map((m) => JSON.stringify(m)).join("\n") + (all.length > 0 ? "\n" : ""),
     );
     await this.writeChatInfo(folder, chat, sourceId);
-    return { folder, added, deleted, existing: incoming.length - added, media, total: all.length };
+    return { folder, added, deleted, existing: wanted.length - added, media, total: all.length };
   }
 
   private async writeChatInfo(folder: string, chat: ChatInfo, sourceId: string): Promise<void> {

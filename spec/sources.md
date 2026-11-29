@@ -18,9 +18,11 @@ every phone, whatever cloud it uses.
 iCloud). They are pull or push depending on where they run: in the browser extension they push,
 on the server they pull. They follow extra rules, see "Web sources" below.
 
-## Configuration
+## Configuration (planned)
 
-Sources are listed in the app's `allod.toml`, next to the layout:
+Today imports are started by hand: on the command line or on the website (by upload, or from
+the server's import folders), with their options there (`--album-prefix`, `--me`, …). Sources
+that run by themselves will be listed in the app's `allod.toml`, next to the layout:
 
 ```toml
 [[sources]]
@@ -44,7 +46,7 @@ albums = "keep"                  # keep the source's albums, or "ignore"
 Options every source has:
 
 - `albums`: `keep` (create the source's albums under `albums/`) or `ignore`.
-- `album_prefix`: put the source's albums in a folder, for example `"Google/"`.
+- `album_prefix`: put the source's albums in a folder, for example `"Google"`.
 - `deletes`: `ignore` (default) or `mirror`. Leaving a service must never lose data, so a delete
   at the source is not copied unless the user asks for it.
 
@@ -81,10 +83,11 @@ Each source keeps its progress in `.allod/sources/<id>/`: cursors, the ids it ha
 parts of an archive it has finished. It is a cache: if it is lost, the source reads everything
 again, and the hash check skips what is already there. Only time is lost.
 
-Credentials (OAuth refresh tokens, Apple session cookies, device tokens) are kept in the
-server's own state, encrypted, and never in the data folder, which users copy and back up freely.
+Credentials (OAuth refresh tokens, Apple session cookies, device tokens; none exist yet) will be
+kept in the server's configuration (`ALLOD_CONFIG`, apart from the data), never in a library. Secrets given for one import (a backup password, a database key) are kept in memory
+for that import only, never stored.
 
-## Push protocol
+## Push protocol (planned)
 
 For the phone app, the Mac helper, and anything else that sends data:
 
@@ -101,7 +104,7 @@ For the phone app, the Mac helper, and anything else that sends data:
 Webhook sources (Gmail's push notifications, later) use the same idea: the notification only says
 "something changed", and the source then pulls the changes.
 
-## Web sources
+## Web sources (planned)
 
 Some services have no API that gives a user their own data (Google Photos since March 2025,
 iCloud always). Takeout and similar exports get the history out; staying in step while the user
@@ -186,14 +189,14 @@ What the source must handle:
   or `.jpg` plus a `.mp4` or `.mov`.
 - Photos stored as "storage saver" are re-encoded; there is no original to get back.
 
-### `google-drive-takeout` (pull)
+### `google-drive-takeout` (pull, planned)
 
 A scheduled Takeout (every two months for a year) delivered to Google Drive. The source signs in
 with OAuth (`drive.readonly`, or `drive.file` if that suffices), waits for new Takeout parts,
 downloads them and runs them through `google-takeout`. Google counts the parts against the Drive
 quota, so the source can delete them after a successful intake if the user allows it.
 
-### `google-photos-web` (web source, extension)
+### `google-photos-web` (web source, extension, planned)
 
 Reads Google Photos through its website, for the time a user still uses it. It adds what Takeout
 can only give every two months and the phone app cannot give at all:
@@ -211,7 +214,7 @@ To verify against a Takeout of the same items before relying on it: whether web 
 the original bytes with all metadata (location in particular), and how Live Photos and edits
 come out.
 
-### `icloud-web` (web source)
+### `icloud-web` (web source, planned)
 
 A web source like `google-photos-web`. A first version can use the unofficial iCloud web API (as [icloudpd](https://github.com/icloud-photos-downloader/icloud_photos_downloader)
 uses). Needs the Apple ID password and a 2FA code on the website, Advanced Data Protection off
@@ -220,13 +223,13 @@ albums, Live Photos and edits. Good for a first copy; it may break when Apple ch
 Later it moves into the browser extension, which avoids keeping the Apple ID password and 2FA
 on the server.
 
-### `apple-photos` (push, Mac helper)
+### `apple-photos` (push, Mac helper, planned)
 
 A small Mac program that reads the Photos.app library through PhotoKit (or the library database,
 as osxphotos does) and pushes to the server. Needs "Download Originals" on that Mac. Reliable,
 with albums, pairs and edits.
 
-### `push` (the phone app)
+### `push` (the phone app, planned)
 
 The camera roll of the phone: PhotoKit on iOS (the whole iCloud library, with albums), MediaStore
 on Android. Comes with the phone app; the hard part is background upload on iOS.
@@ -324,7 +327,5 @@ Both need real backups to build and test against; the formats change with WhatsA
 
 ## Open points
 
-- Should the website be able to import an upload directly (dragging a Takeout zip into the
-  browser), or only a folder on the server?
 - Which browsers beyond Chrome and Firefox (Safari needs an Xcode project and the App Store)?
 - Exact wire format of the push API: plain JSON over HTTPS, versioned under `/api/v1/`?

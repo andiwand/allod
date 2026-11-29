@@ -120,6 +120,29 @@ describe("parsing exports", () => {
     expect(r.messages[1]?.time).toMatchObject({ hour: 0, minute: 5 });
   });
 
+  it("keeps ids when an iPhone export numbers its media differently", () => {
+    const line = (n: string) =>
+      `[01.05.24, 14:30:16] Anna: ${LRM}<attached: ${n}-PHOTO-2024-05-01-14-30-16.jpg>`;
+    const a = parseChat(line("00000012")).messages[0];
+    const b = parseChat(line("00000003")).messages[0];
+    expect(a?.attachments).toEqual(["00000012-PHOTO-2024-05-01-14-30-16.jpg"]);
+    expect(a?.id).toBe(b?.id);
+  });
+
+  it("keeps all lines of a system line that contains a colon", () => {
+    const r = parseChat(
+      [
+        "01.05.24, 14:30 - Anna changed the group description to: Rules",
+        "no spam",
+        "01.05.24, 14:31 - Ben: ok",
+      ].join("\n"),
+    );
+    expect(r.messages.map((m) => [m.sender, m.system, m.text])).toEqual([
+      [undefined, true, "Anna changed the group description to: Rules\nno spam"],
+      ["Ben", false, "ok"],
+    ]);
+  });
+
   it("says when day and month could be either", () => {
     expect(detectDateOrder([["01", "02", "24"]])).toEqual({ order: "dmy", guessed: true });
     expect(detectDateOrder([["2024", "02", "01"]])).toEqual({ order: "ymd", guessed: false });
@@ -210,5 +233,17 @@ describe("importing into the archive", () => {
     expect(messages[4]?.attachments).toBeUndefined();
     expect(messages[4]?.text).toBeUndefined();
     expect(await readFile(join(r.folder, "chat.toml"), "utf8")).toContain('kind = "group"');
+  });
+
+  it("finds a .txt document attached in a .zip, whatever the order", async () => {
+    const library = await archive("txt-attachment");
+    const path = await zip(join(work, "WhatsApp Chat - Dora.zip"), {
+      "notes.txt": "a document",
+      "_chat.txt": "[01.05.24, 14:30:16] Dora: \u200e<attached: notes.txt>",
+    });
+    const r = await importWhatsAppExport(library, path);
+    expect(r).toMatchObject({ title: "Dora", added: 1, media: 1, missingMedia: [] });
+    const [m] = await messagesOf(r.folder);
+    expect(m?.attachments?.[0]).toMatchObject({ file: "media/notes.txt", kind: "document" });
   });
 });

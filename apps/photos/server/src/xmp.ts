@@ -22,8 +22,13 @@ const NAMESPACES: Record<string, string> = {
   allod: ALLOD_NS,
 };
 
+// Control characters are not allowed in XML 1.0, not even as entities.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what we remove
+const NOT_XML = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g;
+
 function escapeXml(text: string): string {
   return text
+    .replace(NOT_XML, "")
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")

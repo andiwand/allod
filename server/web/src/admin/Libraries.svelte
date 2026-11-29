@@ -75,13 +75,14 @@ async function setMember(userId: number, role: "read" | "write" | null) {
 
 async function remove() {
   if (!removing) return;
+  formError = "";
   try {
     await del(`/api/admin/libraries/${removing.id}`);
     removing = null;
     await load();
     onChange();
   } catch (e) {
-    error = (e as Error).message;
+    formError = (e as Error).message;
   }
 }
 </script>
@@ -108,7 +109,7 @@ async function remove() {
       </div>
       <div class="acts">
         <button class="btn quiet small" onclick={() => { form = { app: l.app, name: l.name, path: l.path }; formError = ""; editing = l; }}>Edit</button>
-        <button class="icon-btn" onclick={() => (removing = l)} aria-label="Forget {l.name}"><Icon name="trash" size={18} /></button>
+        <button class="icon-btn" onclick={() => { formError = ""; removing = l; }} aria-label="Forget {l.name}"><Icon name="trash" size={18} /></button>
       </div>
     </article>
   {/each}
@@ -132,7 +133,7 @@ async function remove() {
 
 {#if editing}
   {@const lib = editing}
-  <Dialog open={true} title={lib.name} width={540}>
+  <Dialog bind:open={() => true, (v) => !v && (editing = null)} title={lib.name} width={540}>
     <form class="form" onsubmit={(e) => { e.preventDefault(); save(); }}>
       <label class="field"><span>Name</span><input class="input" bind:value={form.name} /></label>
       <label class="field"><span>Folder on the server</span><input class="input" bind:value={form.path} /><small>Moving the folder is up to you; this only tells Allod where it is.</small></label>
@@ -143,10 +144,10 @@ async function remove() {
       {#each lib.members as m (m.userId)}
         <div class="member">
           <span>{userName(m.userId)}</span>
-          <select class="select" value={m.role} onchange={(e) => setMember(m.userId, (e.currentTarget as HTMLSelectElement).value as "read" | "write")}>
+          <select class="select" value={m.role} aria-label="What {userName(m.userId)} can do" onchange={(e) => setMember(m.userId, (e.currentTarget as HTMLSelectElement).value as "read" | "write")}>
             <option value="read">can view</option><option value="write">can add and delete</option>
           </select>
-          <button class="icon-btn" onclick={() => setMember(m.userId, null)} aria-label="Remove"><Icon name="close" size={18} /></button>
+          <button class="icon-btn" onclick={() => setMember(m.userId, null)} aria-label="Remove {userName(m.userId)}"><Icon name="close" size={18} /></button>
         </div>
       {/each}
       <div class="member">
@@ -156,7 +157,7 @@ async function remove() {
             <option value={String(u.id)}>{u.displayName}</option>
           {/each}
         </select>
-        <select class="select" bind:value={addRole}><option value="read">can view</option><option value="write">can add and delete</option></select>
+        <select class="select" bind:value={addRole} aria-label="What they can do"><option value="read">can view</option><option value="write">can add and delete</option></select>
         <button class="btn small" disabled={!addUser} onclick={() => setMember(Number(addUser), addRole)}>Add</button>
       </div>
     </div>
@@ -165,8 +166,9 @@ async function remove() {
   </Dialog>
 {/if}
 
-<Dialog open={removing !== null} title="Forget {removing?.name}?" width={440}>
+<Dialog bind:open={() => removing !== null, (v) => !v && (removing = null)} title="Forget {removing?.name}?" width={440}>
   <p>Allod stops showing this library. The folder and every file in it stay on the server, untouched; add it again any time.</p>
+  {#if formError}<p class="error-box">{formError}</p>{/if}
   {#snippet actions()}
     <button class="btn ghost" onclick={() => (removing = null)}>Cancel</button>
     <button class="btn danger" onclick={remove}>Forget library</button>

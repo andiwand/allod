@@ -15,12 +15,18 @@ let setupNeeded = $state(false);
 let libraries: Library[] = $state([]);
 let usedBytes = $state(0);
 let account = $state(false);
+let bootError = $state("");
 
 async function load() {
-  const session = await get<{ user: User | null; setupNeeded: boolean }>("/api/session");
-  setupNeeded = session.setupNeeded;
-  user = session.user;
-  if (user) await refreshMe();
+  bootError = "";
+  try {
+    const session = await get<{ user: User | null; setupNeeded: boolean }>("/api/session");
+    setupNeeded = session.setupNeeded;
+    if (session.user) await refreshMe();
+    else user = null;
+  } catch (e) {
+    bootError = (e as Error).message;
+  }
 }
 
 async function refreshMe() {
@@ -31,13 +37,17 @@ async function refreshMe() {
 }
 
 load();
-onUnauthorized(() => {
-  user = null;
-});
+$effect(() =>
+  onUnauthorized(() => {
+    user = null;
+    account = false;
+  }),
+);
 
 async function signOut() {
   await post("/api/logout").catch(() => {});
   user = null;
+  account = false;
   route.go("/", true);
 }
 
@@ -50,10 +60,13 @@ function pick(list: Library[], id: string | undefined): Library | undefined {
   return list.find((l) => String(l.id) === id) ?? list[0];
 }
 
-const nav = $derived([
+const nav = [
   { id: "photos", label: "Photos", mark: "/brand/apps/photos.svg", to: "/photos" },
   { id: "messages", label: "Messages", mark: "/brand/apps/messages.svg", to: "/messages" },
-]);
+];
+const PHOTO_VIEWS = ["albums", "undated", "received", "album"] as const;
+const photoView = $derived(PHOTO_VIEWS.find((v) => v === parts[2]) ?? ("timeline" as const));
+const adminTab = $derived(parts[1] ?? "users");
 
 $effect(() => {
   const titles: Record<string, string> = {
@@ -67,7 +80,16 @@ $effect(() => {
 </script>
 
 {#if user === undefined}
-  <div class="boot"><img src="/brand/allod.svg" alt="" width="56" height="56" /></div>
+  <div class="boot">
+    {#if bootError}
+      <div class="boot-error">
+        <p class="error-box">{bootError}</p>
+        <button class="btn" onclick={load}>Try again</button>
+      </div>
+    {:else}
+      <img src="/brand/allod.svg" alt="Loading Allod" width="56" height="56" />
+    {/if}
+  </div>
 {:else if user === null}
   <SignIn {setupNeeded} onDone={load} />
 {:else}
@@ -111,15 +133,15 @@ $effect(() => {
       </div>
     </aside>
 
-    <main class="main" class:flush={section === "messages"}>
+    <main class="main">
       {#if section === "photos"}
         {@const lib = pick(photoLibs, parts[1])}
         {#if lib}
           <Photos
             libraries={photoLibs}
             library={lib}
-            view={(parts[2] as "albums" | "undated" | "received" | "album" | undefined) ?? "timeline"}
-            album={parts[2] === "album" ? parts.slice(3).join("/") : undefined}
+            view={photoView}
+            album={photoView === "album" ? parts.slice(3).join("/") : undefined}
             navigate={route.go}
           />
         {:else}
@@ -139,19 +161,19 @@ $effect(() => {
           <p class="none">You have no Messages archive. Ask an admin to give you one.</p>
         {/if}
       {:else if section === "import"}
-        <Import {user} {libraries} params={route.params} onImported={refreshMe} />
+        <Import {libraries} params={route.params} onImported={refreshMe} />
       {:else if section === "admin" && user.isAdmin}
         <div class="admin">
           <header>
             <h1 class="title">Admin</h1>
             <div class="tabs" role="tablist">
-              <button role="tab" aria-selected={parts[1] === "users"} onclick={() => route.go("/admin/users")}><Icon name="users" size={16} /> Users</button>
-              <button role="tab" aria-selected={parts[1] === "libraries"} onclick={() => route.go("/admin/libraries")}><Icon name="library" size={16} /> Libraries</button>
-              <button role="tab" aria-selected={parts[1] === "server"} onclick={() => route.go("/admin/server")}><Icon name="server" size={16} /> Server</button>
+              <button role="tab" aria-selected={adminTab === "users"} onclick={() => route.go("/admin/users")}><Icon name="users" size={16} /> Users</button>
+              <button role="tab" aria-selected={adminTab === "libraries"} onclick={() => route.go("/admin/libraries")}><Icon name="library" size={16} /> Libraries</button>
+              <button role="tab" aria-selected={adminTab === "server"} onclick={() => route.go("/admin/server")}><Icon name="server" size={16} /> Server</button>
             </div>
           </header>
-          {#if parts[1] === "libraries"}<Libraries onChange={refreshMe} />
-          {:else if parts[1] === "server"}<Server />
+          {#if adminTab === "libraries"}<Libraries onChange={refreshMe} />
+          {:else if adminTab === "server"}<Server />
           {:else}<Users me={user} onChange={refreshMe} />{/if}
         </div>
       {:else}
@@ -179,6 +201,12 @@ $effect(() => {
     min-height: 100dvh;
     display: grid;
     place-items: center;
+  }
+  .boot-error {
+    display: grid;
+    gap: 14px;
+    justify-items: center;
+    padding: 24px;
   }
   .boot img {
     animation: breathe 1.6s ease-in-out infinite;
@@ -337,7 +365,7 @@ $effect(() => {
   @media (max-width: 820px) {
     .shell {
       grid-template-columns: 1fr;
-      padding-bottom: 64px;
+      padding-bottom: calc(64px + env(safe-area-inset-bottom));
     }
     .side {
       display: none;

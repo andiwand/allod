@@ -1,6 +1,7 @@
 <script lang="ts">
 import {
   bytes,
+  count,
   del,
   formatDateTime,
   get,
@@ -9,9 +10,9 @@ import {
   plural,
   post,
   qs,
-  type User,
 } from "@allod/web-ui";
-import { type UploadInfo, upload } from "./upload.ts";
+import { untrack } from "svelte";
+import { createUpload, type UploadInfo, upload } from "./upload.ts";
 
 interface Kind {
   id: string;
@@ -51,11 +52,10 @@ interface Pending {
 }
 
 let {
-  user,
   libraries,
   params,
   onImported,
-}: { user: User; libraries: Library[]; params: URLSearchParams; onImported: () => void } = $props();
+}: { libraries: Library[]; params: URLSearchParams; onImported: () => void } = $props();
 
 let kinds: Kind[] = $state([]);
 let canBrowse = $state(false);
@@ -75,12 +75,14 @@ let picked: string[] = $state([]);
 
 const kind = $derived(kinds.find((k) => k.id === kindId));
 const targets = $derived(libraries.filter((l) => l.app === kind?.app && l.role !== "read"));
-const uploading = $derived(pending.some((p) => !p.done && !p.error));
+const uploading = $derived(pending.some((p) => p.file && !p.done && !p.error));
+const uploaded = $derived(pending.filter((p) => p.done && p.info));
 const ready = $derived(
-  !!kind &&
-    !!libraryId &&
-    (from === "upload" ? pending.length > 0 && pending.every((p) => p.done) : picked.length > 0),
+  !!kind && !!libraryId && (from === "upload" ? uploaded.length > 0 : picked.length > 0),
 );
+const active = $derived(jobs.some((j) => j.status === "queued" || j.status === "running"));
+/** Uploads in flight, so removing one (or leaving the page) stops it. */
+const controllers = new Map<string, AbortController>();
 
 async function init() {
   const res = await get<{ kinds: Kind[]; canBrowse: boolean }>("/api/imports/kinds");
@@ -102,22 +104,31 @@ async function init() {
 init().catch((e) => (error = (e as Error).message));
 
 $effect(() => {
+  // Keep the chosen library while it fits the kind; else the one asked for, or the first.
   const wanted = Number(params.get("library"));
+  const chosen = untrack(() => libraryId);
+  if (targets.some((l) => l.id === chosen)) return;
   libraryId = targets.find((l) => l.id === wanted)?.id ?? targets[0]?.id ?? 0;
 });
 
+let seen = false;
 async function refreshJobs() {
+  const done = (list: Job[]) => list.filter((j) => j.status === "done").length;
+  const before = done(jobs);
   jobs = (await get<{ jobs: Job[] }>("/api/jobs")).jobs;
+  // An import that finished changes what the libraries hold.
+  if (seen && done(jobs) > before) onImported();
+  seen = true;
 }
 
 $effect(() => {
-  if (!jobs.some((j) => j.status === "queued" || j.status === "running")) return;
-  const t = setInterval(async () => {
-    const before = jobs.filter((j) => j.status === "done").length;
-    await refreshJobs().catch(() => {});
-    if (jobs.filter((j) => j.status === "done").length > before) onImported();
-  }, 1500);
+  if (!active) return;
+  const t = setInterval(() => refreshJobs().catch(() => {}), 1500);
   return () => clearInterval(t);
+});
+
+$effect(() => () => {
+  for (const c of controllers.values()) c.abort();
 });
 
 async function add(files: FileList | File[]) {
@@ -142,21 +153,34 @@ async function add(files: FileList | File[]) {
 }
 
 async function run(item: Pending) {
-  if (!item.file) return;
+  const file = item.file;
+  if (!file) return;
   const update = (patch: Partial<Pending>) => {
     pending = pending.map((p) => (p.key === item.key ? { ...p, ...patch } : p));
   };
+  const controller = new AbortController();
+  controllers.set(item.key, controller);
+  update({ error: undefined });
   try {
-    const info = await upload(item.file, (received) => update({ received }), undefined, item.info);
+    // Keep the upload's id as soon as it exists, so a retry goes on with it.
+    let info = item.info;
+    if (!info) {
+      info = await createUpload(file);
+      update({ info });
+    }
+    info = await upload(file, info, (received) => update({ received }), controller.signal);
     update({ info, received: info.received, done: true });
   } catch (e) {
-    update({ error: (e as Error).message });
+    if ((e as Error).name !== "AbortError") update({ error: (e as Error).message });
+  } finally {
+    controllers.delete(item.key);
   }
 }
 
 async function remove(item: Pending) {
-  if (item.info) await del(`/api/uploads/${item.info.id}`).catch(() => {});
+  controllers.get(item.key)?.abort();
   pending = pending.filter((p) => p.key !== item.key);
+  if (item.info) await del(`/api/uploads/${encodeURIComponent(item.info.id)}`).catch(() => {});
 }
 
 async function browse(path: string | null) {
@@ -174,12 +198,13 @@ async function browse(path: string | null) {
 }
 
 let browsed = false;
-$effect(() => {
-  if (from === "server" && !browsed) {
+function fromServer() {
+  from = "server";
+  if (!browsed) {
     browsed = true;
     browse(null);
   }
-});
+}
 
 function togglePick(path: string) {
   picked = picked.includes(path) ? picked.filter((p) => p !== path) : [...picked, path];
@@ -194,12 +219,13 @@ async function start() {
       libraryId,
       kind: kind.id,
       ...(from === "upload"
-        ? { uploads: pending.map((p) => p.info?.id).filter(Boolean) }
+        ? { uploads: uploaded.flatMap((p) => (p.info ? [p.info.id] : [])) }
         : { paths: picked }),
       options,
     });
-    pending = [];
-    picked = [];
+    // Unfinished uploads stay, to be resumed or removed.
+    if (from === "upload") pending = pending.filter((p) => !p.done);
+    else picked = [];
     await refreshJobs();
   } catch (e) {
     error = (e as Error).message;
@@ -217,9 +243,13 @@ const percent = (j: Job) =>
 const facts = (s: Record<string, unknown>) =>
   Object.entries(s)
     .filter(([k, v]) => typeof v === "number" && v > 0 && !["parts", "mediaFiles"].includes(k))
-    .map(
-      ([k, v]) => `${(v as number).toLocaleString()} ${k.replace(/([A-Z])/g, " $1").toLowerCase()}`,
-    );
+    .map(([k, v]) => `${count(v as number)} ${k.replace(/([A-Z])/g, " $1").toLowerCase()}`);
+const STATUS: Record<Job["status"], string> = {
+  queued: "waiting",
+  running: "running",
+  done: "done",
+  failed: "failed",
+};
 </script>
 
 <div class="page">
@@ -267,7 +297,7 @@ const facts = (s: Record<string, unknown>) =>
       {#if canBrowse}
         <div class="tabs" role="tablist">
           <button role="tab" aria-selected={from === "upload"} onclick={() => (from = "upload")}><Icon name="upload" size={16} /> Upload</button>
-          <button role="tab" aria-selected={from === "server"} onclick={() => (from = "server")}><Icon name="server" size={16} /> From the server</button>
+          <button role="tab" aria-selected={from === "server"} onclick={fromServer}><Icon name="server" size={16} /> From the server</button>
         </div>
       {/if}
 
@@ -279,7 +309,7 @@ const facts = (s: Record<string, unknown>) =>
           ondragleave={() => (dragging = false)}
           ondrop={(e) => { e.preventDefault(); dragging = false; if (e.dataTransfer?.files) add(e.dataTransfer.files); }}
         >
-          <input type="file" multiple accept={kind.accept} onchange={(e) => { const f = (e.currentTarget as HTMLInputElement).files; if (f) add(f); (e.currentTarget as HTMLInputElement).value = ""; }} />
+          <input class="sr-only" type="file" multiple accept={kind.accept} onchange={(e) => { const f = (e.currentTarget as HTMLInputElement).files; if (f) add(f); (e.currentTarget as HTMLInputElement).value = ""; }} />
           <Icon name="upload" size={30} />
           <strong>Drop files here, or choose them</strong>
           <small>{kind.hint} Big files upload in pieces and resume if the connection drops.</small>
@@ -297,10 +327,10 @@ const facts = (s: Record<string, unknown>) =>
                     {:else if !p.file}{bytes(p.received)} of {bytes(p.size)} · choose the file again to resume
                     {:else}{bytes(p.received)} of {bytes(p.size)}{/if}
                   </small>
-                  {#if !p.done}<div class="bar"><i style:width="{(p.received / p.size) * 100}%"></i></div>{/if}
+                  {#if !p.done}<div class="bar"><i style:width="{p.size ? (p.received / p.size) * 100 : 0}%"></i></div>{/if}
                 </span>
                 {#if p.error && p.file}<button class="btn quiet small" onclick={() => run(p)}>Retry</button>{/if}
-                <button class="icon-btn" onclick={() => remove(p)} aria-label="Remove"><Icon name="close" size={18} /></button>
+                <button class="icon-btn" onclick={() => remove(p)} aria-label="Remove {p.name}"><Icon name="close" size={18} /></button>
               </li>
             {/each}
           </ul>
@@ -321,7 +351,7 @@ const facts = (s: Record<string, unknown>) =>
             {:else}
               {#each entries as e (e.path)}
                 <li>
-                  <label class="check"><input type="checkbox" checked={picked.includes(e.path)} onchange={() => togglePick(e.path)} /></label>
+                  <label class="check"><input type="checkbox" checked={picked.includes(e.path)} onchange={() => togglePick(e.path)} aria-label="Import {e.name}" /></label>
                   {#if e.dir}
                     <button class="entry" onclick={() => browse(e.path)}><Icon name="folder" /> <span>{e.name}</span></button>
                   {:else}
@@ -354,7 +384,7 @@ const facts = (s: Record<string, unknown>) =>
           <li class="job card">
             <div class="jhead">
               <strong>{kindName(j.kind)}</strong>
-              <span class="chip" class:good={j.status === "done"} class:bad={j.status === "failed"} class:accent={j.status === "running"}>{j.status}</span>
+              <span class="chip" class:good={j.status === "done"} class:bad={j.status === "failed"} class:accent={j.status === "running"}>{STATUS[j.status] ?? j.status}</span>
               <small>into {libName(j.libraryId)} · {formatDateTime(j.createdAt)}</small>
             </div>
             <small class="inputs">{j.inputs.join(", ")}</small>
@@ -466,8 +496,10 @@ const facts = (s: Record<string, unknown>) =>
     border-color: var(--accent);
     background: var(--accent-soft);
   }
-  .drop input {
-    display: none;
+  .drop:focus-within {
+    border-color: var(--accent);
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .files,
   .jobs,

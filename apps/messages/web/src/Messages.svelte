@@ -1,5 +1,6 @@
 <script lang="ts">
 import { Avatar, count, del, Empty, formatWhen, get, Icon, type Library, qs } from "@allod/web-ui";
+import { untrack } from "svelte";
 import ChatView from "./ChatView.svelte";
 import { type ChatSummary, type Conversation, type SearchHit, service } from "./services.ts";
 
@@ -27,13 +28,16 @@ let filter: string[] = $state([]);
 let query = $state("");
 let hits: SearchHit[] | undefined = $state();
 let searching = $state(false);
-let timer: ReturnType<typeof setTimeout> | undefined;
+let searchError = $state("");
 
 async function refresh() {
+  const id = library.id;
   try {
     const res = await get<{ chats: ChatSummary[]; conversations: Conversation[] }>(
-      `/api/messages/${library.id}/chats`,
+      `/api/messages/${id}/chats`,
     );
+    // A quick switch to another archive: the older answer must not win.
+    if (id !== library.id) return;
     chats = res.chats;
     conversations = res.conversations;
     // A conversation that was split or linked: follow the chats it now has.
@@ -43,32 +47,43 @@ async function refresh() {
     }
     error = "";
   } catch (e) {
-    error = (e as Error).message;
+    if (id === library.id) error = (e as Error).message;
   }
 }
 
 $effect(() => {
   void library.id;
   chats = undefined;
-  refresh();
+  conversations = [];
+  untrack(refresh);
 });
 
 $effect(() => {
+  // Searches as you type, after a short pause; only the newest answer counts.
   const q = query.trim();
-  clearTimeout(timer);
+  const id = library.id;
+  searchError = "";
   if (q.length < 2) {
     hits = undefined;
+    searching = false;
     return;
   }
-  timer = setTimeout(async () => {
-    searching = true;
+  let stale = false;
+  searching = true;
+  const timer = setTimeout(async () => {
     try {
-      hits = (await get<{ hits: SearchHit[] }>(`/api/messages/${library.id}/search${qs({ q })}`))
-        .hits;
+      const res = await get<{ hits: SearchHit[] }>(`/api/messages/${id}/search${qs({ q })}`);
+      if (!stale) hits = res.hits;
+    } catch (e) {
+      if (!stale) searchError = (e as Error).message;
     } finally {
-      searching = false;
+      if (!stale) searching = false;
     }
   }, 250);
+  return () => {
+    stale = true;
+    clearTimeout(timer);
+  };
 });
 
 const byFolder = $derived(new Map((chats ?? []).map((c) => [c.folder, c])));
@@ -116,15 +131,19 @@ function toggleFilter(s: string) {
   filter = filter.includes(s) ? filter.filter((x) => x !== s) : [...filter, s];
 }
 
-function mark(text: string, q: string): string {
-  const esc = (s: string) => s.replace(/[&<>"]/g, (ch) => `&#${ch.charCodeAt(0)};`);
+/** The text cut into pieces, with the searched words marked; rendered as text, never HTML. */
+function marked(text: string, q: string): { text: string; hit: boolean }[] {
   const words = q
     .trim()
     .split(/\s+/)
     .filter(Boolean)
     .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  if (words.length === 0) return esc(text);
-  return esc(text).replace(new RegExp(`(${words.map(esc).join("|")})`, "gi"), "<mark>$1</mark>");
+  if (words.length === 0) return [{ text, hit: false }];
+  // With one capture group, split puts the matches at the odd places.
+  return text
+    .split(new RegExp(`(${words.join("|")})`, "giu"))
+    .map((part, i) => ({ text: part, hit: i % 2 === 1 }))
+    .filter((p) => p.text !== "");
 }
 
 async function deleteConversation(sources: ChatSummary[]) {
@@ -152,12 +171,12 @@ async function deleteConversation(sources: ChatSummary[]) {
       </div>
       <label class="search">
         <Icon name="search" size={18} />
-        <input placeholder="Search all chats" bind:value={query} aria-label="Search all chats" />
-        {#if query}<button class="icon-btn" onclick={() => (query = "")} aria-label="Clear"><Icon name="close" size={16} /></button>{/if}
+        <input placeholder="Search all chats" bind:value={query} aria-label="Search all chats" onkeydown={(e) => e.key === "Escape" && (query = "")} />
+        {#if query}<button class="icon-btn" onclick={() => (query = "")} aria-label="Clear the search"><Icon name="close" size={16} /></button>{/if}
       </label>
       {#if services.length > 1 && !hits}
-        <div class="filters" aria-label="Services">
-          <button class="chip" class:on={filter.length === 0} onclick={() => (filter = [])}>All</button>
+        <div class="filters" role="group" aria-label="Services">
+          <button class="chip" class:on={filter.length === 0} aria-pressed={filter.length === 0} onclick={() => (filter = [])}>All</button>
           {#each services as s (s)}
             <button class="chip" class:on={filter.includes(s)} aria-pressed={filter.includes(s)} style:--c={service(s).color} onclick={() => toggleFilter(s)}>
               <i></i>{service(s).name}
@@ -169,14 +188,15 @@ async function deleteConversation(sources: ChatSummary[]) {
 
     <div class="items">
       {#if error}<p class="error-box">{error}</p>{/if}
+      {#if searchError}<p class="error-box">{searchError}</p>{/if}
       {#if hits}
-        <p class="meta">{searching ? "Searching…" : `${count(hits.length)}${hits.length === 100 ? "+" : ""} messages`}</p>
+        <p class="meta" aria-live="polite">{searching ? "Searching…" : hits.length === 0 ? "No messages found" : `${count(hits.length)}${hits.length === 100 ? "+" : ""} ${hits.length === 1 ? "message" : "messages"}`}</p>
         {#each hits as h (h.folder + h.message.id)}
           <button class="item hit" onclick={() => show(conversationOf(h.folder), h.message.time)}>
             <Avatar name={h.title} size={40} />
             <span class="body">
               <span class="top"><strong>{h.title}</strong><time>{formatWhen(h.message.time)}</time></span>
-              <span class="snippet">{#if h.message.sender}<b>{h.message.sender}:</b> {/if}{@html mark(h.message.text ?? "", query)}</span>
+              <span class="snippet">{#if h.message.sender}<b>{h.message.sender}:</b>{" "}{/if}{#each marked(h.message.text ?? "", query) as part, i (i)}{#if part.hit}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}</span>
             </span>
           </button>
         {/each}
@@ -388,7 +408,7 @@ async function deleteConversation(sources: ChatSummary[]) {
     line-clamp: 2;
     -webkit-box-orient: vertical;
   }
-  .snippet :global(mark) {
+  .snippet mark {
     background: var(--accent-soft);
     color: var(--accent);
     border-radius: 3px;
@@ -425,7 +445,7 @@ async function deleteConversation(sources: ChatSummary[]) {
   @media (max-width: 820px) {
     .messages {
       grid-template-columns: 1fr;
-      height: calc(100dvh - 64px);
+      height: calc(100dvh - 64px - env(safe-area-inset-bottom));
     }
     .has-chat .list {
       display: none;

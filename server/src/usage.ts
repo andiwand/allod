@@ -58,18 +58,25 @@ export class UsageCache {
     if (hit && Date.now() - hit.at < this.ttlMs) return hit.bytes;
     const running = this.pending.get(key);
     if (running) return running;
-    const promise = folderBytes(folders)
-      .then((bytes) => {
+    const promise: Promise<number> = folderBytes(folders).then((bytes) => {
+      // Keep it only if nothing changed meanwhile (an invalidate drops the pending walk).
+      if (this.pending.get(key) === promise) {
         this.values.set(key, { bytes, at: Date.now() });
-        return bytes;
-      })
-      .finally(() => this.pending.delete(key));
+        this.pending.delete(key);
+      }
+      return bytes;
+    });
     this.pending.set(key, promise);
     return promise;
   }
 
   invalidate(key?: string): void {
-    if (key === undefined) this.values.clear();
-    else this.values.delete(key);
+    if (key === undefined) {
+      this.values.clear();
+      this.pending.clear();
+    } else {
+      this.values.delete(key);
+      this.pending.delete(key);
+    }
   }
 }

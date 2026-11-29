@@ -8,13 +8,14 @@ for sync and sharing.</p>
 
 ---
 
-> Allod is early. The first thing that works is importing a Google Photos Takeout into a
-> clean, open photo library (see below). The plan is in [PLAN.md](PLAN.md). The name may change.
+> Allod is early. What works today: importing a Google Photos Takeout into a clean, open photo
+> library; archiving chats from WhatsApp, Telegram, Signal and Threema; and a server with a web
+> app for both, ready for Docker. The plan is in [PLAN.md](PLAN.md). The name may change.
 
 An *allod* (allodium) was land held outright, owned in full. Allod applies that idea to your
 data. It gives you the everyday services you rely on, but:
 
-- **Local first.** Every app works fully on one device, offline, with no account. Your data is
+- **Local first.** Every app works on one device, offline. Your data is
   plain files in a folder, in open formats (`.ics`, `.vcf`, `.eml`, Markdown, JPEG, …). To back up,
   copy the folder. To move to a new device, move the folder.
 - **Cloud optional.** The same apps can sync through a server: one you host yourself, or maybe
@@ -23,7 +24,7 @@ data. It gives you the everyday services you rely on, but:
 - **One app at a time.** Each app stands alone. If you only want the calendar, install only the
   calendar. Nothing else is needed.
 - **Standards at the edges.** Wherever a standard protocol exists (CalDAV, CardDAV, IMAP,
-  WebDAV), Allod speaks it, so other clients and services keep working with your data.
+  WebDAV), Allod will speak it, so other clients and services keep working with your data.
 
 | App       | What it is                                                       |
 | --------- | ---------------------------------------------------------------- |
@@ -40,11 +41,13 @@ data. It gives you the everyday services you rely on, but:
 1. Request a Takeout at [takeout.google.com](https://takeout.google.com): "Deselect all", then
    only **Google Photos**, `.zip` or `.tgz`, 50 GB parts. Download all parts when Google's email
    arrives.
-2. Import them into a library (any folder; it is created if needed):
+2. Import them into a library (any folder; it is created if needed). You need Node 24 or
+   later (and Perl on Linux, for exiftool):
 
    ```sh
-   corepack pnpm install
-   corepack pnpm allod photos import google-takeout ~/Downloads/takeout-*.zip --library ~/Photos
+   git clone https://github.com/andiwand/allod && cd allod
+   corepack enable && pnpm install
+   pnpm allod photos import google-takeout ~/Downloads/takeout-*.zip --library ~/Photos
    ```
 
 What you get:
@@ -74,18 +77,18 @@ In WhatsApp, open a chat → Export chat → Include media, and save the `.zip` 
 `.txt` with its files (Android). Then:
 
 ```sh
-corepack pnpm allod messages import whatsapp ~/Downloads/WhatsApp\ Chat*.zip --library ~/Messages --me "Your Name"
+pnpm allod messages import whatsapp ~/Downloads/WhatsApp\ Chat*.zip --library ~/Messages --me "Your Name"
 ```
 
 Telegram, Signal and Threema work the same way:
 
 ```sh
-corepack pnpm allod messages import telegram ~/Downloads/Telegram\ Desktop/DataExport_* --library ~/Messages
-corepack pnpm allod messages import signal --library ~/Messages          # reads Signal Desktop on this computer
-corepack pnpm allod messages import threema threema-backup.zip --password … --me "Your Name" --library ~/Messages
+pnpm allod messages import telegram ~/Downloads/Telegram\ Desktop/DataExport_* --library ~/Messages
+pnpm allod messages import signal --library ~/Messages          # reads Signal Desktop on this computer
+pnpm allod messages import threema threema-backup.zip --password … --me "Your Name" --library ~/Messages
 ```
 
-Each chat becomes a folder: `whatsapp/<chat>/messages.jsonl` (one message per line),
+Each chat becomes a folder: `<service>/<chat>/messages.jsonl` (one message per line),
 `media/` with the photos, videos and voice messages, and `chat.toml`. Importing a newer
 export of the same chat adds only what is new.
 
@@ -95,12 +98,16 @@ export of the same chat adds only what is new.
 a viewer that shows where each photo came from; your chats from every service, one
 conversation even when it spans WhatsApp and Signal; imports by upload or from the server's
 folders; users, quotas and shared libraries for admins. The first visit asks for a setup code
-the server prints in its log.
+the server prints in its log. The web app needs the server and an account, even on one
+computer; the files stay usable without either.
 
 ```sh
-corepack pnpm install && corepack pnpm build    # builds the web app once
-corepack pnpm allod serve --data ~/allod-data   # then open http://localhost:8080
+pnpm build                              # builds the web app once
+pnpm allod serve --data ~/allod/data    # then open http://localhost:8080; accounts go to ~/allod/config
 ```
+
+Video previews need `ffmpeg`, iPhone photos (HEIC) `heif-convert` (or `sips` on a Mac); the
+Docker image has both.
 
 ## Run the server with Docker
 
@@ -108,19 +115,40 @@ One image holds the server and the importers: `ghcr.io/andiwand/allod` (amd64 an
 With [`compose.yaml`](compose.yaml):
 
 ```sh
-mkdir -p data import && sudo chown 1000:1000 data   # the container runs as uid 1000
+mkdir -p data config import && sudo chown 1000:1000 data config   # the container runs as uid 1000
 docker compose up -d                                 # the web app on http://<server>:8080
 docker compose logs allod | grep code                # the setup code for the first admin
-cp ~/Downloads/takeout-*.zip import/
-docker compose run --rm allod photos import google-takeout /import --library /data/photos
+cp ~/Downloads/takeout-*.zip import/                 # then Import → From the server, as admin
 ```
 
-Everything Allod keeps is in `data/`: each user's libraries as plain files under
-`data/users/<name>/`, accounts and jobs in `data/.allod-server/`. Set `TZ` in `compose.yaml` to
-your time zone before the first import: a new library reads photo times without a zone in it.
-Files in `import/` can be imported from the web app by admins.
+- **Your data** is in `data/users/<name>/`, as plain files; shared libraries wherever an admin
+  puts them. Copy it, move it, hand it on.
+- **The server's configuration** (accounts with password hashes, sessions, import jobs,
+  settings) is in `config/`, kept apart. Back it up too, but don't hand it on.
+- **Backups** must keep hard links (albums): rsync `-H`, restic, Borg and Time Machine do.
+- **Time zone:** set `TZ` in `compose.yaml` before the first import. New libraries read photo
+  and WhatsApp times without a zone in it.
+- **Import folders:** `import/` is offered to admins in the web app. Admin → Server can change
+  the list; once saved there, it replaces `ALLOD_IMPORT`.
+- **HTTPS:** the server speaks plain HTTP. Beyond your home network, put it behind a reverse
+  proxy that terminates TLS, for example Caddy:
+
+  ```
+  photos.example.org {
+      reverse_proxy localhost:8080
+  }
+  ```
+
+  Caddy sends `X-Forwarded-Proto`, so sign-in cookies are marked secure. Set
+  `ALLOD_TRUST_PROXY: "1"` in `compose.yaml` so the login throttle sees each client's address,
+  not the proxy's. Allow large request bodies if your proxy limits them (uploads come in 8 MB
+  pieces).
 
 ## Development
 
-Node 24+, pnpm via corepack. `corepack pnpm test`, `corepack pnpm check`. See
+Node 24+, pnpm via `corepack enable`. `pnpm test`, `pnpm check`, `pnpm build`. See
 [AGENTS.md](AGENTS.md) for the conventions and [spec/](spec/) for the formats.
+
+## Licence
+
+[MIT](LICENSE).

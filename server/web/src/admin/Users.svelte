@@ -1,5 +1,16 @@
 <script lang="ts">
-import { Avatar, bytes, Dialog, del, get, Icon, patch, post, type User } from "@allod/web-ui";
+import {
+  Avatar,
+  bytes,
+  Dialog,
+  del,
+  get,
+  Icon,
+  patch,
+  plural,
+  post,
+  type User,
+} from "@allod/web-ui";
 
 type Row = User & { usedBytes: number };
 
@@ -15,7 +26,8 @@ let form = $state({
   displayName: "",
   password: "",
   isAdmin: false,
-  quotaGb: "",
+  /** A number input binds a number, or null when empty. */
+  quotaGb: null as number | null,
   disabled: false,
   photosPath: "",
   messagesPath: "",
@@ -32,8 +44,9 @@ async function load() {
 }
 load();
 
-const toBytes = (gb: string) => (gb.trim() === "" ? null : Math.round(Number(gb) * 1e9));
-const toGb = (b: number | null) => (b === null ? "" : String(+(b / 1e9).toFixed(2)));
+const toBytes = (gb: number | null) =>
+  gb === null || Number.isNaN(gb) ? null : Math.round(gb * 1e9);
+const toGb = (b: number | null) => (b === null ? null : +(b / 1e9).toFixed(2));
 
 function openNew() {
   form = {
@@ -41,7 +54,7 @@ function openNew() {
     displayName: "",
     password: "",
     isAdmin: false,
-    quotaGb: "",
+    quotaGb: null,
     disabled: false,
     photosPath: "",
     messagesPath: "",
@@ -101,20 +114,25 @@ async function save() {
 
 async function remove() {
   if (!removing) return;
+  formError = "";
   try {
     await del(`/api/admin/users/${removing.id}`);
     removing = null;
     await load();
   } catch (e) {
-    error = (e as Error).message;
+    formError = (e as Error).message;
   }
 }
 
-let dialogOpen = $derived(creating || editing !== null);
+const dialogOpen = $derived(creating || editing !== null);
+function closeForm() {
+  creating = false;
+  editing = null;
+}
 </script>
 
 <div class="bar-top">
-  <p class="muted">{users.length} {users.length === 1 ? "account" : "accounts"}. Each has its own Photos and Messages library.</p>
+  <p class="muted">{plural(users.length, "account")}. Each has its own Photos and Messages library.</p>
   <button class="btn" onclick={openNew}><Icon name="plus" size={18} /> New user</button>
 </div>
 {#if error}<p class="error-box">{error}</p>{/if}
@@ -145,7 +163,7 @@ let dialogOpen = $derived(creating || editing !== null);
           </td>
           <td class="actions">
             <button class="btn quiet small" onclick={() => openEdit(u)}>Edit</button>
-            {#if u.id !== me.id}<button class="icon-btn" onclick={() => (removing = u)} aria-label="Delete {u.username}"><Icon name="trash" size={18} /></button>{/if}
+            {#if u.id !== me.id}<button class="icon-btn" onclick={() => { formError = ""; removing = u; }} aria-label="Delete {u.username}"><Icon name="trash" size={18} /></button>{/if}
           </td>
         </tr>
       {/each}
@@ -154,7 +172,7 @@ let dialogOpen = $derived(creating || editing !== null);
 </div>
 
 <Dialog
-  open={dialogOpen}
+  bind:open={() => dialogOpen, (v) => !v && closeForm()}
   title={creating ? "New user" : `Edit ${editing?.displayName ?? ""}`}
   width={520}
 >
@@ -182,13 +200,14 @@ let dialogOpen = $derived(creating || editing !== null);
     {#if formError}<p class="error-box">{formError}</p>{/if}
   </form>
   {#snippet actions()}
-    <button class="btn ghost" onclick={() => { creating = false; editing = null; }}>Cancel</button>
+    <button class="btn ghost" onclick={closeForm}>Cancel</button>
     <button class="btn" type="submit" form="user-form" disabled={busy}>{creating ? "Create user" : "Save"}</button>
   {/snippet}
 </Dialog>
 
-<Dialog open={removing !== null} title="Delete {removing?.displayName}?" width={440}>
-  <p>The account is removed and can't sign in any more. Its libraries and files stay on the server as shared libraries without an owner, so nothing is lost; you can delete them under Libraries.</p>
+<Dialog bind:open={() => removing !== null, (v) => !v && (removing = null)} title="Delete {removing?.displayName}?" width={440}>
+  <p>The account is removed and can't sign in any more. Its libraries and files stay on the server as shared libraries without an owner, so nothing is lost; you can forget them under Libraries.</p>
+  {#if formError}<p class="error-box">{formError}</p>{/if}
   {#snippet actions()}
     <button class="btn ghost" onclick={() => (removing = null)}>Cancel</button>
     <button class="btn danger" onclick={remove}>Delete account</button>

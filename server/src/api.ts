@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, readdir, stat, truncate } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { Message } from "@allod/messages-server";
 import type { GalleryItem } from "@allod/photos-server";
@@ -15,6 +15,7 @@ import { AccessError, type Context, QuotaError } from "./context.ts";
 import {
   HttpError,
   intParam,
+  limitParam,
   parseCookies,
   type Request,
   Router,
@@ -28,6 +29,7 @@ import { diskSpace } from "./usage.ts";
 
 export const SESSION_COOKIE = "allod_session";
 const MAX_CHUNK = 64 * 1024 * 1024;
+const QUIET = 15 * 60_000;
 
 interface Auth {
   user?: User;
@@ -45,9 +47,12 @@ function publicUser(u: User) {
   };
 }
 
-/** Slows down guessing: after 5 failures per user or address, wait a while. */
+/**
+ * Slows down guessing: after 5 failures per user or address, wait a while. Failures are
+ * forgotten after a quiet quarter of an hour.
+ */
 class LoginGuard {
-  private readonly failures = new Map<string, { count: number; until: number }>();
+  private readonly failures = new Map<string, { count: number; until: number; at: number }>();
   check(keys: string[]): void {
     for (const key of keys) {
       const f = this.failures.get(key);
@@ -60,10 +65,15 @@ class LoginGuard {
     }
   }
   fail(keys: string[]): void {
+    const now = Date.now();
+    for (const [key, f] of this.failures) {
+      if (now - f.at > QUIET && f.until < now) this.failures.delete(key);
+    }
     for (const key of keys) {
-      const f = this.failures.get(key) ?? { count: 0, until: 0 };
+      const f = this.failures.get(key) ?? { count: 0, until: 0, at: now };
       f.count++;
-      if (f.count >= 5) f.until = Date.now() + Math.min(15 * 60_000, 2 ** (f.count - 5) * 30_000);
+      f.at = now;
+      if (f.count >= 5) f.until = now + Math.min(QUIET, 2 ** (f.count - 5) * 30_000);
       this.failures.set(key, f);
     }
   }
@@ -72,9 +82,23 @@ class LoginGuard {
   }
 }
 
+/** The client's address: the socket's, or behind a trusted proxy the last X-Forwarded-For entry. */
+export function clientAddressOf(req: Request, trustProxy: boolean): string {
+  const socket = req.raw.socket.remoteAddress ?? "";
+  if (!trustProxy) return socket;
+  const forwarded = String(req.raw.headers["x-forwarded-for"] ?? "")
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  return forwarded.at(-1) ?? socket;
+}
+
 export function buildApi(ctx: Context, setupCode: () => string | undefined) {
+  const clientAddress = (req: Request) => clientAddressOf(req, ctx.trustProxy);
   const router = new Router();
   const guard = new LoginGuard();
+  /** Uploads with a chunk on its way: one at a time each. */
+  const writing = new Set<string>();
   const auth = new WeakMap<Request, Auth>();
 
   const userOf = (req: Request): User => {
@@ -88,6 +112,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     return user;
   };
   const libraryId = (req: Request) => intParam(req.params.id, "library");
+  const strings = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
 
   const setCookie = (req: Request, token: string, maxAge: number) => {
     const secure =
@@ -117,14 +142,20 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       password?: string;
       displayName?: string;
     }>(req);
+    // Six digits are few: guessing is slowed down like passwords.
+    const keys = [`a:${clientAddress(req)}`];
+    guard.check(keys);
     const code = setupCode();
-    if (!code || body.code?.trim() !== code) {
+    if (!code || String(body.code ?? "").trim() !== code) {
+      guard.fail(keys);
       throw new HttpError(403, "wrong setup code (it is in the server's log)");
     }
     const user = await ctx.createUser({
-      username: (body.username ?? "").trim().toLowerCase(),
-      password: body.password ?? "",
-      displayName: body.displayName ?? "",
+      username: String(body.username ?? "")
+        .trim()
+        .toLowerCase(),
+      password: String(body.password ?? ""),
+      displayName: String(body.displayName ?? ""),
       isAdmin: true,
     });
     setCookie(req, ctx.state.createSession(user.id), 30 * 86400);
@@ -133,13 +164,15 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   router.post("/api/login", async (req) => {
     const body = await readJson<{ username?: string; password?: string }>(req);
-    const username = (body.username ?? "").trim().toLowerCase();
-    const keys = [`u:${username}`, `a:${req.raw.socket.remoteAddress ?? ""}`];
+    const username = String(body.username ?? "")
+      .trim()
+      .toLowerCase();
+    const keys = [`u:${username}`, `a:${clientAddress(req)}`];
     guard.check(keys);
     const found = ctx.state.userByName(username);
     // Always hash, so timing doesn't tell whether the user exists.
     const ok = await verifyPassword(
-      body.password ?? "",
+      String(body.password ?? ""),
       found?.passwordHash ??
         "scrypt$32768$8$1$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
     );
@@ -162,11 +195,14 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   router.post("/api/me/password", async (req) => {
     const user = userOf(req);
     const body = await readJson<{ current?: string; next?: string }>(req);
+    const keys = [`u:${user.username}`];
+    guard.check(keys);
     const stored = ctx.state.userByName(user.username);
-    if (!stored || !(await verifyPassword(body.current ?? "", stored.passwordHash))) {
+    if (!stored || !(await verifyPassword(String(body.current ?? ""), stored.passwordHash))) {
+      guard.fail(keys);
       throw new HttpError(403, "the current password is wrong");
     }
-    await ctx.state.updateUser(user.id, { password: body.next ?? "" });
+    await ctx.state.updateUser(user.id, { password: String(body.next ?? "") });
     setCookie(req, ctx.state.createSession(user.id), 30 * 86400);
     return { ok: true };
   });
@@ -212,13 +248,15 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const after = req.query.get("after");
     const query: Parameters<typeof library.items>[0] = {
       primaryOnly: true,
-      limit: Math.min(Number(req.query.get("limit") ?? 300) || 300, 1000),
+      limit: limitParam(req.query.get("limit"), 300, 1000),
     };
     if (area === "library" || area === "undated" || area === "received") query.area = area;
     if (album !== null) query.album = album;
     if (after) {
-      const colon = after.indexOf(":");
-      query.after = { sortMs: Number(after.slice(0, colon)), path: after.slice(colon + 1) };
+      // The cursor: sortMs:path of the last item the client has.
+      const m = /^(-?\d+):(.+)$/s.exec(after);
+      if (!m) throw new HttpError(400, "after: sortMs:path");
+      query.after = { sortMs: Number(m[1]), path: m[2] as string };
     }
     return { items: library.items(query) };
   });
@@ -247,6 +285,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const download = req.query.get("download") === "1" ? basename(item.path) : undefined;
     await sendFile(req, library.resolve(item.path), {
       cache: "private, max-age=86400",
+      untrusted: true,
       ...(download ? { download } : {}),
     });
   });
@@ -270,7 +309,10 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const { photos: library } = await photos(req);
     const item = itemOrThrow(library, pathParam(req));
     if (item.kind === "video" || BROWSER_IMAGE.test(item.path)) {
-      await sendFile(req, library.resolve(item.path), { cache: "private, max-age=86400" });
+      await sendFile(req, library.resolve(item.path), {
+        cache: "private, max-age=86400",
+        untrusted: true,
+      });
       return;
     }
     const preview = await thumbnail(library.root, library.resolve(item.path), item.sha256, "l");
@@ -283,14 +325,20 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   // ---------- messages ----------
 
-  const messages = async (req: Request) => {
-    const lib = ctx.access(userOf(req), libraryId(req));
-    return ctx.messageLibrary(lib);
-  };
-
-  const writableMessages = async (req: Request) => {
-    const lib = ctx.access(userOf(req), libraryId(req), true);
-    return ctx.messageLibrary(lib);
+  const messages = async (req: Request, write = false) =>
+    ctx.messageLibrary(ctx.access(userOf(req), libraryId(req), write));
+  /** A chat's folder, checked to be one: the library's own check, then that it is there. */
+  const chatDir = async (archive: Awaited<ReturnType<typeof messages>>, folder: unknown) => {
+    let dir: string;
+    try {
+      dir = archive.resolve(String(folder ?? ""));
+    } catch {
+      throw new HttpError(404, "no such chat");
+    }
+    if (!(await stat(dir).catch(() => undefined))?.isDirectory()) {
+      throw new HttpError(404, "no such chat");
+    }
+    return dir;
   };
 
   router.get("/api/messages/:id/chats", async (req) => {
@@ -303,12 +351,14 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const archive = await messages(req);
     const folders = req.query.getAll("c");
     if (folders.length === 0) throw new HttpError(400, "choose chats (c=…)");
-    const options: { before?: string; around?: string; limit?: number } = {
-      limit: Number(req.query.get("limit") ?? 200) || 200,
+    const options: { before?: string; after?: string; around?: string; limit?: number } = {
+      limit: limitParam(req.query.get("limit"), 200, 1000),
     };
     const before = req.query.get("before");
     const around = req.query.get("around");
+    const after = req.query.get("after");
     if (before) options.before = before;
+    if (after) options.after = after;
     if (around) options.around = around;
     try {
       return await archive.blend(folders, options);
@@ -318,18 +368,20 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   });
 
   router.put("/api/messages/:id/conversations", async (req) => {
-    const archive = await writableMessages(req);
+    const archive = await messages(req, true);
     const body = await readJson<{ chats?: string[]; title?: string }>(req);
-    const chats = (body.chats ?? []).map(String);
+    const chats = strings(body.chats);
     if (chats.length < 2) throw new HttpError(400, "link at least two chats");
+    for (const chat of chats) await chatDir(archive, chat);
     await archive.linkChats(chats, body.title ? String(body.title) : undefined);
     return { conversations: await archive.conversations() };
   });
 
   router.post("/api/messages/:id/separate", async (req) => {
-    const archive = await writableMessages(req);
+    const archive = await messages(req, true);
     const body = await readJson<{ folder?: string }>(req);
-    await archive.separateChat(String(body.folder ?? ""));
+    await chatDir(archive, body.folder);
+    await archive.separateChat(String(body.folder));
     return { conversations: await archive.conversations() };
   });
 
@@ -347,7 +399,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       ? intParam(req.query.get("before"), "before")
       : all.length;
     const around = req.query.get("around");
-    const limit = Math.min(Number(req.query.get("limit") ?? 200) || 200, 1000);
+    const limit = limitParam(req.query.get("limit"), 200, 1000);
     let start = Math.max(0, before - limit);
     let end = before;
     if (around !== null) {
@@ -359,26 +411,27 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   });
 
   router.put("/api/messages/:id/me", async (req) => {
-    const archive = await writableMessages(req);
+    const archive = await messages(req, true);
     const body = await readJson<{ folder?: string; me?: string | null }>(req);
-    await archive.setMe(String(body.folder ?? ""), body.me ? String(body.me) : null);
+    await chatDir(archive, body.folder);
+    await archive.setMe(String(body.folder), body.me ? String(body.me) : null);
     return { ok: true };
   });
 
   router.post("/api/messages/:id/delete", async (req) => {
-    const archive = await writableMessages(req);
+    const archive = await messages(req, true);
     const body = await readJson<{ folder?: string; ids?: string[] }>(req);
-    const deleted = await archive.deleteMessages(
-      String(body.folder ?? ""),
-      (body.ids ?? []).map(String),
-    );
+    await chatDir(archive, body.folder);
+    const deleted = await archive.deleteMessages(String(body.folder), strings(body.ids));
     ctx.usage.invalidate();
     return { deleted };
   });
 
   router.delete("/api/messages/:id/chat", async (req) => {
-    const archive = await writableMessages(req);
-    const deleted = await archive.deleteChat(req.query.get("folder") ?? "");
+    const archive = await messages(req, true);
+    const folder = req.query.get("folder");
+    await chatDir(archive, folder);
+    const deleted = await archive.deleteChat(String(folder));
     ctx.usage.invalidate();
     return { deleted };
   });
@@ -390,18 +443,12 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   router.get("/api/messages/:id/media", async (req) => {
     const archive = await messages(req);
-    const folder = req.query.get("folder") ?? "";
     const file = req.query.get("file") ?? "";
     if (!file.startsWith("media/") || file.includes("..") || file.includes("\0")) {
       throw new HttpError(400, "not a media file");
     }
-    let dir: string;
-    try {
-      dir = archive.resolve(folder);
-    } catch {
-      throw new HttpError(404, "no such chat");
-    }
-    await sendFile(req, join(dir, file), { cache: "private, max-age=86400" });
+    const dir = await chatDir(archive, req.query.get("folder"));
+    await sendFile(req, join(dir, file), { cache: "private, max-age=86400", untrusted: true });
   });
 
   // ---------- uploads ----------
@@ -415,7 +462,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       .replace(/[\\/\0]/g, "_")
       .slice(0, 200);
     const size = Number(body.size);
-    if (!name || !Number.isInteger(size) || size <= 0)
+    if (!name || name === "." || name === ".." || !Number.isSafeInteger(size) || size <= 0)
       throw new HttpError(400, "name and size, please");
     await ctx.checkQuota(user, size);
     const id = randomBytes(12).toString("base64url");
@@ -442,26 +489,31 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       // The client lost track (a retry after a dropped connection): tell it where to go on.
       throw new HttpError(409, `expected offset ${upload.received}`);
     }
-    let written = 0;
-    const counter = async function* (source: AsyncIterable<Buffer>) {
-      for await (const chunk of source) {
-        written += chunk.length;
-        if (written > end - start + 1) throw new HttpError(400, "more data than the range says");
-        yield chunk;
-      }
-    };
-    await pipeline(
-      req.raw,
-      counter,
-      createWriteStream(upload.path, { flags: start === 0 ? "w" : "a" }),
-    );
-    if (written !== end - start + 1) {
-      // Keep only complete chunks: cut the file back.
-      await truncate(upload.path, start);
-      throw new HttpError(400, "the chunk was cut short; send it again");
+    if (writing.has(upload.id)) throw new HttpError(409, "a chunk is being written already");
+    writing.add(upload.id);
+    try {
+      const length = end - start + 1;
+      let written = 0;
+      const counter = async function* (source: AsyncIterable<Buffer>) {
+        for await (const chunk of source) {
+          written += chunk.length;
+          if (written > length) throw new HttpError(400, "more data than the range says");
+          yield chunk;
+        }
+      };
+      // Only complete chunks count: cut off what a broken one left behind.
+      if (start > 0) await truncate(upload.path, start);
+      await pipeline(
+        req.raw,
+        counter,
+        createWriteStream(upload.path, { flags: start === 0 ? "w" : "a" }),
+      );
+      if (written !== length) throw new HttpError(400, "the chunk was cut short; send it again");
+      ctx.state.setUploadReceived(upload.id, end + 1);
+    } finally {
+      writing.delete(upload.id);
+      ctx.usage.invalidate(`user:${user.id}`);
     }
-    ctx.state.setUploadReceived(upload.id, end + 1);
-    ctx.usage.invalidate(`user:${user.id}`);
     return { upload: ctx.state.upload(upload.id) };
   });
 
@@ -483,7 +535,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     };
   });
 
-  const jobView = (job: ReturnType<typeof ctx.state.jobs>[number]) => ({
+  // Without the options: they may hold secrets (a backup's password).
+  const jobView = ({ options: _options, ...job }: ReturnType<typeof ctx.state.jobs>[number]) => ({
     ...job,
     inputs: job.inputs.map((p) => basename(p)),
     progress: ctx.progress.get(job.id) ?? job.progress,
@@ -510,8 +563,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const job = await ctx.startImport(user, {
       libraryId: Number(body.libraryId),
       kind: String(body.kind ?? ""),
-      uploads: Array.isArray(body.uploads) ? body.uploads.map(String) : [],
-      paths: Array.isArray(body.paths) ? body.paths.map(String) : [],
+      uploads: strings(body.uploads),
+      paths: strings(body.paths),
       options: typeof body.options === "object" && body.options ? body.options : {},
     });
     return { job: jobView(job) };
@@ -528,6 +581,13 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       ),
     };
   });
+
+  /** A folder on the server, as an admin gives it: absolute, and normalised. */
+  const folder = (value: unknown): string => {
+    const path = String(value ?? "").trim();
+    if (!isAbsolute(path)) throw new HttpError(400, "give an absolute folder on the server");
+    return resolve(path);
+  };
 
   const quota = (value: unknown): number | null | undefined => {
     if (value === undefined) return undefined;
@@ -549,6 +609,17 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       photosPath?: string;
       messagesPath?: string;
     }>(req);
+    // Special folders: put the user's libraries somewhere else than the default.
+    const special = (
+      [
+        ["photos", body.photosPath],
+        ["messages", body.messagesPath],
+      ] as const
+    ).flatMap(([app, path]) => (String(path ?? "").trim() ? [[app, folder(path)] as const] : []));
+    const used = new Set(ctx.state.libraries().map((l) => l.path));
+    if (special.some(([, path]) => used.has(path))) {
+      throw new HttpError(400, "another library already uses this folder");
+    }
     const user = await ctx.createUser({
       username: String(body.username ?? "")
         .trim()
@@ -558,14 +629,10 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       isAdmin: body.isAdmin === true,
       quotaBytes: quota(body.quotaBytes) ?? null,
     });
-    // Special folders: put the user's libraries somewhere else than the default.
-    for (const [app, path] of [
-      ["photos", body.photosPath],
-      ["messages", body.messagesPath],
-    ] as [App, string | undefined][]) {
-      if (!path?.trim()) continue;
+    for (const [app, path] of special) {
       const lib = ctx.state.libraries().find((l) => l.ownerId === user.id && l.app === app);
-      if (lib) ctx.state.updateLibrary(lib.id, { path: path.trim() });
+      await mkdir(path, { recursive: true });
+      if (lib) ctx.state.updateLibrary(lib.id, { path });
     }
     return { user: publicUser(user) };
   });
@@ -595,11 +662,11 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     return { user: publicUser(user) };
   });
 
-  router.delete("/api/admin/users/:id", (req) => {
+  router.delete("/api/admin/users/:id", async (req) => {
     const admin = adminOf(req);
     const id = intParam(req.params.id, "user");
     if (id === admin.id) throw new HttpError(400, "you can't delete yourself");
-    ctx.state.deleteUser(id);
+    await ctx.deleteUser(id);
     return { ok: true };
   });
 
@@ -613,16 +680,14 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   router.post("/api/admin/libraries", async (req) => {
     adminOf(req);
     const body = await readJson<{ app?: App; name?: string; path?: string }>(req);
-    const path = String(body.path ?? "").trim();
-    if (!path.startsWith("/")) throw new HttpError(400, "path: an absolute folder on the server");
+    const path = folder(body.path);
+    const library = ctx.state.createLibrary({
+      app: body.app as App,
+      name: String(body.name ?? ""),
+      path,
+    });
     await mkdir(path, { recursive: true });
-    return {
-      library: ctx.state.createLibrary({
-        app: body.app as App,
-        name: String(body.name ?? ""),
-        path,
-      }),
-    };
+    return { library };
   });
 
   router.patch("/api/admin/libraries/:id", async (req) => {
@@ -631,25 +696,24 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const patch: { name?: string; path?: string } = {};
     if (body.name !== undefined) patch.name = String(body.name);
     if (body.path !== undefined) {
-      const path = String(body.path).trim();
-      if (!path.startsWith("/")) throw new HttpError(400, "path: an absolute folder on the server");
-      await mkdir(path, { recursive: true });
-      patch.path = path;
+      patch.path = folder(body.path);
+      await mkdir(patch.path, { recursive: true });
     }
-    return { library: ctx.state.updateLibrary(intParam(req.params.id, "library"), patch) };
+    return { library: ctx.state.updateLibrary(libraryId(req), patch) };
   });
 
   router.delete("/api/admin/libraries/:id", (req) => {
     adminOf(req);
-    ctx.state.deleteLibrary(intParam(req.params.id, "library"));
+    ctx.state.deleteLibrary(libraryId(req));
     return { ok: true };
   });
 
   router.put("/api/admin/libraries/:id/members", async (req) => {
     adminOf(req);
     const body = await readJson<{ userId?: number; role?: Role | null }>(req);
-    ctx.state.setMember(intParam(req.params.id, "library"), Number(body.userId), body.role ?? null);
-    return { members: ctx.state.members(intParam(req.params.id, "library")) };
+    const id = libraryId(req);
+    ctx.state.setMember(id, Number(body.userId), body.role ?? null);
+    return { members: ctx.state.members(id) };
   });
 
   router.get("/api/admin/settings", (req) => {
@@ -661,10 +725,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     adminOf(req);
     const body = await readJson<{ importRoots?: string[] }>(req);
     if (body.importRoots !== undefined) {
-      const roots = body.importRoots.map((r) => String(r).trim()).filter(Boolean);
-      if (roots.some((r) => !r.startsWith("/")))
-        throw new HttpError(400, "import folders must be absolute paths");
-      ctx.state.setSetting("importRoots", roots);
+      const roots = strings(body.importRoots).filter((r) => r.trim());
+      ctx.state.setSetting("importRoots", roots.map(folder));
     }
     return { importRoots: ctx.importRoots() };
   });
@@ -705,7 +767,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     adminOf(req);
     return {
       dataDir: ctx.dataDir,
-      stateDir: ctx.stateDir,
+      configDir: ctx.configDir,
       disk: await diskSpace(ctx.dataDir),
       tools: await previewTools(),
     };

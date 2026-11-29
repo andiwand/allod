@@ -2,6 +2,7 @@
 // A conversation: one chat, or the same conversation from several services blended into one
 // timeline. Sources can be switched on and off; bubbles show where a message came from.
 import {
+  bytes,
   colorFor,
   Dialog,
   formatDay,
@@ -13,7 +14,7 @@ import {
   post,
   put,
 } from "@allod/web-ui";
-import { tick } from "svelte";
+import { tick, untrack } from "svelte";
 import { type BlendedMessage, type ChatSummary, cursor, mediaUrl, service } from "./services.ts";
 
 let {
@@ -41,6 +42,7 @@ let {
 const PAGE = 250;
 let messages: BlendedMessage[] = $state([]);
 let older = $state(false);
+let newer = $state(false);
 let loading = $state(false);
 let error = $state("");
 let scroller: HTMLElement | undefined = $state();
@@ -68,38 +70,51 @@ const people = $derived([...new Set(enabled.flatMap((s) => s.participants))]);
 const group = $derived(enabled.some((s) => s.kind === "group") || people.length > 2);
 
 $effect(() => {
+  // A new conversation: all sources on. Not when the same one is refreshed.
   void key;
-  hidden = [];
-  mes = Object.fromEntries(sources.map((s) => [s.folder, s.me]));
+  untrack(() => {
+    hidden = [];
+    mes = Object.fromEntries(sources.map((s) => [s.folder, s.me]));
+  });
 });
 
-function url(params: { before?: string; around?: string }) {
+function url(params: { before?: string; after?: string; around?: string }) {
   const q = new URLSearchParams();
   for (const s of enabled) q.append("c", s.folder);
   q.set("limit", String(PAGE));
   if (params.before) q.set("before", params.before);
+  if (params.after) q.set("after", params.after);
   if (params.around) q.set("around", params.around);
   return `/api/messages/${library}/blend?${q}`;
 }
 
+/** Counts loads, so an answer for a conversation no longer shown is dropped. */
+let generation = 0;
+type Page = { messages: BlendedMessage[]; older: boolean; newer: boolean };
+const idOf = (m: { folder: string; id: string }) => `${m.folder}\u0000${m.id}`;
+
 async function load(around?: string) {
+  const gen = ++generation;
+  highlight = undefined;
   if (enabled.length === 0) {
     messages = [];
+    older = newer = false;
+    loading = false;
     return;
   }
   loading = true;
   error = "";
   try {
-    const res = await get<{ messages: BlendedMessage[]; older: boolean }>(
-      url(around ? { around } : {}),
-    );
+    const res = await get<Page>(url(around ? { around } : {}));
+    if (gen !== generation) return;
     messages = res.messages;
     older = res.older;
+    newer = res.newer;
     await tick();
     if (around) {
       const at = Date.parse(around);
       const target = res.messages.find((m) => Date.parse(m.time) >= at) ?? res.messages.at(-1);
-      highlight = target?.id;
+      highlight = target && idOf(target);
       document
         .getElementById(`m-${target?.folder}-${target?.id}`)
         ?.scrollIntoView({ block: "center" });
@@ -107,34 +122,61 @@ async function load(around?: string) {
       scroller.scrollTop = scroller.scrollHeight;
     }
   } catch (e) {
-    error = (e as Error).message;
+    if (gen === generation) error = (e as Error).message;
   } finally {
-    loading = false;
+    if (gen === generation) loading = false;
   }
 }
 
+const enabledKey = $derived(enabled.map((s) => s.folder).join("|"));
 $effect(() => {
-  void key;
-  void hidden.length;
-  highlight = undefined;
-  load(focusTime);
+  // Load again when the conversation, its shown sources or the time to show change.
+  void enabledKey;
+  const at = focusTime;
+  untrack(() => load(at));
 });
 
 async function loadOlder() {
   if (loading || !older || !scroller || !messages[0]) return;
+  const gen = generation;
   loading = true;
   const height = scroller.scrollHeight;
   try {
-    const res = await get<{ messages: BlendedMessage[]; older: boolean }>(
-      url({ before: cursor(messages[0]) }),
-    );
+    const res = await get<Page>(url({ before: cursor(messages[0]) }));
+    if (gen !== generation) return;
     messages = [...res.messages, ...messages];
     older = res.older;
     await tick();
     scroller.scrollTop += scroller.scrollHeight - height;
+  } catch (e) {
+    if (gen === generation) error = (e as Error).message;
   } finally {
-    loading = false;
+    if (gen === generation) loading = false;
   }
+}
+
+/** After a jump to a search hit: the messages after the page, as you scroll down. */
+async function loadNewer() {
+  const last = messages.at(-1);
+  if (loading || !newer || !last) return;
+  const gen = generation;
+  loading = true;
+  try {
+    const res = await get<Page>(url({ after: cursor(last) }));
+    if (gen !== generation) return;
+    messages = [...messages, ...res.messages];
+    newer = res.newer;
+  } catch (e) {
+    if (gen === generation) error = (e as Error).message;
+  } finally {
+    if (gen === generation) loading = false;
+  }
+}
+
+function scrolled(e: Event) {
+  const el = e.currentTarget as HTMLElement;
+  if (el.scrollTop < 300) loadOlder();
+  else if (el.scrollHeight - el.scrollTop - el.clientHeight < 300) loadNewer();
 }
 
 const mine = (m: BlendedMessage) =>
@@ -211,8 +253,6 @@ async function deleteMessage(m: BlendedMessage) {
   }
 }
 
-const fmtSize = (n: number) =>
-  n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.ceil(n / 1e3)} KB`;
 const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder === c.folder)));
 </script>
 
@@ -227,7 +267,7 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
         {#if group}· {plural(people.length, "person", "people")}{/if}
       </p>
     </div>
-    <div class="sources" aria-label="Sources">
+    <div class="sources" role="group" aria-label="Sources">
       {#each sources as s (s.folder)}
         {@const svc = service(s.service)}
         <button
@@ -246,7 +286,7 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
     <button class="icon-btn" onclick={() => (showSources = true)} aria-label="Sources and settings" title="Sources and settings"><Icon name="more" /></button>
   </header>
 
-  <div class="scroll" bind:this={scroller} onscroll={(e) => (e.currentTarget as HTMLElement).scrollTop < 300 && loadOlder()}>
+  <div class="scroll" bind:this={scroller} onscroll={scrolled}>
     {#if older}<div class="older">{loading ? "Loading…" : "Scroll for older messages"}</div>{/if}
     {#if error}<p class="error-box">{error}</p>{/if}
     {#if enabled.length === 0}<p class="older">All sources are hidden.</p>{/if}
@@ -256,7 +296,7 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
       {#if m.kind === "system"}
         <div class="system">{m.text}</div>
       {:else}
-        <div id="m-{m.folder}-{m.id}" class="msg" class:mine={mine(m)} class:first={row.first} class:last={row.last} class:hl={highlight === m.id}>
+        <div id="m-{m.folder}-{m.id}" class="msg" class:mine={mine(m)} class:first={row.first} class:last={row.last} class:hl={highlight === idOf(m)}>
           <div class="bubble" class:media-only={!m.text && (m.attachments?.length ?? 0) > 0}>
             {#if group && row.first && !mine(m)}
               <span class="sender" style:color={colorFor(m.sender ?? "")}>{m.sender}</span>
@@ -264,7 +304,7 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
             {#each m.attachments ?? [] as a (a.file)}
               {@const src = mediaUrl(library, m.folder, a.file)}
               {#if a.kind === "image" || a.kind === "sticker"}
-                <button class="media" class:sticker={a.kind === "sticker"} onclick={() => (lightbox = src)}>
+                <button class="media" class:sticker={a.kind === "sticker"} onclick={() => (lightbox = src)} aria-label="Show the {a.kind === 'sticker' ? 'sticker' : 'picture'} larger">
                   <img {src} alt="" loading="lazy" />
                 </button>
               {:else if a.kind === "video"}
@@ -275,7 +315,7 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
               {:else}
                 <a class="doc" href={src} download>
                   <Icon name="file" size={22} />
-                  <span><strong>{a.file.replace(/^media\//, "")}</strong><small>{fmtSize(a.size)}</small></span>
+                  <span><strong>{a.file.replace(/^media\//, "")}</strong><small>{bytes(a.size)}</small></span>
                 </a>
               {/if}
             {/each}
@@ -286,17 +326,23 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
               {m.edited ? "edited · " : ""}{formatTime(m.time)}
             </span>
             {#if canWrite}
-              <button class="more" onclick={() => (selected = m)} aria-label="Delete this message"><Icon name="trash" size={14} /></button>
+              <button class="more" onclick={() => { error = ""; selected = m; }} aria-label="Delete this message"><Icon name="trash" size={14} /></button>
             {/if}
           </div>
         </div>
       {/if}
     {/each}
+    {#if newer && !loading}
+      <button class="btn ghost small latest" onclick={() => load()}>Jump to the newest messages</button>
+    {/if}
   </div>
 </section>
 
+<svelte:window onkeydown={(e) => e.key === "Escape" && lightbox && (lightbox = undefined)} />
+
 {#if lightbox}
-  <button class="lightbox" onclick={() => (lightbox = undefined)} aria-label="Close"><img src={lightbox} alt="" /></button>
+  <!-- svelte-ignore a11y_autofocus -->
+  <button class="lightbox" onclick={() => (lightbox = undefined)} aria-label="Close the picture" autofocus><img src={lightbox} alt="" /></button>
 {/if}
 
 <Dialog bind:open={showSources} title={title} width={520}>
@@ -312,7 +358,7 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
         <span class="src static" style:--c={svc.color}><i></i>{svc.name}</span>
         <span class="grow"><strong>{s.title}</strong><small>{plural(s.count, "message")} · you: {mes[s.folder] ?? "not set"}</small></span>
         {#if canWrite}
-          <button class="btn quiet small" onclick={() => (pickMe = s)}>Who's you?</button>
+          <button class="btn quiet small" onclick={() => { error = ""; pickMe = s; }}>Who's you?</button>
           {#if multi}<button class="btn quiet small" onclick={() => separate(s.folder)}>Separate</button>{/if}
         {/if}
       </li>
@@ -335,7 +381,7 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
 
 {#if pickMe}
   {@const chat = pickMe}
-  <Dialog open={true} title="Which one is you?" width={420}>
+  <Dialog bind:open={() => true, (v) => !v && (pickMe = undefined)} title="Which one is you?" width={420}>
     <p class="hint">In {service(chat.service).name}. Your messages then show on the right; this is saved with the chat.</p>
     <div class="people">
       {#each chat.participants as p (p)}
@@ -343,6 +389,7 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
       {/each}
       {#if mes[chat.folder]}<button class="btn quiet" onclick={() => setMe(chat, null)}>None of them</button>{/if}
     </div>
+    {#if error}<p class="error-box">{error}</p>{/if}
     {#snippet actions()}<button class="btn ghost" onclick={() => (pickMe = undefined)}>Cancel</button>{/snippet}
   </Dialog>
 {/if}
@@ -359,9 +406,10 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
 </Dialog>
 
 {#if selected}
-  <Dialog open={true} title="Delete this message?" width={420}>
+  <Dialog bind:open={() => true, (v) => !v && (selected = undefined)} title="Delete this message?" width={420}>
     <p class="quote">{selected.text || "(media)"}</p>
     <p class="hint">It and its media are removed; a fingerprint keeps it from coming back with a later import.</p>
+    {#if error}<p class="error-box">{error}</p>{/if}
     {#snippet actions()}
       <button class="btn ghost" onclick={() => (selected = undefined)}>Keep it</button>
       <button class="btn danger" onclick={() => selected && deleteMessage(selected)}>Delete</button>
@@ -648,6 +696,15 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
   .msg:hover .more,
   .more:focus-visible {
     opacity: 1;
+  }
+  @media (hover: none) {
+    .more {
+      opacity: 0.7;
+    }
+  }
+  .latest {
+    align-self: center;
+    margin-top: 14px;
   }
   .lightbox {
     position: fixed;

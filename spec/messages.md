@@ -46,6 +46,7 @@ default_timezone = "Europe/Vienna"
 ```toml
 title = "Anna"
 service = "whatsapp"
+id = "1001"                  # the chat's id at the service, if it has one: finds it after a rename
 kind = "direct"              # or "group"
 participants = ["Anna", "Ben"]
 me = "Ben"                   # who exported it, if the user said so
@@ -66,14 +67,17 @@ One JSON object per line, sorted by `time`, then `id`:
 
 | Field         | Meaning |
 | ------------- | ------- |
-| `id`          | stable id: 16 hex characters of a hash of time, sender, text, attachment names and the position among identical messages. The same message in two exports has the same id. |
+| `id`          | stable id: 16 hex characters of a hash of the service's own message id where the source has one (Telegram, Signal, Threema), else (WhatsApp exports) of the time as written, sender, text, attachment names (without the per-export number iPhone puts in front) and the position among identical messages. The same message in two exports has the same id. |
 | `time`        | ISO 8601 with offset |
 | `sender`      | display name or number as the service shows it |
 | `fromMe`      | `true` for the user's own messages, when known |
 | `kind`        | `message` (default, left out) or `system` |
 | `text`        | the text, with line breaks |
 | `attachments` | files in `media/`: path relative to the chat folder, SHA-256, size, kind (`image`, `video`, `audio`, `voice`, `sticker`, `document`, `other`) |
-| `omitted`     | `true` when the export left the media out ("<Media omitted>") |
+| `omitted`     | `true` when the export left the media out ("<Media omitted>"); a later import that has the media adds it |
+| `replyTo`     | id of the message this one replies to, in the same chat |
+| `edited`      | `true` when the message was edited |
+| `forwardedFrom` | who the message was forwarded from |
 
 ## Conversations across services
 
@@ -82,7 +86,8 @@ web app shows them as one timeline, merged by time, each message marked with its
 user can switch sources on and off. Chats are grouped:
 
 1. by the explicit links in `conversations.toml` at the archive root,
-2. else chats with the same name (and kind) on different services,
+2. else chats with the same name (and kind) on different services (when one service has two
+   chats of that name, none of them is grouped),
 3. except chats listed as `separate`.
 
 ```toml
@@ -95,9 +100,12 @@ chats = ["whatsapp/Ben", "signal/Ben Müller"]
 
 ## Deleting
 
-Deleting a message or a chat removes it and its media for good. Fingerprints stay in
-`deleted.jsonl` at the archive root (`{"message": "<id>"}` and `{"sha256": "<media hash>"}`),
-so a later export of the same chat doesn't bring them back.
+Deleting a message or a chat removes it and its media for good (media another message of the
+chat still shows stays). Fingerprints stay in `deleted.jsonl` at the archive root, one per line
+(`{"message": "<id>", "chat": "whatsapp/Anna", "deletedAt": "…"}`, and `"sha256": "<media
+hash>"` in place of `message`), so a later export doesn't bring them back. Media fingerprints
+count for the whole archive: a deleted photo stays out of every chat, also when it was
+forwarded to another.
 
 ## Open points
 

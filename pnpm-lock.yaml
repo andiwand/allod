@@ -370,16 +370,10 @@ importers:
       better-sqlite3-multiple-ciphers:
         specifier: ^12.0.0
         version: 12.11.1
-      luxon:
-        specifier: ^3.7.0
-        version: 3.7.2
     devDependencies:
       '@types/better-sqlite3':
         specifier: ^7.6.0
         version: 7.6.13
-      '@types/luxon':
-        specifier: ^3.7.0
-        version: 3.7.6
 
   sources/telegram:
     dependencies:
@@ -405,13 +399,6 @@ importers:
       '@zip.js/zip.js':
         specifier: ^2.7.0
         version: 2.25.0
-      luxon:
-        specifier: ^3.7.0
-        version: 3.7.2
-    devDependencies:
-      '@types/luxon':
-        specifier: ^3.7.0
-        version: 3.7.6
 
   sources/whatsapp:
     dependencies:
