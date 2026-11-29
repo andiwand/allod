@@ -3,7 +3,7 @@ import { Dialog, del, get, Icon, patch, post, put, type User } from "@allod/web-
 
 interface Lib {
   id: number;
-  app: "photos" | "messages" | "files";
+  app: "photos" | "messages" | "files" | "mail";
   name: string;
   path: string;
   ownerId: number | null;
@@ -20,7 +20,7 @@ let creating = $state(false);
 let editing: Lib | null = $state(null);
 let removing: Lib | null = $state(null);
 let form = $state({
-  app: "photos" as "photos" | "messages" | "files",
+  app: "photos" as "photos" | "messages" | "files" | "mail",
   name: "",
   path: "",
   folder: "",
@@ -169,6 +169,7 @@ async function remove() {
       <button type="button" role="tab" aria-selected={form.app === "photos"} onclick={() => (form.app = "photos")}>Photos</button>
       <button type="button" role="tab" aria-selected={form.app === "messages"} onclick={() => (form.app = "messages")}>Messages</button>
       <button type="button" role="tab" aria-selected={form.app === "files"} onclick={() => (form.app = "files")}>Files</button>
+      <button type="button" role="tab" aria-selected={form.app === "mail"} onclick={() => (form.app = "mail")}>Mail</button>
     </div>
     {#if form.app === "files"}<p class="muted">A folder on the server, shown as it is in Files to the people you add: to look at, or to change.</p>{/if}
     <label class="field"><span>Name</span><input class="input" bind:value={form.name} placeholder="Family" required /></label>

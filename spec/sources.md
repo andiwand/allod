@@ -1,7 +1,7 @@
 # Sources
 
 Draft, 2026-11-29. How data gets into an Allod app. The first user is Photos (layout in
-[`photos.md`](photos.md)); Mail, Calendar, Contacts and Messages use the same model later.
+[`photos.md`](photos.md)); Messages and Mail use the same model, Calendar and Contacts will.
 
 ## Kinds
 
@@ -83,10 +83,12 @@ Each source keeps its progress in `.allod/sources/<id>/`: cursors, the ids it ha
 parts of an archive it has finished. It is a cache: if it is lost, the source reads everything
 again, and the hash check skips what is already there. Only time is lost.
 
-Credentials (OAuth refresh tokens, Apple session cookies, device tokens; none exist yet) will be
-kept in the server's configuration (`ALLOD_CONFIG`, apart from the data), never in a library.
-Secrets given for one import (a backup password, a database key) are kept in memory for that
-import only, never stored.
+Credentials a pull source needs to run by itself (today: a mail account's IMAP password; later
+OAuth refresh tokens, Apple session cookies, device tokens) are kept in the server's
+configuration (`ALLOD_CONFIG`, apart from the data), encrypted (AES-256-GCM, with a key in
+`secret.key` that only the server's user can read), never in a library and never sent back to a
+browser. Secrets given for one import (a backup password, a database key) are kept in memory
+for that import only, never stored.
 
 ## Push protocol (planned)
 
@@ -220,6 +222,7 @@ The web app's import page takes anything and asks the server what it is
 | `result.json` | `telegram` (`telegram-export`) |
 | `sql/db.sqlite` | `signal` (`signal-desktop`) |
 | `message_*.csv`, `group_message_*.csv` | `threema` (`threema-backup`) |
+| `*.mbox`, `*.mbx`, `X.mbox/mbox` (Takeout's `Takeout/Mail/`, Apple Mail, exports from Thunderbird) | `mbox` |
 | photos and videos | `files` |
 
 The import names are what the API and the job queue use; the source ids (in brackets where they
@@ -386,10 +389,60 @@ is in [`messages.md`](messages.md) ("Exports and backups").
 The tables and columns are read as WhatsApp-Chat-Exporter reads them and looked up before use;
 they change with WhatsApp versions, so real backups are the test that counts.
 
+## Mail sources
+
+Both put each message once per account (by its fingerprint, see "Dedupe" in
+[`mail.md`](mail.md)), never bring back mail deleted in Allod, and skip what isn't mail
+(counted as `damaged`) without stopping.
+
+### `imap` (pull)
+
+Copies an IMAP account into the archive and keeps it in step. Settings in the account's
+`account.toml` (host, port, TLS or STARTTLS, user, how often); the password in the server's
+configuration, encrypted (see "Source state"). Gmail, iCloud, Outlook and most others need an
+app password; OAuth is not supported yet. Uses [imapflow](https://github.com/postalsys/imapflow)
+(MIT).
+
+- **Folders:** every folder that can hold mail (not `\Noselect`), laid out as folders on disk.
+  **Gmail** (the server has `X-GM-EXT-1`): only "All Mail" (`\All`), once, with `X-GM-LABELS`
+  as labels and the folder chosen by them (see "labels.jsonl" in `mail.md`); Spam and Trash are
+  left out, as All Mail leaves them out.
+- **New mail** by UIDVALIDITY and the last UID per folder (`.allod/sources/imap/<account>.json`):
+  flags, size, date and Message-ID first, then the bodies of what isn't there yet, 50 at a time.
+  The state is saved after each batch, so a sync that broke off goes on from there. When a
+  folder's UIDVALIDITY changes, it is read again (nothing is stored twice).
+- **Flags:** for messages seen before, the server's flags (and Gmail's labels) are fetched again
+  (only what changed since the last MODSEQ when the server has CONDSTORE); they replace the local
+  ones only where they changed on the server. Flags changed in Allod are not sent back yet.
+- **Deletes on the server** are not copied: an archive keeps what it has.
+- **Runs** as a job: when the account is added (after the login is tried), on "Sync now", and
+  on its schedule (every 15 minutes by default; the server looks once a minute which accounts
+  are due). One sync per account waits at a time; mail jobs run apart from imports, so a first
+  sync of many years doesn't hold up a photo import. A broken connection is tried twice more;
+  a refused password is not tried again until the settings change. Errors are kept in plain
+  words for the web app ("the server refused the username or password …").
+- `allod mail sync --library <folder> --account <name>` does the same from the command line.
+
+### `mbox` (import)
+
+`.mbox` files, read as a stream (a Takeout's 30 GB "All mail Including Spam and Trash.mbox"
+takes the memory of its largest message), also straight out of a Takeout `.zip` or `.tgz`, or a
+folder of them.
+
+- Messages start at a `From ` line (with a time) after an empty line; `>From ` lines lose one
+  `>` (mboxrd). The `From ` line's date is when the message arrived.
+- **Google Takeout:** `X-Gmail-Labels` decide the folder and are kept as labels, as for Gmail
+  over IMAP; Opened, Unread and Starred are the flags.
+- **Other mbox files** go to a folder named after the file (`Inbox.mbox` → `INBOX`,
+  `Work.mbox/mbox` from Apple Mail → `Work`); flags from `Status`, `X-Status` and
+  `X-Mozilla-Status`; without any, archived mail counts as read.
+- **The account** is given (`--account`, or on the import page), else the address most of the
+  first 200 messages were delivered to (`Delivered-To`).
+- Importing the same file again adds nothing.
+
 ## Later sources on the same model
 
-- Mail: `imap` (pull, IDLE for push-like updates), `gmail` (pull, Gmail push notifications),
-  `mbox` (import, for Takeout).
+- Mail: `gmail` (pull, OAuth, Gmail push notifications), `.eml` files, Outlook's `.pst`.
 - Calendar and Contacts: `google-calendar`, `google-people` (pull), `caldav`, `carddav` (pull),
   Takeout `.ics` and `.vcf` (import).
 - Messages: Telegram's API (continuous), iMessage `chat.db`, Signal's Android backup.

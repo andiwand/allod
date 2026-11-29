@@ -1,0 +1,14 @@
+{
+  "name": "@allod/source-imap",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Copies mail from an IMAP account into the Mail archive, and keeps it in step",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@allod/mail-server": "workspace:*",
+    "imapflow": "^2.12.2"
+  }
+}

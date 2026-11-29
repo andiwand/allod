@@ -65,7 +65,6 @@ let sending: Sending[] = $state([]);
 let preview: Entry | undefined = $state();
 let renaming: Entry | undefined = $state();
 let newName = $state("");
-let removing: Entry | undefined = $state();
 let making = $state(false);
 let folderName = $state("");
 let moving: Entry | undefined = $state();
@@ -332,16 +331,99 @@ function dragEnd() {
   over = undefined;
 }
 
-async function remove() {
-  if (!place || !removing) return;
+// ---------- the bin ----------
+
+interface BinItem {
+  id: string;
+  name: string;
+  path: string;
+  deletedAt: string;
+  by: string;
+  size: number;
+  dir: boolean;
+}
+interface Bin {
+  items: BinItem[];
+  bytes: number;
+  days: number;
+  /** Whose quota the bin counts towards: "yours", the owner's username, or nobody's. */
+  quota: string | null;
+}
+
+/** What was just moved to the bin, to take back. */
+let undo: { place: number; item: BinItem } | undefined = $state();
+let undoTimer: ReturnType<typeof setTimeout> | undefined;
+let binOpen = $state(false);
+let bin: Bin | undefined = $state();
+/** An item's id, or "all", waiting for a yes before it goes for good. */
+let confirming: string | undefined = $state();
+let binError = $state("");
+
+/** Deleting moves to the place's bin at once; a note offers to take it back. */
+async function remove(e: Entry) {
+  if (!place) return;
+  const id = place.id;
   try {
-    await del(`/api/files/${place.id}/item${qs({ path: removing.path })}`);
-    removing = undefined;
+    const res = await del<{ item: BinItem }>(`/api/files/${id}/item${qs({ path: e.path })}`);
+    clearTimeout(undoTimer);
+    undo = { place: id, item: res.item };
+    undoTimer = setTimeout(() => (undo = undefined), 10_000);
     await refresh();
-  } catch (e) {
-    error = (e as Error).message;
+  } catch (err) {
+    error = (err as Error).message;
   }
 }
+
+async function takeBack() {
+  const u = undo;
+  if (!u) return;
+  undo = undefined;
+  clearTimeout(undoTimer);
+  try {
+    await post(`/api/files/${u.place}/bin/${encodeURIComponent(u.item.id)}/restore`);
+    if (u.place === place?.id) await refresh();
+  } catch (err) {
+    error = (err as Error).message;
+  }
+}
+
+async function loadBin() {
+  const id = place?.id;
+  if (id === undefined) return;
+  try {
+    const res = await get<Bin>(`/api/files/${id}/bin`);
+    if (id === place?.id) bin = res;
+    binError = "";
+  } catch (err) {
+    binError = (err as Error).message;
+  }
+}
+
+function openBin() {
+  bin = undefined;
+  binError = "";
+  confirming = undefined;
+  binOpen = true;
+  loadBin();
+}
+
+async function inBin(work: () => Promise<unknown>) {
+  try {
+    await work();
+    confirming = undefined;
+    await Promise.all([loadBin(), refresh()]);
+  } catch (err) {
+    binError = (err as Error).message;
+  }
+}
+const binUrl = (i?: BinItem) =>
+  `/api/files/${place?.id}/bin${i ? `/${encodeURIComponent(i.id)}` : ""}`;
+const restoreItem = (i: BinItem) => inBin(() => post(`${binUrl(i)}/restore`));
+const purgeItem = (i: BinItem) => inBin(() => del(binUrl(i)));
+const emptyBin = () => inBin(() => del(binUrl()));
+/** Days until something in the bin goes for good. */
+const daysLeft = (i: BinItem, days: number) =>
+  Math.max(0, days - Math.floor((Date.now() - Date.parse(i.deletedAt)) / 86_400_000));
 </script>
 
 <svelte:window onkeydown={(e) => preview && e.key === "Escape" && closePreview()} />
@@ -400,6 +482,7 @@ async function remove() {
             <input class="sr-only" type="file" webkitdirectory onchange={(e) => { const i = e.currentTarget as HTMLInputElement; if (i.files) add(pickedFiles(i.files)); i.value = ""; }} />
             <Icon name="folder" size={16} /> Add a folder
           </label>
+          <button class="btn quiet small" onclick={openBin} title="What was deleted here, for 30 days"><Icon name="trash" size={16} /> Bin</button>
         {/if}
       </div>
     </header>
@@ -456,7 +539,7 @@ async function remove() {
               {#if writable}
                 <button class="icon-btn" aria-label="Rename {e.name}" title="Rename" onclick={() => { renaming = e; newName = e.name; }}><Icon name="edit" size={17} /></button>
                 <button class="icon-btn" aria-label="Move {e.name}" title="Move to…" onclick={() => startMove(e)}><Icon name="move" size={17} /></button>
-                <button class="icon-btn" aria-label="Delete {e.name}" title="Delete" onclick={() => (removing = e)}><Icon name="trash" size={17} /></button>
+                <button class="icon-btn" aria-label="Delete {e.name}" title="Delete (to the bin)" onclick={() => remove(e)}><Icon name="trash" size={17} /></button>
               {/if}
             </span>
           </li>
@@ -481,6 +564,14 @@ async function remove() {
       </div>
       <div class="bar"><i style:width="{total ? (sent / total) * 100 : 0}%"></i></div>
       {#each failed.slice(0, 3) as f (f.key)}<small class="bad">{f.file.name}: {f.error}</small>{/each}
+    </div>
+  {/if}
+
+  {#if undo}
+    <div class="card toast" role="status">
+      <span><strong>{undo.item.name}</strong> is in the bin.</span>
+      <button class="btn quiet small" onclick={takeBack}><Icon name="undo" size={16} /> Undo</button>
+      <button class="icon-btn" aria-label="Close" onclick={() => (undo = undefined)}><Icon name="close" size={16} /></button>
     </div>
   {/if}
 </div>
@@ -554,14 +645,52 @@ async function remove() {
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={() => !!removing, (v) => !v && (removing = undefined)} title="Delete for good?" width={420}>
-  <p>
-    {#if removing?.dir}<strong>{removing.name}</strong> and everything in it go{:else}<strong>{removing?.name}</strong> goes{/if}
-    from the server, for good. There is no bin.
-  </p>
+<Dialog bind:open={binOpen} title="Bin" width={600}>
+  {#if binError}<p class="error-box">{binError}</p>{/if}
+  {#if bin === undefined}
+    {#if !binError}<div class="skeleton" style="height: 120px; border-radius: 12px"></div>{/if}
+  {:else if bin.items.length === 0}
+    <p class="muted">The bin is empty. What you delete in {place?.name} waits here for {bin.days} days before it goes for good.</p>
+  {:else}
+    <ul class="binlist">
+      {#each bin.items as i (i.id)}
+        <li class="binrow">
+          <span class="ico"><Icon name={i.dir ? "folder" : "file"} size={20} /></span>
+          <span class="bininfo">
+            <span class="name" title={i.name}>{i.name}</span>
+            <small class="muted" title={i.path}>
+              {bytes(i.size)} · from {parentOf(i.path) || place?.name} · {when(i.deletedAt)}{i.by ? ` by ${i.by}` : ""}
+            </small>
+          </span>
+          {#if confirming === i.id}
+            <span class="sure">
+              <button class="btn ghost small" onclick={() => (confirming = undefined)}>Keep</button>
+              <button class="btn danger small" onclick={() => purgeItem(i)}>Delete for good</button>
+            </span>
+          {:else}
+            <span class="sure">
+              <small class="muted left" title="Then it is removed for good">{plural(daysLeft(i, bin.days), "day")} left</small>
+              <button class="btn ghost small" onclick={() => restoreItem(i)}><Icon name="undo" size={15} /> Restore</button>
+              <button class="icon-btn" aria-label="Delete {i.name} for good" title="Delete for good" onclick={() => (confirming = i.id)}><Icon name="trash" size={17} /></button>
+            </span>
+          {/if}
+        </li>
+      {/each}
+    </ul>
+    <p class="muted binnote">
+      Things stay in the bin for {bin.days} days, then they are removed for good.
+      {`They still take up room${bin.quota === "yours" ? " in your quota" : bin.quota ? ` in ${bin.quota}'s quota` : ""}: emptying the bin frees ${bytes(bin.bytes)}.`}
+    </p>
+  {/if}
   {#snippet actions()}
-    <button class="btn ghost" onclick={() => (removing = undefined)}>Keep it</button>
-    <button class="btn danger" onclick={remove}>Delete</button>
+    {#if confirming === "all"}
+      <span class="muted grow">Everything in the bin goes for good.</span>
+      <button class="btn ghost" onclick={() => (confirming = undefined)}>Keep it</button>
+      <button class="btn danger" onclick={emptyBin}>Empty the bin</button>
+    {:else}
+      <button class="btn ghost" onclick={() => (binOpen = false)}>Close</button>
+      <button class="btn danger" disabled={!bin?.items.length} onclick={() => (confirming = "all")}>Empty the bin</button>
+    {/if}
   {/snippet}
 </Dialog>
 
@@ -862,6 +991,76 @@ async function remove() {
     pointer-events: none;
     font-size: 18px;
   }
+  .toast {
+    position: fixed;
+    left: 50%;
+    bottom: 20px;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: calc(100vw - 32px);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 6px 6px 16px;
+    z-index: 21;
+    animation: rise 0.25s var(--ease);
+  }
+  .toast span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translate(-50%, 10px);
+    }
+  }
+  .muted {
+    color: var(--muted);
+    margin: 0;
+  }
+  .grow {
+    flex: 1;
+    align-self: center;
+  }
+  .binlist {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+  }
+  .binrow {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line);
+    min-width: 0;
+  }
+  .bininfo {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+  }
+  .bininfo small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sure {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .sure .left {
+    margin-right: 4px;
+  }
+  .binnote {
+    font-size: 13px;
+  }
   .sending {
     position: fixed;
     right: 20px;
@@ -875,6 +1074,9 @@ async function remove() {
   @media (max-width: 820px) {
     /* Above the app's tab bar. */
     .sending {
+      bottom: calc(76px + env(safe-area-inset-bottom));
+    }
+    .toast {
       bottom: calc(76px + env(safe-area-inset-bottom));
     }
   }
@@ -939,6 +1141,12 @@ async function remove() {
     }
     .when {
       display: none;
+    }
+    .sure .left {
+      display: none;
+    }
+    .bininfo small {
+      white-space: normal;
     }
   }
 </style>

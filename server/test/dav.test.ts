@@ -267,6 +267,33 @@ describe("the places", () => {
     expect((await dav("DELETE", "/dav/My%20files")).status).toBe(403);
   });
 
+  it("deletes into the place's bin, which it can't reach", async () => {
+    expect((await dav("PUT", "/dav/My%20files/draft.txt", { body: "draft" })).status).toBe(201);
+    expect((await dav("DELETE", "/dav/My%20files/draft.txt")).status).toBe(204);
+    expect((await dav("GET", "/dav/My%20files/draft.txt")).status).toBe(404);
+    const places = (await anna.call("GET", "/api/files")).data.places as {
+      id: number;
+      name: string;
+    }[];
+    const id = places.find((p) => p.name === "My files")?.id as number;
+    const items = (await anna.call("GET", `/api/files/${id}/bin`)).data.items as {
+      id: string;
+      name: string;
+      by: string;
+    }[];
+    const item = items.find((i) => i.name === "draft.txt");
+    expect(item?.by).toBe("anna");
+    // The bin is hidden: not listed, not readable, and a DELETE there is let go.
+    expect(hrefs((await dav("PROPFIND", "/dav/My%20files")).text).join()).not.toContain(
+      "allod-bin",
+    );
+    expect((await dav("PROPFIND", "/dav/My%20files/.allod-bin")).status).toBe(404);
+    expect((await dav("DELETE", "/dav/My%20files/.allod-bin")).status).toBe(204);
+    const restored = await anna.call("POST", `/api/files/${id}/bin/${item?.id}/restore`);
+    expect(restored.data.path).toBe("draft.txt");
+    expect((await dav("GET", "/dav/My%20files/draft.txt")).text).toBe("draft");
+  });
+
   it("answers PROPPATCH and LOCK enough for Finder and Windows, and lets ._ files go", async () => {
     await dav("PUT", "/dav/My%20files/doc.txt", { body: "" });
     const patch = await dav("PROPPATCH", "/dav/My%20files/doc.txt", {

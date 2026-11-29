@@ -10,7 +10,7 @@ import { mkdir, readdir, readFile, stat, truncate, utimes } from "node:fs/promis
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { DocumentError, isDocument } from "@allod/documents-server";
-import { FileSpaceError } from "@allod/files-server";
+import { BIN_DAYS, FileBin, FileSpaceError } from "@allod/files-server";
 import type { Message } from "@allod/messages-server";
 import type { GalleryItem } from "@allod/photos-server";
 import { appPasswordRoutes } from "./app-passwords.ts";
@@ -27,6 +27,7 @@ import {
   sendFile,
   sendJson,
 } from "./http.ts";
+import { mailRoutes } from "./mail.ts";
 import { type App, type Role, StateError, type User, verifyPassword } from "./state.ts";
 import { BROWSER_IMAGE, previewTools, thumbnail } from "./thumbs.ts";
 import { diskSpace } from "./usage.ts";
@@ -221,6 +222,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   });
 
   appPasswordRoutes(router, ctx, userOf);
+  mailRoutes(router, ctx, userOf);
 
   // ---------- photos ----------
 
@@ -755,11 +757,55 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     return { path };
   });
 
+  /** Deleting moves to the place's bin; answers the item, to undo with a restore. */
   router.delete("/api/files/:id/item", async (req) => {
     const { space, changed } = await place(req);
-    await files(() => space.remove(filePath(req)));
+    const item = await files(() => new FileBin(space).trash(filePath(req), userOf(req).username));
     changed();
+    return { ok: true, item };
+  });
+
+  // ---------- the bin of a place (for those who may change it) ----------
+
+  const binOf = async (req: Request) => {
+    const p = await place(req);
+    if (!p.space.writable) throw new HttpError(403, "you can only look at this folder");
+    return { ...p, bin: new FileBin(p.space) };
+  };
+  const freed = (owner: { id: number } | undefined) =>
+    ctx.usage.invalidate(owner ? `user:${owner.id}` : undefined);
+
+  router.get("/api/files/:id/bin", async (req) => {
+    const { bin, owner } = await binOf(req);
+    const items = await files(() => bin.list());
+    return {
+      items,
+      bytes: items.reduce((n, i) => n + i.size, 0),
+      days: BIN_DAYS,
+      // In someone's own folder the bin counts towards their quota: "yours" or the owner's.
+      quota: owner ? (owner.id === userOf(req).id ? "yours" : owner.username) : null,
+    };
+  });
+
+  router.post("/api/files/:id/bin/:item/restore", async (req) => {
+    const { bin, changed } = await binOf(req);
+    const path = await files(() => bin.restore(req.params.item ?? ""));
+    changed();
+    return { path };
+  });
+
+  router.delete("/api/files/:id/bin/:item", async (req) => {
+    const { bin, owner } = await binOf(req);
+    await files(() => bin.purge(req.params.item ?? ""));
+    freed(owner);
     return { ok: true };
+  });
+
+  router.delete("/api/files/:id/bin", async (req) => {
+    const { bin, owner } = await binOf(req);
+    const removed = await files(() => bin.empty());
+    freed(owner);
+    return { removed };
   });
 
   /** Finished uploads into a folder, keeping the folders they were dropped with. */

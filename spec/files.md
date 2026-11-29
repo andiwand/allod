@@ -28,9 +28,44 @@ A user sees these places:
   with. A taken name gets " (2)", " (3)", …; nothing is overwritten.
 - **New folder, rename, move** (within a place: "Move to…", or drag onto a folder or a
   breadcrumb); a taken name is refused.
-- **Delete** a file, or a folder with everything in it: for good; there is no bin (planned).
+- **Delete** a file, or a folder with everything in it: it goes to the place's bin (see "Bin"),
+  at once and without asking; a note offers to undo it.
 - **Download**, and **preview** photos and videos (thumbnails for HEIC and RAW too, cached in
   `<data>/.cache/files`, never in the folder).
+
+## Bin
+
+What is deleted in a place that can be changed (in Files, or with WebDAV DELETE) goes to the
+place's bin, a hidden folder at its root. It is on the same disk, so deleting is a rename:
+instant, even for a big folder. A library Allod lays out itself has no bin (Files only looks
+at it), and people who can only look can't delete, see or change the bin.
+
+- **On disk:** `<place>/.allod-bin/<id>/` per item, holding `content/<name>` (the file or folder
+  as it was) and `item.json`:
+
+  ```json
+  { "name": "2024.pdf", "path": "Taxes/2024.pdf", "deletedAt": "2026-11-29T10:00:00.000Z",
+    "by": "anna", "size": 48213, "dir": false }
+  ```
+
+  `path` is where it was in the place, `by` who deleted it (a username), `size` its bytes (for a
+  folder, of everything in it). An id is the time in base 36, a dash and 12 hex digits; ids
+  from requests are checked against that form, so they can't lead out of the bin. The bin's
+  folder must be a real folder (a link is refused), and is hidden and unreachable like every
+  dot name. Photos skips it when it reads a folder in place, as it skips every hidden folder.
+- **Restore** puts an item back where it was; folders that are gone are made again (each step
+  checked like any path). A taken name gets " (restored)", then " (restored 2)", …
+- **Delete for good** removes one item, **Empty the bin** all of them.
+- **After 30 days** an item is removed for good: the server looks on start and once a day, in
+  every Files library and folder read in place. An item without a readable `item.json` counts
+  from its folder's date.
+- **Quota:** the bin is in the place's folder, so in someone's own folder it counts towards their
+  quota until it is emptied. Files says how much emptying it frees.
+- **API:** GET `/api/files/:id/bin` (`items` with id, name, path, deletedAt, by, size, dir;
+  `bytes`; `days`; `quota`: "yours", the owner's username, or null), POST
+  `/api/files/:id/bin/:item/restore` (answers the new `path`), DELETE `/api/files/:id/bin/:item`,
+  DELETE `/api/files/:id/bin` (empties it). DELETE `/api/files/:id/item?path=` answers the new
+  bin `item`.
 
 ## Safety
 
@@ -79,8 +114,9 @@ drive").
   space), GET and HEAD (byte ranges; served with nosniff and a sandbox, like Files), PUT
   (streamed to a hidden file next to the target and then put in place; If-Match and
   If-None-Match; the parent folder must be there, else 409; `X-OC-Mtime` or `Last-Modified`
-  sets the file's date), MKCOL, DELETE, COPY and MOVE (Destination, Overwrite T/F, also between
-  places: then copied over), PROPPATCH (answered, not stored, except a file's date:
+  sets the file's date), MKCOL, DELETE (into the bin; what PUT, COPY or MOVE overwrite is not
+  kept), COPY and MOVE (Destination, Overwrite T/F, also between places: then copied over),
+  PROPPATCH (answered, not stored, except a file's date:
   getlastmodified or Win32LastModifiedTime), LOCK and UNLOCK (tokens only, nothing is really
   locked: enough for Finder and Windows to write).
 - **Rules as in Files:** paths are checked the same way; hidden names can't be reached, and
@@ -93,6 +129,5 @@ drive").
 
 ## Open points
 
-- A bin for deleted files (a hidden folder per place, emptied after 30 days)?
 - Sharing a link to a file or folder with someone without an account.
 - Search across places, with the text of documents (see "Order of work" in PLAN.md).

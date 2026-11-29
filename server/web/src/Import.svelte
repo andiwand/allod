@@ -22,7 +22,7 @@ import {
 
 interface Kind {
   id: string;
-  app: "photos" | "messages";
+  app: "photos" | "messages" | "mail";
   label: string;
   hint: string;
   accept: string;

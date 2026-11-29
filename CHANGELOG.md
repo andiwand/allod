@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.7.0 — 2026-11-29
+
+- **Mail.** A new archive for your mail, next to Photos, Messages and Files. Every message is a
+  file of its own, as it came, in Maildir folders (one per mail folder, one folder per account)
+  that Thunderbird, mutt, Dovecot and others read too. Read and flagged are in the file names.
+- **IMAP accounts:** add an account with its address and an app password (Gmail, iCloud,
+  Outlook, GMX, web.de, Posteo, mailbox.org and Fastmail know their servers). Allod tries the
+  login, copies everything, then looks for new mail and changed flags every 15 minutes, or when
+  you press "Sync now". Gmail's All Mail is copied once and its labels kept as labels. A sync that
+  breaks off goes on where it stopped; mail deleted on the server stays in your archive. The
+  password is stored on the server, encrypted with a key in its configuration folder, and never
+  shown again; an admin of the server could still read it, and the app says so.
+- **Google Takeout's Mail** and other `.mbox` files: drop the Takeout `.zip` or the `.mbox` on
+  the import page, or `allod mail import mbox`. Read as a stream, so a mailbox of many gigabytes
+  needs little memory; labels decide the folder; each message is kept once, whichever folder,
+  label or source it came from; damaged messages are skipped and counted.
+- **Reading mail:** accounts and folders, a list, threads, search with `from:`, `to:`,
+  `subject:`, `has:attachment`, `is:unread`, `in:`, `label:`, `before:` and `after:`. HTML mail is
+  shown in a sandbox that runs no scripts at all, and pictures from the web load only when you
+  ask, so senders can't tell when you read their mail. Attachments download; pictures preview;
+  office files and PDFs open as pages, as in Files. Deleting is for good and remembered, so no
+  sync brings it back.
+- **Command line:** `allod mail import mbox`, `allod mail sync` (the password from
+  `ALLOD_MAIL_PASSWORD` or a prompt, not stored) and `allod mail reindex`.
+- Every user gets a Mail archive (`users/<name>/mail`), also existing ones on the next start.
+- **A bin in Files.** Deleting a file or folder moves it to the place's bin, at once, with an
+  "Undo" right after. The bin (a button next to "Add a folder") shows what is there, from where,
+  when and by whom: restore it to where it was (folders that are gone come back too), delete one
+  thing for good, or empty the bin. Things stay 30 days, then go for good by themselves.
+- The bin is a hidden folder, `.allod-bin`, at the root of each place, on the same disk: deleting
+  even a big folder is instant. It counts towards the owner's quota until emptied; Files says
+  how much emptying it frees.
+- WebDAV DELETE goes to the bin too, so a backup app tidying up can be undone.
+
 ## 0.6.0 — 2026-11-29
 
 - **Documents.** Office files and PDFs open as pages in Files: Word, Excel, PowerPoint,

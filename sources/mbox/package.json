@@ -1,0 +1,14 @@
+{
+  "name": "@allod/source-mbox",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Imports .mbox files (Google Takeout's Mail, Thunderbird, Apple Mail) into the Mail archive",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@allod/archive": "workspace:*",
+    "@allod/mail-server": "workspace:*"
+  }
+}

@@ -36,4 +36,5 @@ audio and video keep their own previews in Files.
 - The text of documents for search, in Files and across apps.
 - Editing and saving (the renderer edits ODF and OOXML; the page sends its changes over the
   bridge, the server applies and saves them).
-- Attachments in Messages and Mail opened the same way.
+- Attachments in Messages opened the same way (Mail's open so already:
+  `GET /api/mail/:id/doc?m=&part=`, see [`mail.md`](mail.md)).

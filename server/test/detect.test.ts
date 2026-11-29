@@ -36,6 +36,8 @@ it("tells sources apart by the names in them", async () => {
     [["Signal/config.json", "Signal/sql/db.sqlite"], "signal"],
     [["contacts.csv", "message_ABCD1234.csv"], "threema"],
     [["Italy/IMG_1.jpg", "Italy/IMG_1.mov"], "files"],
+    [["Takeout/Mail/All mail Including Spam and Trash.mbox"], "mbox"],
+    [["Export/Inbox.mbox/mbox", "Export/Inbox.mbox/Info.plist"], "mbox"],
     [["notes.txt"], undefined],
   ];
   for (const [i, [files, kind]] of cases.entries()) {

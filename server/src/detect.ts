@@ -14,6 +14,7 @@ export type Detected =
   | "telegram"
   | "signal"
   | "threema"
+  | "mbox"
   | "files";
 
 export interface Finding {
@@ -38,6 +39,8 @@ function marker(path: string): Detected | undefined {
   if (name === "result.json") return "telegram";
   if (p.endsWith("sql/db.sqlite")) return "signal";
   if (/^(group_)?message_[^/]+\.csv$/.test(name)) return "threema";
+  // Mail: Takeout's Mail/*.mbox, Thunderbird's and Apple Mail's exports (Inbox.mbox/mbox).
+  if (/\.(mbox|mbx)$/.test(name) || /\.mbox\/mbox$/.test(p)) return "mbox";
   return undefined;
 }
 

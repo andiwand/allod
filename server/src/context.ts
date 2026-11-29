@@ -14,7 +14,8 @@ import {
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DocumentRenderer } from "@allod/documents-server";
-import { FileSpace } from "@allod/files-server";
+import { FileBin, FileSpace } from "@allod/files-server";
+import { MailLibrary } from "@allod/mail-server";
 import { MessageLibrary } from "@allod/messages-server";
 import {
   CONFIG_FILE,
@@ -23,7 +24,9 @@ import {
   parseConfig,
   saveConfig,
 } from "@allod/photos-server";
+import type { ImapConnect } from "@allod/source-imap";
 import { type ImportKind, importKinds, type Progress } from "./imports.ts";
+import { Secrets } from "./secrets.ts";
 import {
   type App,
   type Job,
@@ -57,6 +60,8 @@ export interface ContextOptions {
   vision?: Vision;
   /** Run import jobs (default true; the command line's `users` doesn't, the server does). */
   runJobs?: boolean;
+  /** How mail accounts reach their IMAP servers (default imapflow; tests give a fake). */
+  imap?: ImapConnect;
   log?: (line: string) => void;
 }
 
@@ -82,6 +87,13 @@ export class Context {
   readonly log: (line: string) => void;
   private readonly photos = new Map<string, Promise<PhotoLibrary>>();
   private readonly messages = new Map<string, Promise<MessageLibrary>>();
+  private readonly mails = new Map<string, Promise<MailLibrary>>();
+  /** Secrets the server keeps to work alone (mail passwords), encrypted; see secrets.ts. */
+  readonly vault: Secrets;
+  readonly imap: ImapConnect | undefined;
+  /** Mail jobs run apart from the others: a first sync can take hours. */
+  private mailQueue: Promise<void> = Promise.resolve();
+  private mailTimer: NodeJS.Timeout | undefined;
   private readonly defaultImportRoots: string[];
   private queue: Promise<void> = Promise.resolve();
   /** Live progress of running jobs, kept in memory and saved now and then. */
@@ -99,6 +111,8 @@ export class Context {
     this.defaultImportRoots = (options.importRoots ?? []).map((p) => resolve(p));
     this.log = options.log ?? ((line) => process.stdout.write(`${line}\n`));
     this.runJobs = options.runJobs ?? true;
+    this.vault = new Secrets(this.configDir, this.state);
+    this.imap = options.imap;
     if (!this.runJobs) return;
     // Jobs that were running when the server stopped did not finish.
     for (const job of this.state.jobs({ status: "running", limit: 1000 })) {
@@ -118,15 +132,18 @@ export class Context {
   }
 
   async close(): Promise<void> {
+    if (this.mailTimer) clearInterval(this.mailTimer);
     await this.queue.catch(() => {});
+    await this.mailQueue.catch(() => {});
     for (const lib of this.photos.values()) await (await lib).close();
+    for (const lib of this.mails.values()) (await lib.catch(() => undefined))?.close();
     await closeThumbnails();
     this.state.close();
   }
 
   // ---------- users and their libraries ----------
 
-  /** Creates a user with their own Photos, Messages and Files libraries below the data folder. */
+  /** Creates a user with their own Photos, Messages, Files and Mail libraries below the data folder. */
   async createUser(input: Parameters<State["createUser"]>[0]): Promise<User> {
     // A deleted user's libraries stay (shared, without owner): don't hand them to a newcomer.
     const folder = join(this.dataDir, "users", input.username);
@@ -141,8 +158,9 @@ export class Context {
       photos: "Photos",
       messages: "Messages",
       files: "My files",
+      mail: "Mail",
     };
-    for (const app of ["photos", "messages", "files"] as App[]) {
+    for (const app of ["photos", "messages", "files", "mail"] as App[]) {
       const path = join(folder, app);
       await mkdir(path, { recursive: true });
       this.state.createLibrary({ app, name: names[app], path, ownerId: user.id });
@@ -159,6 +177,18 @@ export class Context {
       if (libraries.some((l) => l.path === path)) continue;
       await mkdir(path, { recursive: true });
       this.state.createLibrary({ app: "files", name: "My files", path, ownerId: user.id });
+    }
+  }
+
+  /** Every user has a Mail archive of their own; accounts from before Mail get theirs here. */
+  async ensureOwnMail(): Promise<void> {
+    const libraries = this.state.libraries();
+    for (const user of this.state.users()) {
+      if (libraries.some((l) => l.app === "mail" && l.ownerId === user.id)) continue;
+      const path = join(this.dataDir, "users", user.username, "mail");
+      if (libraries.some((l) => l.path === path)) continue;
+      await mkdir(path, { recursive: true });
+      this.state.createLibrary({ app: "mail", name: "Mail", path, ownerId: user.id });
     }
   }
 
@@ -231,6 +261,31 @@ export class Context {
     };
   }
 
+  /**
+   * Removes for good what has been in a bin for more than 30 days, in every place: Files
+   * libraries and folders read in place. Run on start and once a day.
+   */
+  async purgeBins(now?: () => Date): Promise<number> {
+    let removed = 0;
+    for (const lib of this.state.libraries()) {
+      const folder =
+        lib.app === "files"
+          ? lib.path
+          : lib.app === "photos"
+            ? (await this.inPlaceOf(lib))?.folder
+            : undefined;
+      if (!folder) continue;
+      const bin = new FileBin(new FileSpace(folder, { writable: true }), now ? { now } : {});
+      try {
+        removed += await bin.purgeOld();
+      } catch (error) {
+        this.log(`bin of ${folder}: ${(error as Error).message}`);
+      }
+    }
+    if (removed) this.usage.invalidate();
+    return removed;
+  }
+
   /** Removes the account and its uploads; its libraries stay. */
   async deleteUser(id: number): Promise<void> {
     const user = this.state.userById(id);
@@ -275,6 +330,87 @@ export class Context {
       this.messages.set(lib.path, open);
     }
     return open;
+  }
+
+  async mailLibrary(lib: Library): Promise<MailLibrary> {
+    if (lib.app !== "mail") throw new StateError("not a Mail library");
+    let open = this.mails.get(lib.path);
+    if (!open) {
+      open = (async () => {
+        await mkdir(lib.path, { recursive: true });
+        return MailLibrary.open(lib.path);
+      })();
+      open.catch(() => this.mails.delete(lib.path));
+      this.mails.set(lib.path, open);
+    }
+    return open;
+  }
+
+  /** Where a mail account's password is kept (encrypted, in the config folder's state). */
+  mailSecret(libraryId: number, account: string): string {
+    return `mail:${libraryId}:${account}`;
+  }
+
+  /** Queues a sync of one mail account; one waiting per account is enough. */
+  queueMailSync(userId: number, libraryId: number, account: string): Job {
+    const waiting = this.state
+      .jobs({ status: "queued", limit: 1000 })
+      .find(
+        (j) => j.kind === "mail-sync" && j.libraryId === libraryId && j.options.account === account,
+      );
+    if (waiting) return waiting;
+    const job = this.state.createJob({
+      userId,
+      libraryId,
+      kind: "mail-sync",
+      inputs: [],
+      options: { account },
+    });
+    this.enqueue(job.id);
+    return job;
+  }
+
+  /** The newest sync job of an account, if any (for "Syncing…" and errors). */
+  mailJob(libraryId: number, account: string): Job | undefined {
+    return this.state
+      .jobs({ limit: 200 })
+      .find(
+        (j) => j.kind === "mail-sync" && j.libraryId === libraryId && j.options.account === account,
+      );
+  }
+
+  /**
+   * Syncs mail accounts on their schedule (every 15 minutes by default, per account): a look
+   * once a minute at which are due. Nothing is queued twice.
+   */
+  startMailSchedule(everyMs = 60_000): void {
+    if (!this.runJobs || this.mailTimer) return;
+    const tick = () => this.syncDueMail().catch((e: Error) => this.log(`mail: ${e.message}`));
+    this.mailTimer = setInterval(tick, everyMs);
+    this.mailTimer.unref();
+    setTimeout(tick, 5_000).unref();
+  }
+
+  async syncDueMail(now = Date.now()): Promise<number> {
+    let queued = 0;
+    const admin = this.state.users().find((u) => u.isAdmin);
+    for (const lib of this.state.libraries().filter((l) => l.app === "mail")) {
+      const userId = lib.ownerId ?? admin?.id;
+      if (userId === undefined) continue;
+      const mail = await this.mailLibrary(lib).catch(() => undefined);
+      if (!mail) continue;
+      for (const account of await mail.accounts()) {
+        if (!account.imap || account.imap.every <= 0) continue;
+        if (!this.vault.has(this.mailSecret(lib.id, account.name))) continue;
+        const last = this.mailJob(lib.id, account.name);
+        if (last && (last.status === "queued" || last.status === "running")) continue;
+        const at = last ? Date.parse(last.finishedAt ?? last.createdAt) : 0;
+        if (now - at < account.imap.every * 60_000) continue;
+        this.queueMailSync(userId, lib.id, account.name);
+        queued++;
+      }
+    }
+    return queued;
   }
 
   /** Bytes a user uses: their own libraries and their uploads. */
@@ -555,6 +691,11 @@ export class Context {
   /** Runs jobs one after the other: imports are heavy, and libraries are written one at a time. */
   private enqueue(jobId: number): void {
     if (!this.runJobs) return;
+    const kind = importKinds.find((k) => k.id === this.state.job(jobId)?.kind);
+    if (kind?.app === "mail") {
+      this.mailQueue = this.mailQueue.then(() => this.run(jobId)).catch(() => {});
+      return;
+    }
     this.queue = this.queue.then(() => this.run(jobId)).catch(() => {});
   }
 
@@ -595,7 +736,11 @@ export class Context {
     };
     try {
       const target =
-        lib.app === "photos" ? await this.photoLibrary(lib) : await this.messageLibrary(lib);
+        lib.app === "photos"
+          ? await this.photoLibrary(lib)
+          : lib.app === "mail"
+            ? await this.mailLibrary(lib)
+            : await this.messageLibrary(lib);
       const summary = await kind.run({
         library: target,
         inputs: job.inputs,
@@ -603,6 +748,10 @@ export class Context {
         tmpDir: this.tmpDir(),
         vision: this.vision,
         onProgress,
+        mail: {
+          password: (account) => this.vault.get(this.mailSecret(lib.id, account)),
+          ...(this.imap ? { connect: this.imap } : {}),
+        },
       });
       this.state.updateJob(jobId, {
         status: "done",
@@ -627,6 +776,18 @@ export class Context {
       if (typeof dropDir === "string") await rm(dropDir, { recursive: true, force: true });
       this.progress.delete(jobId);
       this.usage.invalidate();
+      // Syncs run every few minutes: only the newest of an account is kept in the job list.
+      if (kind.id === "mail-sync") {
+        for (const old of this.state.jobs({ limit: 1000 }))
+          if (
+            old.id !== jobId &&
+            old.kind === "mail-sync" &&
+            old.libraryId === job.libraryId &&
+            old.options.account === job.options.account &&
+            (old.status === "done" || old.status === "failed")
+          )
+            this.state.deleteJob(old.id);
+      }
     }
   }
 
@@ -650,6 +811,7 @@ export class Context {
   /** Waits until queued jobs have run (for tests). */
   async idle(): Promise<void> {
     await this.queue;
+    await this.mailQueue;
   }
 }
 

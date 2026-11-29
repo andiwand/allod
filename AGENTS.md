@@ -9,8 +9,9 @@ Allod is a set of open-source, local-first apps that replace everyday Google ser
 (with tasks), Contacts, Photos, Notes, Documents, and two archives, Mail and Messages. Every app
 works offline on one device with no account; a self-hosted server adds sync and sharing. The
 project is early: Photos (Takeout and plain-file imports, folders read in place, tags, stacks,
-the web gallery), the Messages archive (WhatsApp, Telegram, Signal, Threema), Files (the
-server's folders as they are) and the server with its web app exist. MIT licence. The name may
+the web gallery), the Messages archive (WhatsApp, Telegram, Signal, Threema), the Mail archive
+(IMAP, Google Takeout's mbox; Maildir on disk), Files (the server's folders as they are),
+Documents and the server with its web app exist. MIT licence. The name may
 change.
 
 The first app is Photos: its server part and web UI in TypeScript, phone apps in Swift and

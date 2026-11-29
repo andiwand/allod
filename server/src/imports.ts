@@ -6,10 +6,13 @@ import { mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { openPart } from "@allod/archive";
+import type { MailLibrary } from "@allod/mail-server";
 import type { MessageLibrary } from "@allod/messages-server";
 import { dhash, type PhotoLibrary, SURE } from "@allod/photos-server";
 import { importFiles } from "@allod/source-files";
 import { importTakeout } from "@allod/source-google-takeout";
+import { type ImapConnect, syncAccount } from "@allod/source-imap";
+import { importMbox } from "@allod/source-mbox";
 import { importSignalDesktop } from "@allod/source-signal";
 import { importTelegramExport } from "@allod/source-telegram";
 import { importThreemaBackup } from "@allod/source-threema";
@@ -26,7 +29,7 @@ export interface Progress {
 }
 
 export interface ImportRun {
-  library: PhotoLibrary | MessageLibrary;
+  library: PhotoLibrary | MessageLibrary | MailLibrary;
   inputs: string[];
   options: Record<string, unknown>;
   /** Scratch space on the data disk, for sources that need files unpacked. */
@@ -34,6 +37,8 @@ export interface ImportRun {
   /** Looks at pictures, for tags and search (a model on this server). */
   vision: Vision;
   onProgress: (p: Progress) => void;
+  /** Mail: an account's stored password (for its sync), and how IMAP servers are reached. */
+  mail?: { password: (account: string) => string | undefined; connect?: ImapConnect };
 }
 
 export interface ImportKind {
@@ -299,6 +304,69 @@ export const importKinds: ImportKind[] = [
         chats.push(...r.chats);
       }
       return messageSummary(chats);
+    },
+  },
+  {
+    id: "mbox",
+    app: "mail",
+    label: "Mail (mbox)",
+    hint: "Google Takeout's Mail (the .mbox in Takeout/Mail, or the whole Takeout .zip or .tgz), or .mbox files from Thunderbird or Apple Mail. Gmail's labels are kept.",
+    accept: ".mbox,.mbx,.zip,.tgz,.gz,.tar",
+    options: [
+      {
+        id: "account",
+        label: "Account",
+        placeholder: "e.g. anna@gmail.com (else found in the mail)",
+      },
+    ],
+    async run({ library, inputs, options, onProgress }) {
+      const account = text(options.account);
+      const summary = await importMbox(library as MailLibrary, inputs, {
+        ...(account ? { account } : {}),
+        onProgress: (p) =>
+          onProgress({
+            phase: "Importing",
+            done: p.messages,
+            message: `${p.file.split("/").at(-1) ?? ""} · ${Math.round((p.done / Math.max(1, p.total)) * 100)}%`,
+          }),
+      });
+      return summary as unknown as Record<string, unknown>;
+    },
+  },
+  {
+    id: "mail-sync",
+    app: "mail",
+    hidden: true,
+    label: "Sync mail",
+    hint: "Copies new mail from an account's IMAP server and follows its flags.",
+    accept: "",
+    async run({ library, options, mail, onProgress }) {
+      const mails = library as MailLibrary;
+      const name = String(options.account ?? "");
+      const account = await mails.account(name);
+      if (!account?.imap) throw new Error(`${name} doesn't sync from a server any more`);
+      const password = mail?.password(name);
+      if (!password)
+        throw new Error("the password of this account isn't stored on the server; give it again");
+      const summary = await syncAccount(mails, account, password, {
+        ...(mail?.connect ? { connect: mail.connect } : {}),
+        onProgress: (p) => onProgress(p),
+      });
+      return summary as unknown as Record<string, unknown>;
+    },
+  },
+  {
+    id: "mail-reindex",
+    app: "mail",
+    hidden: true,
+    label: "Read the mail folders",
+    hint: "Reads the account folders again and brings the index up to date.",
+    accept: "",
+    async run({ library, onProgress }) {
+      const count = await (library as MailLibrary).refresh((done, total) =>
+        onProgress({ phase: "Reading mail", done, total }),
+      );
+      return { messages: count };
     },
   },
   {

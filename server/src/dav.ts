@@ -9,7 +9,13 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { type Entry, type FileSpace, FileSpaceError, validName } from "@allod/files-server";
+import {
+  type Entry,
+  FileBin,
+  type FileSpace,
+  FileSpaceError,
+  validName,
+} from "@allod/files-server";
 import { isMediaName, JUNK, type PhotoLibrary } from "@allod/photos-server";
 import { type FilesSummary, importFiles } from "@allod/source-files";
 import { clientAddressOf, LoginGuard } from "./api.ts";
@@ -760,7 +766,8 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
         if (rel.length === 0) throw new HttpError(403, "a place itself can't be deleted");
         const existing = await space.info(path);
         if (!existing.dir) preconditions(req, etagOf(existing));
-        await space.remove(path);
+        // Into the place's bin, as in Files.
+        await new FileBin(space).trash(path, user.username);
         changed();
         send(req, 204);
         return;

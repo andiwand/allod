@@ -65,6 +65,13 @@ export async function serve(
   // Folders read in place may have changed while the server was off.
   ctx.scanFolders().catch((e: Error) => log(`reading folders: ${e.message}`));
   ctx.ensureOwnFiles().catch((e: Error) => log(`files folders: ${e.message}`));
+  // What has been in a bin for 30 days goes for good: now, and once a day.
+  const purgeBins = () => ctx.purgeBins().catch((e: Error) => log(`bins: ${e.message}`));
+  purgeBins();
+  const binTimer = setInterval(purgeBins, 86_400_000);
+  binTimer.unref();
+  ctx.ensureOwnMail().catch((e: Error) => log(`mail archives: ${e.message}`));
+  ctx.startMailSchedule();
 
   const server = createServer(async (raw: IncomingMessage, res: ServerResponse) => {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
@@ -156,6 +163,7 @@ export async function serve(
     context: ctx,
     port,
     close: async () => {
+      clearInterval(binTimer);
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await ctx.close();

@@ -1,0 +1,14 @@
+{
+  "name": "@allod/mail-server",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Mail archive on disk: accounts as folders, mail folders as Maildirs, an index to search",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "postal-mime": "^4.2.1",
+    "smol-toml": "^1.4.0"
+  }
+}

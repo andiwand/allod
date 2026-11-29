@@ -67,6 +67,18 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 - One folder per chat with `messages.jsonl` and media; re-imports add only what is new.
 - One conversation across services; search across all chats.
 
+**Mail** ([spec/mail.md](spec/mail.md))
+- Maildir per mail folder, one folder per account, `account.toml` without passwords; messages as
+  they came, flags in the file names; each message once per account.
+- IMAP accounts (app passwords; presets for Gmail, iCloud, Outlook, GMX, web.de, Posteo,
+  mailbox.org, Fastmail): everything copied, then new mail and changed flags every 15 minutes;
+  for Gmail All Mail once, labels kept as labels. Breaks resume; deletes on the server are kept.
+- Google Takeout's Mail and other `.mbox` files, streamed, also from the Takeout `.zip`.
+- Index with threads and search (`from:`, `subject:`, `has:attachment`, `before:` …), rebuilt
+  from the files; deleting for good with fingerprints in `deleted.jsonl`.
+- Web: accounts and folders, list, threads; HTML mail in a sandbox without scripts, remote images
+  only when asked; attachments, documents opened as pages; sync status in plain words.
+
 **Files** ([spec/files.md](spec/files.md))
 - The server's folders as they are: own folder, admin-mapped folders (read or write), Photos
   library folders.
@@ -86,7 +98,8 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 - Configuration (accounts, jobs, settings) in `/config`, apart from the data in `/data`.
 
 **Sources** ([spec/sources.md](spec/sources.md))
-- `files`, `google-takeout`, `whatsapp` (export and backup), `telegram`, `signal`, `threema`.
+- `files`, `google-takeout`, `whatsapp` (export and backup), `telegram`, `signal`, `threema`,
+  `mbox`, `imap` (pull, scheduled; its password encrypted in the server's configuration).
 - Drop-in detection of what was handed over.
 
 **Container**
@@ -104,9 +117,9 @@ Next, in this order:
 
 After those:
 
-5. **Mail archive:** IMAP with IDLE, Gmail (OAuth), Takeout mbox; `.eml` in Maildir folders;
-   restore with IMAP `APPEND`. As the second real app it also brings search across apps, asking
-   questions (LLM slot) and the MCP server.
+5. **Mail, further:** flags pushed back and IMAP IDLE; Gmail over OAuth; deletes mirrored by
+   choice; restore with IMAP `APPEND`; `.eml` and `.pst` imports. Then search across apps,
+   asking questions (LLM slot) and the MCP server.
 6. **Calendar + Contacts:** `.ics` per item, vCard 4 per contact; CalDAV/CardDAV so phones and
    Thunderbird work as clients; import from Google APIs or Takeout.
 7. **Notes:** Markdown with front matter, attachments next to the note, Keep import. One writer
@@ -120,7 +133,6 @@ After those:
 ### Loose ends
 
 - A per-library write queue, so edits and scans can't race.
-- A bin for Files (see "Open points" in [spec/files.md](spec/files.md)).
 - Share links.
 - A smaller ffmpeg in the image.
 - Messages deleted from a WhatsApp export can come back through a later backup.
@@ -205,8 +217,8 @@ their own devices.
 ## Repository layout
 
 See "Layout" in [AGENTS.md](AGENTS.md). In short: `spec/` (formats; `spec/api/` planned),
-`packages/` (archive, web-ui), `apps/<app>/{server,web,ios,android}/` (photos, messages, files
-today), `sources/`, `server/` (with the shell in `server/web/`), `brand/`, `website/`, and later
+`packages/` (archive, web-ui), `apps/<app>/{server,web,ios,android}/` (photos, messages, files,
+documents, mail today), `sources/`, `server/` (with the shell in `server/web/`), `brand/`, `website/`, and later
 `browser-extension/` and `desktop/`. Native apps share no code and follow `spec/api/`; each app
 builds alone.
 

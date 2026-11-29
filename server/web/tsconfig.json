@@ -16,6 +16,7 @@
     "src/**/*",
     "../../packages/web-ui/src/**/*",
     "../../apps/photos/web/src/**/*",
-    "../../apps/messages/web/src/**/*"
+    "../../apps/messages/web/src/**/*",
+    "../../apps/mail/web/src/**/*"
   ]
 }

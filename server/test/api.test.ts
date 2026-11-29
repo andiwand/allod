@@ -160,6 +160,7 @@ describe("setup and sign-in", () => {
       (me.data.libraries as { app: string; role: string }[]).map((l) => [l.app, l.role]),
     ).toEqual([
       ["files", "owner"],
+      ["mail", "owner"],
       ["messages", "owner"],
       ["photos", "owner"],
     ]);
@@ -348,6 +349,7 @@ describe("uploads and imports", () => {
       "telegram",
       "signal",
       "threema",
+      "mbox",
     ]);
 
     const { makeProfile } = await import("../../sources/signal/test/fixtures.ts");
@@ -749,6 +751,113 @@ describe("files", () => {
     }[];
     const adminOwn = adminPlaces.find((p) => p.name === "My files")?.id;
     expect((await anna.call("GET", `/api/files/${adminOwn}/list`)).status).toBe(404);
+  });
+});
+
+describe("files: the bin", () => {
+  interface Item {
+    id: string;
+    name: string;
+    path: string;
+    by: string;
+    size: number;
+    dir: boolean;
+    deletedAt: string;
+  }
+  const bin = async (id: number) =>
+    (await anna.call("GET", `/api/files/${id}/bin`)).data as unknown as {
+      items: Item[];
+      bytes: number;
+      days: number;
+      quota: string | null;
+    };
+
+  it("deletes into the bin, restores, deletes for good and empties", async () => {
+    const id = (
+      (await anna.call("GET", "/api/files")).data.places as { id: number; name: string }[]
+    ).find((p) => p.name === "My files")?.id as number;
+    await anna.call("DELETE", `/api/files/${id}/bin`);
+    await anna.call("POST", `/api/files/${id}/folder`, { path: "", name: "Letters" });
+    const bytes = Buffer.from("Dear Anna");
+    const up = (await anna.call("POST", "/api/uploads", { name: "letter.txt", size: bytes.length }))
+      .data.upload as { id: string };
+    await anna.call("PUT", `/api/uploads/${up.id}`, new Uint8Array(bytes), {
+      "content-range": `bytes 0-${bytes.length - 1}/${bytes.length}`,
+    });
+    await anna.call("POST", `/api/files/${id}/upload`, { path: "Letters", uploads: [up.id] });
+
+    // Deleting moves it to the bin, and says so.
+    const gone = await anna.call("DELETE", `/api/files/${id}/item?path=Letters/letter.txt`);
+    expect(gone.status).toBe(200);
+    expect(gone.data.item).toMatchObject({ name: "letter.txt", path: "Letters/letter.txt" });
+    const list = async (path: string) =>
+      ((await anna.call("GET", `/api/files/${id}/list?path=${path}`)).data.entries as Item[]).map(
+        (e) => e.name,
+      );
+    expect(await list("Letters")).toEqual([]);
+    expect(await list("")).not.toContain(".allod-bin");
+    expect((await anna.call("GET", `/api/files/${id}/list?path=.allod-bin`)).status).toBe(404);
+    let shown = await bin(id);
+    expect(shown).toMatchObject({ bytes: bytes.length, days: 30, quota: "yours" });
+    expect(shown.items).toMatchObject([
+      { name: "letter.txt", path: "Letters/letter.txt", by: "anna", size: bytes.length },
+    ]);
+    // It still counts towards her quota: it is in her folder.
+    expect(existsSync(join(work, "data", "users", "anna", "files", ".allod-bin"))).toBe(true);
+
+    // Restored, it is back where it was, its folder made again if it went too.
+    await anna.call("DELETE", `/api/files/${id}/item?path=Letters`);
+    const restore = await anna.call(
+      "POST",
+      `/api/files/${id}/bin/${(shown.items[0] as Item).id}/restore`,
+    );
+    expect(restore.data.path).toBe("Letters/letter.txt");
+    expect(await list("Letters")).toEqual(["letter.txt"]);
+    shown = await bin(id);
+    expect(shown.items).toMatchObject([{ name: "Letters", dir: true }]);
+
+    // Deleted for good, one item; emptied, all of it.
+    const folder = shown.items[0] as Item;
+    expect((await anna.call("DELETE", `/api/files/${id}/bin/${folder.id}`)).status).toBe(200);
+    expect((await bin(id)).items).toEqual([]);
+    await anna.call("DELETE", `/api/files/${id}/item?path=Letters/letter.txt`);
+    await anna.call("DELETE", `/api/files/${id}/item?path=Letters`);
+    expect((await anna.call("DELETE", `/api/files/${id}/bin`)).data.removed).toBe(2);
+    expect(await bin(id)).toMatchObject({ items: [], bytes: 0 });
+
+    // Ids from the request stay in the bin.
+    for (const bad of ["..", "x%2F..%2F..", "%2E%2E"])
+      expect((await anna.call("POST", `/api/files/${id}/bin/${bad}/restore`)).status).toBe(404);
+  });
+
+  it("removes what has been in a bin for more than 30 days", async () => {
+    const id = (
+      (await anna.call("GET", "/api/files")).data.places as { id: number; name: string }[]
+    ).find((p) => p.name === "My files")?.id as number;
+    await anna.call("POST", `/api/files/${id}/folder`, { path: "", name: "Old" });
+    await anna.call("DELETE", `/api/files/${id}/item?path=Old`);
+    expect((await bin(id)).items.map((i) => i.name)).toContain("Old");
+    const later = new Date(Date.now() + 31 * 86_400_000);
+    expect(await server.context.purgeBins(() => later)).toBeGreaterThanOrEqual(1);
+    expect((await bin(id)).items.map((i) => i.name)).not.toContain("Old");
+  });
+
+  it("is not for those who can only look", async () => {
+    const places = (await anna.call("GET", "/api/files")).data.places as {
+      id: number;
+      name: string;
+      kind: string;
+    }[];
+    const family = places.find((p) => p.name === "Family documents")?.id as number;
+    const photos = places.find((p) => p.kind === "photos")?.id as number;
+    for (const lib of [family, photos]) {
+      expect((await anna.call("GET", `/api/files/${lib}/bin`)).status).toBe(403);
+      expect((await anna.call("DELETE", `/api/files/${lib}/bin`)).status).toBe(403);
+      expect((await anna.call("POST", `/api/files/${lib}/bin/a-0123456789ab/restore`)).status).toBe(
+        403,
+      );
+    }
+    expect(existsSync(join(work, "family-docs", ".allod-bin"))).toBe(false);
   });
 });
 

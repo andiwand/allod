@@ -116,6 +116,24 @@ describe("a folder read in place", () => {
     expect(await library.scanFolder()).toMatchObject({ added: 0, changed: 0, gone: 0 });
   });
 
+  it("leaves out what Files put in its bin, and sees it again when it is back", async () => {
+    await library.scanFolder();
+    // Deleting in Files moves to <place>/.allod-bin/<id>/content/<name> (spec/files.md).
+    const binned = join(folder, ".allod-bin", "m1-0123456789ab", "content", "Garden");
+    await mkdir(join(binned, ".."), { recursive: true });
+    await rename(join(folder, "Garden"), binned);
+    expect(await library.scanFolder()).toMatchObject({ files: 3, gone: 1 });
+    expect(library.items({ primaryOnly: true }).map((i) => i.path)).not.toContain(
+      "folder/Garden/DCIM/rose.jpg",
+    );
+    // Restored, it comes back with what was known about it (its sidecar stayed).
+    await rename(binned, join(folder, "Garden"));
+    expect(await library.scanFolder()).toMatchObject({ files: 4 });
+    expect(library.items({ primaryOnly: true }).map((i) => i.path)).toContain(
+      "folder/Garden/DCIM/rose.jpg",
+    );
+  });
+
   it("imports into its subfolder under their own names", async () => {
     await library.scanFolder();
     const staged = await library.stage(

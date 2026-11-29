@@ -241,8 +241,9 @@ export class FileSpace {
         yield chunk;
       }
     };
+    const out = createWriteStream(tmp, { flags: "wx" });
     try {
-      await pipeline(data, counter, createWriteStream(tmp, { flags: "wx" }));
+      await pipeline(data, counter, out);
       if (options.modified) await utimes(tmp, options.modified, options.modified);
       if (options.overwrite) await rename(tmp, abs);
       else {
@@ -253,6 +254,8 @@ export class FileSpace {
         await rm(tmp, { force: true });
       }
     } catch (error) {
+      // A stream that fails early may still be opening its file: wait for it, then remove it.
+      if (!out.closed) await new Promise<void>((done) => out.once("close", () => done()));
       await rm(tmp, { force: true });
       throw error;
     }
@@ -373,7 +376,7 @@ export class FileSpace {
    * Run as root, what Allod makes in the folder gets the folder's owner and group, so it stays
    * the user's. Otherwise it belongs to whoever runs Allod.
    */
-  private async adopt(abs: string): Promise<void> {
+  async adopt(abs: string): Promise<void> {
     if (process.getuid?.() !== 0) return;
     const owner = await stat(this.root).catch(() => undefined);
     if (owner) await chown(abs, owner.uid, owner.gid).catch(() => {});

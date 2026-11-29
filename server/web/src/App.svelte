@@ -1,5 +1,6 @@
 <script lang="ts">
 import { Files } from "@allod/files-web";
+import { Mail } from "@allod/mail-web";
 import { Messages } from "@allod/messages-web";
 import { Photos } from "@allod/photos-web";
 import { bytes, get, Icon, type Library, onUnauthorized, post, type User } from "@allod/web-ui";
@@ -54,6 +55,7 @@ async function signOut() {
 
 const photoLibs = $derived(libraries.filter((l) => l.app === "photos"));
 const messageLibs = $derived(libraries.filter((l) => l.app === "messages"));
+const mailLibs = $derived(libraries.filter((l) => l.app === "mail"));
 const parts = $derived(route.parts);
 const section = $derived(parts[0] ?? "photos");
 
@@ -64,6 +66,7 @@ function pick(list: Library[], id: string | undefined): Library | undefined {
 const nav = [
   { id: "photos", label: "Photos", mark: "/brand/apps/photos.svg", to: "/photos" },
   { id: "messages", label: "Messages", mark: "/brand/apps/messages.svg", to: "/messages" },
+  { id: "mail", label: "Mail", mark: "/brand/apps/mail.svg", to: "/mail" },
   { id: "files", label: "Files", mark: "/brand/apps/files.svg", to: "/files" },
 ];
 const PHOTO_VIEWS = ["albums", "undated", "received", "album", "tag", "review", "search"] as const;
@@ -75,6 +78,7 @@ $effect(() => {
     photos: "Photos",
     messages: "Messages",
     files: "Files",
+    mail: "Mail",
     import: "Import",
     admin: "Admin",
   };
@@ -164,6 +168,13 @@ $effect(() => {
           />
         {:else}
           <p class="none">You have no Messages archive. Ask an admin to give you one.</p>
+        {/if}
+      {:else if section === "mail"}
+        {@const lib = pick(mailLibs, parts[1])}
+        {#if lib}
+          <Mail libraries={mailLibs} library={lib} params={route.params} navigate={route.go} />
+        {:else}
+          <p class="none">You have no Mail archive. Ask an admin to give you one.</p>
         {/if}
       {:else if section === "files"}
         <Files placeId={parts[1]} path={parts.slice(2).join("/")} navigate={route.go} />

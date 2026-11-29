@@ -10,9 +10,10 @@ for sync and sharing.</p>
 
 > Allod is early. What works today: Photos (import a Google Takeout or any photos and videos
 > into a clean, open library, or read a photo folder you already have in place), the Messages
-> archive (WhatsApp, Telegram, Signal and Threema), Files, and a server with a web app for all
-> of them, ready for Docker. Calendar, Contacts, Notes, Documents and Mail are planned. The plan
-> is in [PLAN.md](PLAN.md). The name may change.
+> archive (WhatsApp, Telegram, Signal and Threema), the Mail archive (any IMAP account, Gmail,
+> Google Takeout's mbox), Files, and a server with a web app for all of them, ready for Docker.
+> Calendar, Contacts, Notes and Documents are planned. The plan is in [PLAN.md](PLAN.md). The
+> name may change.
 
 An *allod* (allodium) was land held outright, owned in full. Allod applies that idea to your
 data. It gives you the everyday services you rely on, but:
@@ -37,7 +38,7 @@ data. It gives you the everyday services you rely on, but:
 | Contacts  | Address book (`.vcf`), served over CardDAV                       | planned |
 | Notes     | Markdown notes                                                   | planned |
 | Documents | Office documents, built on [OpenDocument.core](https://github.com/opendocument-app/OpenDocument.core) | planned |
-| Mail      | An archive of your mailboxes: searchable and restorable. Not a mail server | planned |
+| Mail      | An archive of your mailboxes (IMAP, Gmail, Takeout), searchable. Not a mail server | works |
 
 ## Bring your photos home
 
@@ -126,6 +127,48 @@ Each chat becomes a folder: `<service>/<chat>/messages.jsonl` (one message per l
 `media/` with the photos, videos and voice messages, and `chat.toml`. Importing a newer
 export of the same chat adds only what is new.
 
+## Keep your mail
+
+Mail is an archive: it copies your mail in, keeps every message as a file of its own (in
+Maildir folders, which Thunderbird, mutt, Dovecot and others read), and makes it searchable. It
+sends nothing and changes nothing on your mail server. Mail deleted there stays in your archive.
+
+**Gmail, once and for all, with Google Takeout:** at [takeout.google.com](https://takeout.google.com)
+choose only **Mail**, download the export, and drop the `.zip` (or the `.mbox` inside
+`Takeout/Mail/`) on the web app's import page. Or from the command line:
+
+```sh
+pnpm allod mail import mbox ~/Downloads/takeout-*.zip --library ~/Mail --account you@gmail.com
+```
+
+Each message is stored once, in the folder its labels say (Inbox, Sent, your own label, else
+Archive); its labels are kept beside it. Thunderbird's and Apple Mail's `.mbox` exports work
+the same way.
+
+**Any account, and staying in step, over IMAP:** in the web app, Mail → **Add an account**,
+give your address and an **app password**: Gmail (myaccount.google.com/apppasswords, with
+2-Step Verification on), iCloud (account.apple.com), Fastmail, GMX, web.de and most others want
+one instead of your usual password. Allod tries it, copies everything (for Gmail: All Mail once,
+with your labels), then looks for new mail every 15 minutes. The password is stored on the
+server, encrypted, so it can sync while you're away; an admin of the server could read it.
+Takeout first and IMAP after works well: what is there already isn't downloaded again.
+
+```sh
+ALLOD_MAIL_PASSWORD=… pnpm allod mail sync --library ~/Mail --account you@example.org --host imap.example.org
+```
+
+What you get:
+
+```
+Mail/
+  you@gmail.com/
+    account.toml            where it comes from (never a password)
+    INBOX/cur/1717230000.M412Q3Ra1b2c3d4.allod:2,S    one file per message, flags in the name
+    Sent/  Archive/  Work/Clients/
+    labels.jsonl            Gmail's labels
+  deleted.jsonl             what you deleted, so it doesn't come back
+```
+
 ## The web app
 
 `allod serve` runs the server with its web app:
@@ -136,10 +179,15 @@ export of the same chat adds only what is new.
   isn't sure of.
 - **Messages:** your chats from every service, one conversation even when it spans WhatsApp
   and Signal.
+- **Mail:** your accounts and their folders, threads, search (`from:`, `subject:`,
+  `has:attachment`, `before:2020` …), attachments (documents open as pages), and how each
+  account's sync went. Mail is shown in a sandbox that runs no scripts, and pictures from the
+  web load only when you ask, so senders can't see when you read their mail.
 - **Files:** your own folder, folders an admin gives you, and the folders of your Photos
   libraries, to browse, add to and tidy up. Office files and PDFs open as pages (Documents).
-- **Import:** drop anything in (photos, folders, zips, a Takeout, chat exports and backups) and
-  it works out what it is; admins can also pick from the server's folders.
+  What you delete waits in a bin for 30 days.
+- **Import:** drop anything in (photos, folders, zips, a Takeout, chat exports and backups,
+  mbox files) and it works out what it is; admins can also pick from the server's folders.
 - **Admin:** users, quotas, shared libraries and folders.
 
 Install it on a phone or computer like an app: in Chrome or Edge, use the install button in the

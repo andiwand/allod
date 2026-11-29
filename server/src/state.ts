@@ -15,8 +15,8 @@ const scrypt = promisify(scryptCb) as (
   options: { N: number; r: number; p: number; maxmem: number },
 ) => Promise<Buffer>;
 
-export type App = "photos" | "messages" | "files";
-export const APPS: readonly App[] = ["photos", "messages", "files"];
+export type App = "photos" | "messages" | "files" | "mail";
+export const APPS: readonly App[] = ["photos", "messages", "files", "mail"];
 export type Role = "read" | "write";
 
 export interface User {
@@ -279,6 +279,11 @@ export class State {
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS secrets (
+        scope TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS app_passwords (
         id INTEGER PRIMARY KEY,
@@ -609,6 +614,10 @@ export class State {
     ).map(job);
   }
 
+  deleteJob(id: number): void {
+    this.db.prepare("DELETE FROM jobs WHERE id = ?").run(id);
+  }
+
   updateJob(
     id: number,
     patch: Partial<
@@ -681,6 +690,27 @@ export class State {
         .prepare("UPDATE app_passwords SET last_used_at = ? WHERE id = ?")
         .run(at, r.password_id);
     return user(r);
+  }
+
+  // ---------- secrets (encrypted by the caller, see secrets.ts) ----------
+
+  secret(scope: string): string | undefined {
+    const r = this.db.prepare("SELECT value FROM secrets WHERE scope = ?").get(scope) as
+      | { value: string }
+      | undefined;
+    return r?.value;
+  }
+
+  setSecret(scope: string, value: string): void {
+    this.db
+      .prepare(
+        "INSERT INTO secrets (scope, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (scope) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+      )
+      .run(scope, value, now());
+  }
+
+  deleteSecret(scope: string): void {
+    this.db.prepare("DELETE FROM secrets WHERE scope = ?").run(scope);
   }
 
   // ---------- settings ----------

@@ -1,9 +1,10 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
-// The Allod command line: the server, its users, and imports into Photos and Messages libraries.
+// The Allod command line: the server, its users, and imports into Photos, Messages and Mail.
 
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { accountFolder, MailLibrary } from "@allod/mail-server";
 import { MessageLibrary } from "@allod/messages-server";
 import {
   type LibraryWarning,
@@ -17,6 +18,8 @@ import {
   type ProgressEvent,
   type TakeoutSummary,
 } from "@allod/source-google-takeout";
+import { syncAccount } from "@allod/source-imap";
+import { importMbox } from "@allod/source-mbox";
 import { defaultSignalFolder, importSignalDesktop } from "@allod/source-signal";
 import { importTelegramExport } from "@allod/source-telegram";
 import { importThreemaBackup } from "@allod/source-threema";
@@ -37,6 +40,9 @@ ${pc.bold("Usage")}
   allod messages import telegram|signal|threema|whatsapp-backup … --library <folder>
   allod photos reindex --library <folder>
   allod messages import whatsapp <export>... --library <folder>
+  allod mail import mbox <file or folder>... --library <folder> [--account <name>]
+  allod mail sync --library <folder> --account <name> [--host … --user …]
+  allod mail reindex --library <folder>
 
 ${pc.bold("Serve")}
   Runs the Allod server with its web app: photos, messages, imports, users.
@@ -94,6 +100,20 @@ ${pc.bold("Photos as they are")}
                      Allod's own data stays in --library. With --write, deleting and keeping the
                      better copy change files there; without, they only hide them. Run it again
                      (without --folder) to pick up what changed.
+
+${pc.bold("Mail")}
+  allod mail import mbox <file, folder or Takeout .zip>... --library <folder> [--account <name>]
+                     .mbox files: Google Takeout's Mail (Gmail's labels decide the folder and are
+                     kept), Thunderbird or Apple Mail. Each message is stored once, as a file in a
+                     Maildir. The account is found in the mail if not given.
+  allod mail sync --library <folder> --account <name>
+                     Copies new mail from the account's IMAP server (as account.toml says) and
+                     follows flags. The password comes from ALLOD_MAIL_PASSWORD or a prompt; it is
+                     not stored. Gmail and others need an app password.
+                     To set up the account first: --host imap.example.org [--port 993]
+                     [--user <name>] [--starttls] (port 143 and STARTTLS instead of TLS).
+  allod mail reindex --library <folder>
+                     Reads the Maildirs again and rebuilds .allod/index.sqlite.
 
 ${pc.bold("Rebuild the index")}
   allod photos reindex --library <folder>
@@ -678,6 +698,109 @@ async function reindex(args: string[]): Promise<void> {
   }
 }
 
+async function mailCommand(command: string | undefined, args: string[]): Promise<void> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      library: { type: "string" },
+      account: { type: "string" },
+      host: { type: "string" },
+      port: { type: "string" },
+      user: { type: "string" },
+      starttls: { type: "boolean" },
+    },
+  });
+  if (!values.library) fail("--library <folder> is missing");
+  const root = fromCwd(values.library);
+  const library = await MailLibrary.open(root);
+  const status = new Status();
+  try {
+    if (command === "reindex") {
+      const count = await library.rebuild((done, total) =>
+        status.update(`${bar(total ? done / total : 1)} ${number(done)}/${number(total)}`),
+      );
+      status.clear();
+      process.stdout.write(`${pc.green("✔")} Indexed ${plural(count, "message")}\n`);
+      return;
+    }
+    if (command === "import") {
+      if (positionals[0] !== "mbox")
+        fail("usage: allod mail import mbox <file or folder>... --library <folder>");
+      const inputs = positionals.slice(1).map(fromCwd);
+      if (inputs.length === 0) fail("give the .mbox files (or the Takeout) to import");
+      process.stdout.write(`${pc.bold("Importing mail")} into ${pc.cyan(root)}\n\n`);
+      const s = await importMbox(library, inputs, {
+        ...(values.account ? { account: values.account } : {}),
+        onProgress: (p) =>
+          status.update(
+            `${bar(p.total ? p.done / p.total : 0)} ${number(p.messages)} messages  ${pc.dim(p.file.split("/").at(-1) ?? "")}`,
+          ),
+      });
+      status.clear();
+      process.stdout.write(
+        `${pc.green("✔")} ${pc.bold(s.account)}: ${plural(s.added, "new message")}` +
+          (s.duplicates ? pc.dim(`, ${number(s.duplicates)} already there`) : "") +
+          (s.deleted ? pc.dim(`, ${number(s.deleted)} deleted before`) : "") +
+          "\n",
+      );
+      for (const [folder, n] of Object.entries(s.folders))
+        process.stdout.write(`  ${folder.padEnd(24)} ${number(n).padStart(7)}\n`);
+      if (s.damaged > 0)
+        process.stdout.write(
+          `${pc.yellow("note")} ${plural(s.damaged, "message")} couldn't be read and were skipped\n`,
+        );
+      return;
+    }
+    if (command === "sync") {
+      if (!values.account) fail("--account <name> is missing");
+      const name = accountFolder(values.account);
+      let account = await library.account(name);
+      if (values.host) {
+        const tls = values.starttls !== true;
+        account = {
+          ...(account ?? { name }),
+          name,
+          source: "imap",
+          imap: {
+            host: values.host,
+            port: Number(values.port ?? (tls ? 993 : 143)),
+            tls,
+            user: values.user ?? values.account,
+            every: account?.imap?.every ?? 15,
+          },
+        };
+        if (values.account.includes("@")) account.address = values.account;
+        await library.saveAccount(account);
+      }
+      if (!account?.imap) fail(`${name} has no IMAP server yet: give --host (and --user)`);
+      const password =
+        process.env.ALLOD_MAIL_PASSWORD ??
+        (await prompt(`App password for ${account.imap.user} at ${account.imap.host}: `));
+      const s = await syncAccount(library, account, password, {
+        onProgress: (p) =>
+          status.update(
+            p.total
+              ? `${bar((p.done ?? 0) / p.total)} ${number(p.done ?? 0)}/${number(p.total)}  ${pc.dim(p.message ?? "")}`
+              : `${pc.dim(p.phase)} ${p.message ?? ""}`,
+          ),
+      });
+      status.clear();
+      process.stdout.write(
+        `${pc.green("✔")} ${pc.bold(s.account)}: ${plural(s.added, "new message")} from ${plural(s.folders, "folder")}` +
+          (s.updated ? `, ${plural(s.updated, "change")} of flags` : "") +
+          (s.duplicates ? pc.dim(`, ${number(s.duplicates)} already there`) : "") +
+          "\n",
+      );
+      return;
+    }
+    fail("usage: allod mail import mbox|sync|reindex … --library <folder>");
+  } finally {
+    status.clear();
+    library.close();
+  }
+}
+
 async function main(argv: string[]): Promise<void> {
   const [app, command, ...rest] = argv;
   if (!app || app === "help" || app === "--help" || app === "-h") {
@@ -693,6 +816,7 @@ async function main(argv: string[]): Promise<void> {
     return importPlainFiles(rest.slice(1));
   }
   if (app === "serve") return serveCommand(argv.slice(1));
+  if (app === "mail") return mailCommand(command, rest);
   if (app === "users") return usersCommand(argv.slice(1));
   if (app === "messages" && command === "import" && rest[0] === "whatsapp") {
     return importWhatsApp(rest.slice(1));
