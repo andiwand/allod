@@ -117,6 +117,7 @@ it("finds files by name and by what documents say, and albums by name", async ()
     mail: [],
     messages: [],
     files: [],
+    notes: [],
   });
 });
 

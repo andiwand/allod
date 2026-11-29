@@ -271,6 +271,17 @@ importers:
         specifier: ^5.40.0
         version: 5.59.1
 
+  apps/notes/server: {}
+
+  apps/notes/web:
+    dependencies:
+      '@allod/web-ui':
+        specifier: workspace:*
+        version: link:../../../packages/web-ui
+      svelte:
+        specifier: ^5.40.0
+        version: 5.59.1
+
   apps/photos/server:
     dependencies:
       '@allod/seal':
@@ -368,6 +379,9 @@ importers:
       '@allod/messages-server':
         specifier: workspace:*
         version: link:../apps/messages/server
+      '@allod/notes-server':
+        specifier: workspace:*
+        version: link:../apps/notes/server
       '@allod/photos-server':
         specifier: workspace:*
         version: link:../apps/photos/server
@@ -377,6 +391,9 @@ importers:
       '@allod/source-files':
         specifier: workspace:*
         version: link:../sources/files
+      '@allod/source-google-keep':
+        specifier: workspace:*
+        version: link:../sources/google-keep
       '@allod/source-google-takeout':
         specifier: workspace:*
         version: link:../sources/google-takeout
@@ -410,6 +427,9 @@ importers:
       sharp:
         specifier: ^0.35.5
         version: 0.35.5(@types/node@24.19.2)
+      yazl:
+        specifier: ^3.3.0
+        version: 3.3.1
     devDependencies:
       '@types/yazl':
         specifier: ^3.0.0
@@ -420,9 +440,6 @@ importers:
       tar-stream:
         specifier: ^3.1.0
         version: 3.2.2(bare-buffer@3.7.3)
-      yazl:
-        specifier: ^3.3.0
-        version: 3.3.1
 
   server/web:
     dependencies:
@@ -438,6 +455,9 @@ importers:
       '@allod/messages-web':
         specifier: workspace:*
         version: link:../../apps/messages/web
+      '@allod/notes-web':
+        specifier: workspace:*
+        version: link:../../apps/notes/web
       '@allod/photos-web':
         specifier: workspace:*
         version: link:../../apps/photos/web
@@ -482,6 +502,15 @@ importers:
       yazl:
         specifier: ^3.3.0
         version: 3.3.1
+
+  sources/google-keep:
+    dependencies:
+      '@allod/archive':
+        specifier: workspace:*
+        version: link:../../packages/archive
+      '@allod/notes-server':
+        specifier: workspace:*
+        version: link:../../apps/notes/server
 
   sources/google-takeout:
     dependencies:

@@ -8,8 +8,10 @@ import { pipeline } from "node:stream/promises";
 import { openPart } from "@allod/archive";
 import type { MailLibrary } from "@allod/mail-server";
 import type { MessageLibrary } from "@allod/messages-server";
+import type { NotesLibrary } from "@allod/notes-server";
 import { dhash, type PhotoLibrary, SURE } from "@allod/photos-server";
 import { importFiles } from "@allod/source-files";
+import { importKeep } from "@allod/source-google-keep";
 import { importTakeout } from "@allod/source-google-takeout";
 import { type ImapConnect, syncAccount } from "@allod/source-imap";
 import { importMbox } from "@allod/source-mbox";
@@ -29,7 +31,7 @@ export interface Progress {
 }
 
 export interface ImportRun {
-  library: PhotoLibrary | MessageLibrary | MailLibrary;
+  library: PhotoLibrary | MessageLibrary | MailLibrary | NotesLibrary;
   inputs: string[];
   options: Record<string, unknown>;
   /** Scratch space on the data disk, for sources that need files unpacked. */
@@ -304,6 +306,19 @@ export const importKinds: ImportKind[] = [
         chats.push(...r.chats);
       }
       return messageSummary(chats);
+    },
+  },
+  {
+    id: "google-keep",
+    app: "notes",
+    label: "Google Keep",
+    hint: "Google Takeout's Keep (the Keep folder, or the Takeout .zip or .tgz): notes, lists, pictures, colours and labels.",
+    accept: ".zip,.tgz,.gz,.tar,.json",
+    async run({ library, inputs, onProgress }) {
+      const summary = await importKeep(library as NotesLibrary, inputs, (done, name) =>
+        onProgress({ phase: "Importing notes", done, message: name }),
+      );
+      return summary as unknown as Record<string, unknown>;
     },
   },
   {

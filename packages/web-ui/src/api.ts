@@ -70,7 +70,7 @@ export function qs(params: Record<string, string | number | boolean | undefined 
 
 export interface Library {
   id: number;
-  app: "photos" | "messages" | "files" | "mail";
+  app: "photos" | "messages" | "files" | "mail" | "notes";
   name: string;
   path: string;
   ownerId: number | null;

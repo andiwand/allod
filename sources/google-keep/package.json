@@ -1,0 +1,14 @@
+{
+  "name": "@allod/source-google-keep",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Imports Google Keep from a Google Takeout into Notes",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@allod/archive": "workspace:*",
+    "@allod/notes-server": "workspace:*"
+  }
+}

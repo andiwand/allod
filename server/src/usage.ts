@@ -19,6 +19,8 @@ export async function folderBytes(folders: string[]): Promise<number> {
     for (const entry of entries) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) {
+        // Caches (indexes, thumbnails) aren't the user's data: they are made again at will.
+        if (entry.name === ".allod") continue;
         await walk(path);
       } else if (entry.isFile()) {
         const info = await lstat(path).catch(() => undefined);

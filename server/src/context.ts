@@ -17,6 +17,7 @@ import { DocumentRenderer } from "@allod/documents-server";
 import { FileBin, FileSpace } from "@allod/files-server";
 import { MailLibrary } from "@allod/mail-server";
 import { MessageLibrary } from "@allod/messages-server";
+import { NotesLibrary } from "@allod/notes-server";
 import {
   CONFIG_FILE,
   loadOrCreateConfig,
@@ -90,6 +91,7 @@ export class Context {
   readonly usage = new UsageCache();
   readonly log: (line: string) => void;
   private readonly photos = new Map<string, Promise<PhotoLibrary>>();
+  private readonly notes = new Map<string, NotesLibrary>();
   /** Encrypting on arrival, per place (its entry key in memory, at most an hour). */
   private readonly sealers = new Map<string, ArrivalSealer>();
   private readonly messages = new Map<string, Promise<MessageLibrary>>();
@@ -176,8 +178,9 @@ export class Context {
       messages: "Messages",
       files: "My files",
       mail: "Mail",
+      notes: "Notes",
     };
-    for (const app of ["photos", "messages", "files", "mail"] as App[]) {
+    for (const app of ["photos", "messages", "files", "mail", "notes"] as App[]) {
       const path = join(folder, app);
       await mkdir(path, { recursive: true });
       this.state.createLibrary({ app, name: names[app], path, ownerId: user.id });
@@ -195,6 +198,29 @@ export class Context {
       await mkdir(path, { recursive: true });
       this.state.createLibrary({ app: "files", name: "My files", path, ownerId: user.id });
     }
+  }
+
+  /** Every user has a library of `app` of their own; accounts from before it get theirs here. */
+  async ensureOwn(app: App, name: string): Promise<void> {
+    const libraries = this.state.libraries();
+    for (const user of this.state.users()) {
+      if (libraries.some((l) => l.app === app && l.ownerId === user.id)) continue;
+      const path = join(this.dataDir, "users", user.username, app);
+      if (libraries.some((l) => l.path === path)) continue;
+      await mkdir(path, { recursive: true });
+      this.state.createLibrary({ app, name, path, ownerId: user.id });
+    }
+  }
+
+  /** A Notes library (a folder of Markdown notes). */
+  notesLibrary(lib: Library): NotesLibrary {
+    if (lib.app !== "notes") throw new StateError("not a Notes library");
+    let open = this.notes.get(lib.path);
+    if (!open) {
+      open = new NotesLibrary(lib.path);
+      this.notes.set(lib.path, open);
+    }
+    return open;
   }
 
   /** Every user has a Mail archive of their own; accounts from before Mail get theirs here. */
@@ -320,7 +346,7 @@ export class Context {
     let removed = 0;
     for (const lib of this.state.libraries()) {
       const folder =
-        lib.app === "files"
+        lib.app === "files" || lib.app === "notes"
           ? lib.path
           : lib.app === "photos"
             ? (await this.inPlaceOf(lib))?.folder
@@ -805,7 +831,9 @@ export class Context {
           ? await this.photoLibrary(lib)
           : lib.app === "mail"
             ? await this.mailLibrary(lib)
-            : await this.messageLibrary(lib);
+            : lib.app === "notes"
+              ? this.notesLibrary(lib)
+              : await this.messageLibrary(lib);
       const summary = await kind.run({
         library: target,
         inputs: job.inputs,

@@ -2,6 +2,7 @@
 import { Files } from "@allod/files-web";
 import { Mail } from "@allod/mail-web";
 import { Messages } from "@allod/messages-web";
+import { Notes } from "@allod/notes-web";
 import { Photos } from "@allod/photos-web";
 import {
   bytes,
@@ -74,6 +75,7 @@ async function signOut() {
 const photoLibs = $derived(libraries.filter((l) => l.app === "photos"));
 const messageLibs = $derived(libraries.filter((l) => l.app === "messages"));
 const mailLibs = $derived(libraries.filter((l) => l.app === "mail"));
+const notesLibs = $derived(libraries.filter((l) => l.app === "notes"));
 const parts = $derived(route.parts);
 const section = $derived(parts[0] ?? "photos");
 
@@ -86,6 +88,7 @@ const nav = [
   { id: "messages", label: "Messages", mark: "/brand/apps/messages.svg", to: "/messages" },
   { id: "mail", label: "Mail", mark: "/brand/apps/mail.svg", to: "/mail" },
   { id: "files", label: "Files", mark: "/brand/apps/files.svg", to: "/files" },
+  { id: "notes", label: "Notes", mark: "/brand/apps/notes.svg", to: "/notes" },
 ];
 const PHOTO_VIEWS = ["albums", "undated", "received", "album", "tag", "review", "search"] as const;
 const photoView = $derived(PHOTO_VIEWS.find((v) => v === parts[2]) ?? ("timeline" as const));
@@ -97,6 +100,7 @@ $effect(() => {
     messages: "Messages",
     files: "Files",
     mail: "Mail",
+    notes: "Notes",
     import: "Import",
     search: "Search",
     admin: "Admin",
@@ -198,6 +202,13 @@ $effect(() => {
           <Mail libraries={mailLibs} library={lib} params={route.params} navigate={route.go} />
         {:else}
           <p class="none">You have no Mail archive. Ask an admin to give you one.</p>
+        {/if}
+      {:else if section === "notes"}
+        {@const lib = pick(notesLibs, parts[1])}
+        {#if lib}
+          <Notes libraries={notesLibs} library={lib} params={route.params} navigate={route.go} />
+        {:else}
+          <p class="none">You have no Notes library. Ask an admin to give you one.</p>
         {/if}
       {:else if section === "files"}
         <Files placeId={parts[1]} path={parts.slice(2).join("/")} navigate={route.go} />

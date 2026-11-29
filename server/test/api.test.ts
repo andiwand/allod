@@ -162,6 +162,7 @@ describe("setup and sign-in", () => {
       ["files", "owner"],
       ["mail", "owner"],
       ["messages", "owner"],
+      ["notes", "owner"],
       ["photos", "owner"],
     ]);
     expect((await anna.call("GET", "/api/admin/users")).status).toBe(403);
@@ -349,6 +350,7 @@ describe("uploads and imports", () => {
       "telegram",
       "signal",
       "threema",
+      "google-keep",
       "mbox",
     ]);
 
@@ -1130,6 +1132,7 @@ describe("hardening", () => {
 
     const bytes = Buffer.from("0123456789abcdefghij");
     const created = await anna.call("POST", "/api/uploads", { name: "a.zip", size: bytes.length });
+    expect(created.status, JSON.stringify(created.data)).toBe(200);
     const upload = created.data.upload as { id: string };
     const put = (start: number, end: number) =>
       anna.call(

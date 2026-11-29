@@ -47,6 +47,10 @@ interface Results {
   mail: { library: Lib; hits: MailHit[] }[];
   messages: { library: Lib; hits: MessageHit[] }[];
   files: { library: Lib; hits: FileHit[]; reading: boolean }[];
+  notes: {
+    library: Lib;
+    hits: { path: string; title: string; snippet: string; updated: string }[];
+  }[];
 }
 
 let draft = $state("");
@@ -84,7 +88,8 @@ const total = $derived(
     ? results.photos.reduce((n, g) => n + g.hits.length + g.albums.length, 0) +
         results.mail.reduce((n, g) => n + g.hits.length, 0) +
         results.messages.reduce((n, g) => n + g.hits.length, 0) +
-        results.files.reduce((n, g) => n + g.hits.length, 0)
+        results.files.reduce((n, g) => n + g.hits.length, 0) +
+        results.notes.reduce((n, g) => n + g.hits.length, 0)
     : 0,
 );
 const many = (list: unknown[]) => list.length > 1;
@@ -99,7 +104,7 @@ const marked = (s: string) =>
 <div class="page">
   <form class="box" role="search" onsubmit={(e) => { e.preventDefault(); if (draft.trim()) navigate(`/search${qs({ q: draft.trim() })}`); }}>
     <Icon name="search" size={20} />
-    <input bind:this={input} class="input" type="search" bind:value={draft} placeholder="Search photos, mail, messages and files" aria-label="Search" />
+    <input bind:this={input} class="input" type="search" bind:value={draft} placeholder="Search photos, mail, messages, notes and files" aria-label="Search" />
     <button class="btn" disabled={!draft.trim()}>Search</button>
   </form>
 
@@ -173,6 +178,24 @@ const marked = (s: string) =>
               <button onclick={() => navigate(`/messages/${g.library.id}${qs({ c: h.folder, at: h.message.time })}`)}>
                 <span class="line"><strong>{h.title}</strong>{#if h.message.time}<small>{formatDateTime(h.message.time)}</small>{/if}</span>
                 <span class="snip">{#if h.message.from || h.message.sender}<b>{h.message.from ?? h.message.sender}:</b> {/if}{h.message.text ?? ""}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/each}
+
+    {#each results.notes as g (g.library.id)}
+      <section>
+        <header>
+          <h2><img src="/brand/apps/notes.svg" alt="" width="22" height="22" /> Notes{#if many(results.notes)} · {g.library.name}{/if}</h2>
+        </header>
+        <ul class="list">
+          {#each g.hits as n (n.path)}
+            <li>
+              <button onclick={() => navigate(`/notes/${g.library.id}${qs({ open: n.path })}`)}>
+                <span class="line"><strong>{n.title}</strong><small>{formatDateTime(n.updated)}</small></span>
+                {#if n.snippet}<span class="snip">{n.snippet}</span>{/if}
               </button>
             </li>
           {/each}

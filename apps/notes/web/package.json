@@ -1,0 +1,14 @@
+{
+  "name": "@allod/notes-web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Notes web app: notes and checklists, notebooks, labels, colours",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@allod/web-ui": "workspace:*",
+    "svelte": "^5.40.0"
+  }
+}

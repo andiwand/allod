@@ -82,12 +82,13 @@ export interface SearchResults {
   mail: Group<unknown>[];
   messages: Group<unknown>[];
   files: (Group<FileHit> & { reading: boolean })[];
+  notes: Group<unknown>[];
 }
 
 /** Each app's search, a few of its best, side by side; an app that fails is left out. */
 export async function searchAll(ctx: Context, user: User, q: string): Promise<SearchResults> {
   const libs = ctx.state.librariesFor(user.id);
-  const out: SearchResults = { q, photos: [], mail: [], messages: [], files: [] };
+  const out: SearchResults = { q, photos: [], mail: [], messages: [], files: [], notes: [] };
   const lower = q.toLowerCase();
   const tasks: Promise<void>[] = [];
   let textVector: Promise<Float32Array> | undefined;
@@ -129,6 +130,13 @@ export async function searchAll(ctx: Context, user: User, q: string): Promise<Se
           if (hits.length) out.messages.push({ library, hits });
         })(),
       );
+    } else if (lib.app === "notes") {
+      tasks.push(
+        (async () => {
+          const hits = await ctx.notesLibrary(lib).search(q, 8);
+          if (hits.length) out.notes.push({ library, hits });
+        })(),
+      );
     } else if (lib.app === "files") {
       tasks.push(
         (async () => {
@@ -146,7 +154,7 @@ export async function searchAll(ctx: Context, user: User, q: string): Promise<Se
 export function searchRoutes(router: Router, ctx: Context, userOf: (req: Request) => User): void {
   router.get("/api/search", async (req) => {
     const q = (req.query.get("q") ?? "").trim().slice(0, 200);
-    if (!q) return { q, photos: [], mail: [], messages: [], files: [] };
+    if (!q) return { q, photos: [], mail: [], messages: [], files: [], notes: [] };
     return searchAll(ctx, userOf(req), q);
   });
 }

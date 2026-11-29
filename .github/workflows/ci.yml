@@ -36,3 +36,24 @@ jobs:
 
       - name: Test
         run: pnpm test
+
+  image:
+    name: The image starts
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      # Built as the release is (every package listed in the Dockerfile, production
+      # dependencies only), then started: a missing package shows here, not after a release.
+      - name: Build
+        run: docker build -t allod:ci .
+
+      - name: Start and answer
+        run: |
+          docker run -d --name allod -p 8080:8080 allod:ci
+          for i in $(seq 1 60); do
+            if curl -sf localhost:8080/healthz; then exit 0; fi
+            sleep 1
+          done
+          docker logs allod
+          exit 1

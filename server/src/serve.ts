@@ -71,6 +71,7 @@ export async function serve(
   const binTimer = setInterval(purgeBins, 86_400_000);
   binTimer.unref();
   ctx.ensureOwnMail().catch((e: Error) => log(`mail archives: ${e.message}`));
+  ctx.ensureOwn("notes", "Notes").catch((e: Error) => log(`notes: ${e.message}`));
   ctx.startMailSchedule();
 
   const server = createServer(async (raw: IncomingMessage, res: ServerResponse) => {

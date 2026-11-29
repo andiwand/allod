@@ -87,6 +87,10 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 - A bin per place: deleting moves there (Undo, restore, empty), 30 days, also for WebDAV.
 - Downloads of several things as one zip (Files, Photos, a message's attachments), streamed.
 
+**Notes** ([spec/notes.md](spec/notes.md))
+- Markdown with front matter, notebooks as folders, attachments next to the note; one writer
+  at a time; Google Keep import; cards, checklists, colours, labels, archive, bin.
+
 **Search**
 - One search across the apps: photos by what is in them and albums by name, mail, messages,
   files by name and document text (an index in the cache).
@@ -136,10 +140,8 @@ Next, in this order:
    slot) and the MCP server.
 2. **Calendar + Contacts:** `.ics` per item, vCard 4 per contact; CalDAV/CardDAV so phones and
    Thunderbird work as clients; import from Google APIs or Takeout.
-3. **Notes:** Markdown with front matter, attachments next to the note, Keep import. One writer
-   at a time first; CRDT later.
-4. **More messengers:** voice-message transcripts, Signal Android backup, iMessage (`chat.db`).
-5. **Native phone app** (Swift, Kotlin): camera-roll backup as a push source.
+3. **More messengers:** voice-message transcripts, Signal Android backup, iMessage (`chat.db`).
+4. **Native phone app** (Swift, Kotlin): camera-roll backup as a push source.
 
 Parked, to think about again: Google Photos and iCloud kept in sync continuously (beyond
 Takeout), push sources and the browser extension (see "Sources" under Architecture and

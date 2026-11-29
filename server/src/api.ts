@@ -53,6 +53,7 @@ import {
 } from "./http.ts";
 import { keyRoutes, sessionIdOf } from "./keys.ts";
 import { mailRoutes } from "./mail.ts";
+import { notesRoutes } from "./notes.ts";
 import { photosEncryptionRoutes } from "./photos-encryption.ts";
 import { searchRoutes } from "./search.ts";
 import { sharingRoutes } from "./sharing.ts";
@@ -261,6 +262,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   mailRoutes(router, ctx, userOf);
   zipRoutes(router, userOf);
   searchRoutes(router, ctx, userOf);
+  notesRoutes(router, ctx, userOf);
   sharingRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
   filesEncryptionRoutes(router, ctx, userOf);
   photosEncryptionRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);

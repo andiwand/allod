@@ -15,8 +15,8 @@ const scrypt = promisify(scryptCb) as (
   options: { N: number; r: number; p: number; maxmem: number },
 ) => Promise<Buffer>;
 
-export type App = "photos" | "messages" | "files" | "mail";
-export const APPS: readonly App[] = ["photos", "messages", "files", "mail"];
+export type App = "photos" | "messages" | "files" | "mail" | "notes";
+export const APPS: readonly App[] = ["photos", "messages", "files", "mail", "notes"];
 export type Role = "read" | "write";
 
 export interface User {

@@ -28,6 +28,8 @@ COPY apps/documents/web/package.json apps/documents/web/
 COPY apps/files/web/package.json apps/files/web/
 COPY apps/mail/server/package.json apps/mail/server/
 COPY apps/mail/web/package.json apps/mail/web/
+COPY apps/notes/server/package.json apps/notes/server/
+COPY apps/notes/web/package.json apps/notes/web/
 COPY sources/files/package.json sources/files/
 COPY sources/google-takeout/package.json sources/google-takeout/
 COPY sources/whatsapp/package.json sources/whatsapp/
@@ -36,6 +38,7 @@ COPY sources/signal/package.json sources/signal/
 COPY sources/threema/package.json sources/threema/
 COPY sources/mbox/package.json sources/mbox/
 COPY sources/imap/package.json sources/imap/
+COPY sources/google-keep/package.json sources/google-keep/
 COPY server/package.json server/
 COPY server/web/package.json server/web/
 
@@ -49,6 +52,7 @@ COPY apps/messages/web apps/messages/web
 COPY apps/files/web apps/files/web
 COPY apps/documents/web apps/documents/web
 COPY apps/mail/web apps/mail/web
+COPY apps/notes/web apps/notes/web
 COPY server/web server/web
 RUN pnpm --filter @allod/web build
 
@@ -67,6 +71,7 @@ COPY apps/messages/server/src apps/messages/server/src
 COPY apps/files/server/src apps/files/server/src
 COPY apps/documents/server/src apps/documents/server/src
 COPY apps/mail/server/src apps/mail/server/src
+COPY apps/notes/server/src apps/notes/server/src
 COPY sources/files/src sources/files/src
 COPY sources/google-takeout/src sources/google-takeout/src
 COPY sources/whatsapp/src sources/whatsapp/src
@@ -75,6 +80,7 @@ COPY sources/signal/src sources/signal/src
 COPY sources/threema/src sources/threema/src
 COPY sources/mbox/src sources/mbox/src
 COPY sources/imap/src sources/imap/src
+COPY sources/google-keep/src sources/google-keep/src
 COPY server/src server/src
 
 FROM node:${NODE_VERSION}-slim
