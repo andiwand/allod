@@ -538,6 +538,13 @@ export class Context {
     return this.usage.get(`user:${user.id}`, folders);
   }
 
+  /** Throws if adding `bytes` to a library would go over its owner's quota (none: no limit). */
+  async checkLibraryQuota(lib: Library, bytes: number): Promise<void> {
+    const owner = lib.ownerId === null ? undefined : this.state.userById(lib.ownerId);
+    if (owner) await this.checkQuota(owner, bytes);
+    this.usage.invalidate(owner ? `user:${owner.id}` : undefined);
+  }
+
   /** Throws if adding `bytes` would go over the user's quota, counting what open uploads still add. */
   async checkQuota(user: User, bytes: number): Promise<void> {
     if (user.quotaBytes === null) return;

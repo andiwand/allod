@@ -50,6 +50,25 @@ function labelled(card: ICAL.Component, prop: string): Labelled[] {
   });
 }
 
+/**
+ * A contact's picture as a data: URL, if the card carries one (vCard 4 data: URIs, vCard 3
+ * base64). A picture at a web address isn't shown: loading it would tell its host when the
+ * card is looked at.
+ */
+function photoOf(card: ICAL.Component): string | undefined {
+  const p = card.getFirstProperty("photo");
+  if (!p) return undefined;
+  const value = String(p.getFirstValue() ?? "");
+  if (/^data:image\/(png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(value)) return value;
+  const encoding = String(p.getParameter("encoding") ?? "").toLowerCase();
+  const type = String(p.getParameter("type") ?? "jpeg").toLowerCase();
+  if ((encoding === "b" || encoding === "base64") && /^[A-Za-z0-9+/=\s]+$/.test(value)) {
+    const mime = /png|gif|webp/.exec(type)?.[0] ?? "jpeg";
+    return `data:image/${mime};base64,${value.replace(/\s+/g, "")}`;
+  }
+  return undefined;
+}
+
 function view(book: string, name: string, etag: string, card: ICAL.Component): Contact {
   const n = card.getFirstPropertyValue("n") as unknown;
   const parts = Array.isArray(n) ? (n as string[]) : [];
@@ -59,7 +78,7 @@ function view(book: string, name: string, etag: string, card: ICAL.Component): C
     String(card.getFirstPropertyValue("fn") ?? "") || [given, family].filter(Boolean).join(" ");
   const org = card.getFirstPropertyValue("org");
   const bday = card.getFirstPropertyValue("bday");
-  const photo = card.getFirstPropertyValue("photo");
+  const photo = photoOf(card);
   return {
     book,
     name,
@@ -78,7 +97,7 @@ function view(book: string, name: string, etag: string, card: ICAL.Component): C
     ...(card.getFirstPropertyValue("note")
       ? { note: String(card.getFirstPropertyValue("note")) }
       : {}),
-    ...(typeof photo === "string" && /^(data:image\/|https?:)/.test(photo) ? { photo } : {}),
+    ...(photo ? { photo } : {}),
     etag,
   };
 }

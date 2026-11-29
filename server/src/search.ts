@@ -4,7 +4,7 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { isDocument } from "@allod/documents-server";
+import { DocumentRenderer, isDocument } from "@allod/documents-server";
 import { type FileHit, FileIndex } from "@allod/files-server";
 import type { GalleryItem } from "@allod/photos-server";
 import type { Context } from "./context.ts";
@@ -38,12 +38,19 @@ export function closeFileIndexes(): void {
   indexes.clear();
 }
 
+/**
+ * Documents are read for the index by a renderer of their own: a folder read for the first time
+ * would otherwise keep documents people open waiting behind hundreds of others.
+ */
+let indexRenderer: DocumentRenderer | undefined;
+
 /** A document's text for the index. */
-export function textFor(ctx: Context) {
+export function textFor(_ctx: Context) {
   return async (abs: string, name: string, size: number): Promise<string | undefined> => {
     if (!isDocument(name) || size > MAX_DOCUMENT) return undefined;
     if (PLAIN.test(name)) return (await readFile(abs, "utf8")).slice(0, 200_000);
-    return ctx.documents.text(new Uint8Array(await readFile(abs)), name);
+    indexRenderer ??= new DocumentRenderer();
+    return indexRenderer.text(new Uint8Array(await readFile(abs)), name);
   };
 }
 

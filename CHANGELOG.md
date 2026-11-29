@@ -1,5 +1,61 @@
 # Changelog
 
+## Unreleased
+
+- **Review and fixes:**
+  - Notes, Calendar and Contacts (also over CalDAV and CardDAV) keep within the owner's quota.
+  - A contact's picture at a web address isn't loaded (it would tell its host when you look);
+    pictures in the card itself show, also from older phones' cards.
+  - Zips made in the browser keep every name inside the zip's folder, whatever a file is called.
+  - Reading documents for search no longer keeps documents you open waiting.
+
+## 0.9.0 — 2026-11-29
+
+- **Search everything at once** (Search, at the top of the side bar; on a phone in the tab bar):
+  photos by what is in them and albums by name, mail, messages, notes, events, contacts, and
+  files by name and by what documents say (Word, Excel, PDF, text and more). Each app shows a
+  few of its best and leads into its own search. Files keeps its search index in the server's
+  cache, never in your folders, and notices changes at once.
+- **Calendar and Contacts.** Two new apps: a month of your calendars (on a phone, what comes
+  next), each in its colour, with events made and changed in the app (all day or with times,
+  where, repeating); contacts by name with their phones, emails, addresses and birthdays.
+  Phones and Thunderbird sync both over **CalDAV and CardDAV** with an app password (the server
+  tells them where with `/.well-known/caldav` and `/carddav`). On disk, an `.ics` file per event
+  and a `.vcf` per contact, as other CalDAV servers keep them; a change made elsewhere is never
+  overwritten. **Google Takeout's Calendar and Contacts** come in from Import.
+- **Notes.** Notes and checklists as cards, pinned ones first, colours, labels, notebooks, the
+  archive; tick a list's items right on the card; pictures and files attached. Each note is a
+  Markdown file in your folder (`users/<name>/notes`), readable by Obsidian or any editor; a
+  change made elsewhere is never overwritten. Deleting goes to a bin, with Undo. **Google Keep**
+  comes in from a Takeout (Import), with lists, pictures, colours and labels.
+- **Edit documents.** Word, Excel, PowerPoint, OpenDocument and text files open with an Edit
+  button where you may change them: type in the page, Save, and the file is saved in its own
+  format, in place (an encrypted one while you decrypt on the server, and it stays encrypted).
+  Locked files aren't edited here, so saving can't drop their password.
+- **Download several things as one zip:** in Files, Choose (then Download or Delete), "Download
+  all", and folders; in Photos, the chosen photos with their Live Photo videos and RAW files; in
+  Mail, all of a message's attachments. Encrypted things go in decrypted.
+- **Encryption, further:**
+  - **Add photos encrypted on this device:** they never reach the server plain; their date
+    (from a JPEG's EXIF), size and thumbnails are made in your browser.
+  - **Tags and search by text for encrypted photos**, while you decrypt on the server: it looks
+    at each one once, in its memory, and keeps what it saw encrypted with the photo.
+  - **The same photo encrypted twice** (from two imports) is kept once, with the albums of both.
+  - **Share encrypted things** with the people of a library ("Who can open them"): everything
+    there is encrypted again for them, on the server while it holds your key.
+  - **`allod seal open <folder> --out <new folder>`** makes a plain copy of a folder with
+    encrypted things in it, without the app.
+- **Review and fixes** of encryption: an encrypted file is shown in the page only as a picture,
+  video or sound, never as a page of Allod (where your key is); someone may add to another
+  person's encrypted folder without keys of their own; copying a folder keeps its encrypted
+  files' names; WebDAV won't copy an encrypted item to another place; unlocking while Photos is
+  loading no longer hides encrypted photos; the bin works across disks on Linux too.
+- On a phone, the tab bar has Photos, Messages, Mail, Files and Search; Notes, Calendar,
+  Contacts and Import are under More. "Choose" in Photos and Files sits in the toolbar.
+- Caches (indexes, thumbnails in `.allod/`) no longer count towards a user's quota.
+- CI builds the image and starts it on every push (a package missing from the image had kept
+  it from starting since the zip downloads, before this release).
+
 ## 0.8.0 — 2026-11-29
 
 - **Encryption, the first part: your key.** Under your name → Encryption, set up a key of your

@@ -301,6 +301,7 @@ export class NotesLibrary {
   /** The file of an attachment ("<note>.assets/<name>"). */
   async attachment(path: string, name: string): Promise<string> {
     const abs = await this.resolve(path);
+    if (extname(abs).toLowerCase() !== ".md") throw new NotesError("no such file", 404);
     if (/[\\/\0]/.test(name) || name.startsWith(".")) throw new NotesError("no such file", 404);
     const file = join(abs.slice(0, -3) + ASSETS, name);
     if (!(await stat(file).catch(() => undefined))?.isFile())

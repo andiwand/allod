@@ -49,7 +49,7 @@ export function notesRoutes(router: Router, ctx: Context, userOf: (req: Request)
 
   /** A new note, or changes to one (with the etag it was read with). */
   router.post("/api/notes/:id/note", async (req) => {
-    const { notes } = open(req, true);
+    const { notes, lib } = open(req, true);
     const b = await readJson<{
       path?: string;
       etag?: string;
@@ -61,6 +61,7 @@ export function notesRoutes(router: Router, ctx: Context, userOf: (req: Request)
       color?: string | null;
       labels?: unknown[];
     }>(req, 8 * 1024 * 1024);
+    await ctx.checkLibraryQuota(lib, Buffer.byteLength(String(b.body ?? "")));
     const note = await wrap(() =>
       notes.save({
         ...(b.path ? { path: String(b.path) } : {}),
@@ -96,10 +97,15 @@ export function notesRoutes(router: Router, ctx: Context, userOf: (req: Request)
 
   /** An attachment, sent as the request's body (?name=). */
   router.post("/api/notes/:id/attach", async (req) => {
-    const { notes } = open(req, true);
+    const { notes, lib } = open(req, true);
     const name = (req.query.get("name") ?? "").slice(0, 200);
     if (!name) throw new HttpError(400, "name, please");
-    const limit = 100 * 1024 * 1024;
+    // Its size, said first: checked against the quota before anything is written.
+    const declared = Number(req.raw.headers["content-length"]);
+    if (!Number.isSafeInteger(declared) || declared < 0)
+      throw new HttpError(411, "send the attachment with its length");
+    await ctx.checkLibraryQuota(lib, declared);
+    const limit = Math.min(100 * 1024 * 1024, declared);
     let size = 0;
     const counted = (async function* () {
       for await (const chunk of req.raw) {

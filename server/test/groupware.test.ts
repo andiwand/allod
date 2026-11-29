@@ -285,3 +285,59 @@ it("imports .ics and .vcf files, a calendar per file", async () => {
   const folder = join(work, "data", "users", "anna", "calendar", "anna@gmail.com");
   expect(await readdir(folder)).toContain("a@g.ics");
 });
+
+it("keeps writes within the owner's quota, and shows no pictures from the web", async () => {
+  const me = (await call("GET", "/api/me")).data;
+  await call("PATCH", `/api/admin/users/${me.user.id}`, { quotaBytes: 4000 });
+  const list = await dav(
+    "PROPFIND",
+    "/dav/calendars/",
+    '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>',
+    { depth: "1" },
+  );
+  const calHref = /<D:href>(\/dav\/calendars\/\d+~Calendar\/)<\/D:href>/.exec(
+    list.text,
+  )?.[1] as string;
+  const big = EVENT("x".repeat(8000));
+  expect(
+    (await dav("PUT", `${calHref}big.ics`, big, { "content-type": "text/calendar" })).status,
+  ).toBe(507);
+  const notes = me.libraries.find((l: { app: string }) => l.app === "notes").id;
+  const made = await call("POST", `/api/notes/${notes}/note`, { title: "Small", body: "ok" });
+  expect(made.status).toBe(200);
+  const att = await call(
+    "POST",
+    `/api/notes/${notes}/attach?path=Small.md&name=big.bin`,
+    undefined,
+    new Uint8Array(10_000),
+  );
+  expect(att.status).toBe(507);
+  await call("PATCH", `/api/admin/users/${me.user.id}`, { quotaBytes: null });
+  // A contact's picture at a web address isn't loaded (it would tell its host).
+  const contacts = me.libraries.find((l: { app: string }) => l.app === "contacts").id;
+  const books = (await call("GET", `/api/contacts/${contacts}`)).data.books;
+  const lb = await dav(
+    "PROPFIND",
+    "/dav/contacts/",
+    '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>',
+    { depth: "1" },
+  );
+  const bookHref = /<D:href>(\/dav\/contacts\/\d+~[^<]+\/)<\/D:href>/.exec(lb.text)?.[1] as string;
+  await dav(
+    "PUT",
+    `${bookHref}tracked.vcf`,
+    "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:tracked\r\nFN:Tracked\r\nPHOTO:https://tracker.example/p.jpg\r\nEND:VCARD\r\n",
+  );
+  await dav(
+    "PUT",
+    `${bookHref}inline.vcf`,
+    "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:inline\r\nFN:Inline\r\nPHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQ\r\nEND:VCARD\r\n",
+  );
+  const all = (await call("GET", `/api/contacts/${contacts}`)).data.contacts as {
+    fullName: string;
+    photo?: string;
+  }[];
+  expect(all.find((c) => c.fullName === "Tracked")?.photo).toBeUndefined();
+  expect(all.find((c) => c.fullName === "Inline")?.photo).toBe("data:image/jpeg;base64,/9j/4AAQ");
+  expect(books.length).toBeGreaterThan(0);
+});

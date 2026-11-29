@@ -111,7 +111,14 @@ export function zipBlob(files: readonly ZipFile[]): Blob {
 export function uniqueZipNames(): (name: string) => string {
   const used = new Set<string>();
   return (name) => {
-    let candidate = name.replace(/[\\:*?"<>|\0]/g, "_") || "file";
+    // Each folder of the path made safe: no ".." or absolute paths that would lead an unzip
+    // program out of its folder (names can come from someone else's encrypted file).
+    let candidate =
+      name
+        .split(/[\\/]+/)
+        .map((p) => p.replace(/[:*?"<>|\0]/g, "_").replace(/^\.\.?$/, "_"))
+        .filter(Boolean)
+        .join("/") || "file";
     const dot = candidate.lastIndexOf(".");
     const stem = dot > candidate.lastIndexOf("/") + 1 ? candidate.slice(0, dot) : candidate;
     const ext = stem === candidate ? "" : candidate.slice(dot);

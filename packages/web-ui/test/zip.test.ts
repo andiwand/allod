@@ -42,3 +42,11 @@ it("makes a zip a standard reader reads, names and bytes as they were", async ()
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("keeps names inside the zip's folder", () => {
+  const unique = uniqueZipNames();
+  expect(unique("../../etc/passwd")).toBe("_/_/etc/passwd");
+  expect(unique("/abs/a.txt")).toBe("abs/a.txt");
+  expect(unique("a\\..\\b.txt")).toBe("a/_/b.txt");
+  expect(unique("")).toBe("file");
+});

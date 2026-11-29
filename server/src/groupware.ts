@@ -71,8 +71,9 @@ export function groupwareRoutes(
   });
 
   router.post("/api/calendar/:id/event", async (req) => {
-    const { cal } = calendar(req, true);
+    const { cal, lib } = calendar(req, true);
     const b = await readJson<Record<string, unknown>>(req);
+    await ctx.checkLibraryQuota(lib, JSON.stringify(b).length);
     const start = String(b.start ?? "");
     const end = String(b.end ?? start);
     if (Number.isNaN(Date.parse(start))) throw new HttpError(400, "start, as a date");
@@ -130,8 +131,9 @@ export function groupwareRoutes(
   });
 
   router.post("/api/contacts/:id/contact", async (req) => {
-    const { book } = contacts(req, true);
+    const { book, lib } = contacts(req, true);
     const b = await readJson<Record<string, unknown>>(req, 2 * 1024 * 1024);
+    await ctx.checkLibraryQuota(lib, JSON.stringify(b).length);
     const name = str(b.name);
     const input = {
       fullName: String(b.fullName ?? ""),

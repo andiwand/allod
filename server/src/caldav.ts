@@ -401,6 +401,7 @@ export function buildGroupware(ctx: Context) {
         const begin = kind === CAL ? "BEGIN:VCALENDAR" : "BEGIN:VCARD";
         if (!text.toUpperCase().includes(begin))
           throw new HttpError(415, `not ${kind === CAL ? "iCalendar" : "a vCard"}`);
+        await ctx.checkLibraryQuota(c.lib, Buffer.byteLength(text));
         const ifMatch = String(req.raw.headers["if-match"] ?? "") || undefined;
         const ifNoneMatch = String(req.raw.headers["if-none-match"] ?? "") === "*";
         const r = await c.store.put(c.id, name, text, {
