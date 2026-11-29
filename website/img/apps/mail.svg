@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Allod Mail">
+  <title>Allod Mail</title>
+  <path d="M14 4H41L60 23V50A10 10 0 0 1 50 60H14A10 10 0 0 1 4 50V14A10 10 0 0 1 14 4Z" fill="#8B4F74"/>
+  <path d="M41 4V15A8 8 0 0 0 49 23H60Z" fill="#663253"/>
+  <g fill="none" stroke="#FFF8EE" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 27H50V50H14Z"/><path d="M14.5 28L32 41L49.5 28"/></g>
+</svg>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Allod Photos">
+  <title>Allod Photos</title>
+  <path d="M14 4H41L60 23V50A10 10 0 0 1 50 60H14A10 10 0 0 1 4 50V14A10 10 0 0 1 14 4Z" fill="#D3901F"/>
+  <path d="M41 4V15A8 8 0 0 0 49 23H60Z" fill="#9A6408"/>
+  <g fill="none" stroke="#FFF8EE" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 49L25 33.5L33.5 42.5L40 36L51.5 49"/><circle cx="23" cy="22" r="3.2" fill="#FFF8EE" stroke="none"/></g>
+</svg>

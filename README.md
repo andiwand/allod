@@ -1,3 +1,5 @@
+<p align="center"><img src="brand/allod.svg" alt="" width="88"></p>
+
 <h1 align="center">Allod</h1>
 
 <p align="center"><b>Your photos, calendar, notes, documents, mail and messages, owned outright.</b><br>
