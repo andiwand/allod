@@ -11,7 +11,7 @@ for sync and sharing.</p>
 > Allod is early. The first thing that works is importing a Google Photos Takeout into a
 > clean, open photo library (see below). The plan is in [PLAN.md](PLAN.md). The name may change.
 
-An *allod* (allodium) was land held outright, owned by no lord. Allod applies that idea to your
+An *allod* (allodium) was land held outright, owned in full. Allod applies that idea to your
 data. It gives you the everyday services Google offers, but:
 
 - **Local first.** Every app works fully on one device, offline, with no account. Your data is
@@ -35,7 +35,7 @@ data. It gives you the everyday services Google offers, but:
 | Mail      | An archive of your mailboxes: searchable and restorable. Not a mail server |
 | Messages  | An archive of your chats (WhatsApp, Signal, Telegram, …). Not a messenger |
 
-## Get your photos out of Google
+## Bring your photos home
 
 1. Request a Takeout at [takeout.google.com](https://takeout.google.com): "Deselect all", then
    only **Google Photos**, `.zip` or `.tgz`, 50 GB parts. Download all parts when Google's email
