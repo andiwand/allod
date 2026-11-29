@@ -6,9 +6,10 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, readdir, stat, truncate, utimes } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, truncate, utimes } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { DocumentError, isDocument } from "@allod/documents-server";
 import { FileSpaceError } from "@allod/files-server";
 import type { Message } from "@allod/messages-server";
 import type { GalleryItem } from "@allod/photos-server";
@@ -636,6 +637,90 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     });
   });
 
+  // ---------- documents ----------
+
+  /**
+   * Passwords of locked documents, for a few minutes, behind a random key: the frame's address
+   * carries the key, never the password. Bound to the user and the file.
+   */
+  const unlocked = new Map<
+    string,
+    { user: number; file: string; password: string; until: number }
+  >();
+
+  /** A document as a page, in a frame of the app: its own sandbox, scripts only its own. */
+  const sendPage = (req: Request, html: string) => {
+    req.res.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "private, no-store",
+      "x-frame-options": "SAMEORIGIN",
+      "content-security-policy":
+        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-ancestors 'self'",
+      "content-length": Buffer.byteLength(html),
+    });
+    req.res.end(html);
+  };
+  const notice = (message: Record<string, unknown>, text: string) =>
+    `<!doctype html><meta charset="utf-8"><body style="font:15px system-ui;color:#6b6157;display:grid;place-items:center;height:96vh;margin:0">${escapeHtml(text)}<script>parent.postMessage(${JSON.stringify({ ...message, allodDocument: true })},"*")</script>`;
+
+  router.get("/api/files/:id/doc", async (req) => {
+    const user = userOf(req);
+    const { space } = await place(req);
+    const abs = await files(() => space.file(filePath(req)));
+    if (!isDocument(abs)) throw new HttpError(415, "not a document");
+    // The page is made in memory: a huge file is better downloaded.
+    if ((await stat(abs)).size > 200 * 1024 * 1024) {
+      sendPage(
+        req,
+        notice(
+          { type: "error", message: "too big" },
+          "This file is too big to show here; download it.",
+        ),
+      );
+      return;
+    }
+    const key = req.query.get("key");
+    const lock = key ? unlocked.get(key) : undefined;
+    const password =
+      lock && lock.user === user.id && lock.file === abs && lock.until > Date.now()
+        ? lock.password
+        : undefined;
+    try {
+      const r = await ctx.documents.render(
+        new Uint8Array(await readFile(abs)),
+        basename(abs),
+        password,
+      );
+      if (r.kind === "locked") {
+        sendPage(
+          req,
+          notice({ type: "locked", wrong: r.wrong }, "This document is locked with a password."),
+        );
+      } else sendPage(req, r.html);
+    } catch (error) {
+      if (!(error instanceof DocumentError)) throw error;
+      sendPage(req, notice({ type: "error", message: error.message }, `Sorry: ${error.message}.`));
+    }
+  });
+
+  /** A password for a locked document: answered with a key for the frame's address. */
+  router.post("/api/files/:id/doc/unlock", async (req) => {
+    const user = userOf(req);
+    const { space } = await place(req);
+    const body = await readJson<{ path?: string; password?: string }>(req);
+    const abs = await files(() => space.file(String(body.path ?? "")));
+    const now = Date.now();
+    for (const [k, v] of unlocked) if (v.until < now) unlocked.delete(k);
+    const key = randomBytes(18).toString("base64url");
+    unlocked.set(key, {
+      user: user.id,
+      file: abs,
+      password: String(body.password ?? ""),
+      until: now + 10 * 60_000,
+    });
+    return { key };
+  });
+
   router.get("/api/files/:id/thumb", async (req) => {
     const { space } = await place(req);
     const abs = await files(() => space.file(filePath(req)));
@@ -1164,4 +1249,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     }
     return true;
   };
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }

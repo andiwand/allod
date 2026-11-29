@@ -22,6 +22,8 @@ COPY apps/photos/web/package.json apps/photos/web/
 COPY apps/messages/server/package.json apps/messages/server/
 COPY apps/messages/web/package.json apps/messages/web/
 COPY apps/files/server/package.json apps/files/server/
+COPY apps/documents/server/package.json apps/documents/server/
+COPY apps/documents/web/package.json apps/documents/web/
 COPY apps/files/web/package.json apps/files/web/
 COPY sources/files/package.json sources/files/
 COPY sources/google-takeout/package.json sources/google-takeout/
@@ -39,6 +41,7 @@ COPY packages/web-ui packages/web-ui
 COPY apps/photos/web apps/photos/web
 COPY apps/messages/web apps/messages/web
 COPY apps/files/web apps/files/web
+COPY apps/documents/web apps/documents/web
 COPY server/web server/web
 RUN pnpm --filter @allod/web build
 
@@ -54,6 +57,7 @@ COPY packages/archive/src packages/archive/src
 COPY apps/photos/server/src apps/photos/server/src
 COPY apps/messages/server/src apps/messages/server/src
 COPY apps/files/server/src apps/files/server/src
+COPY apps/documents/server/src apps/documents/server/src
 COPY sources/files/src sources/files/src
 COPY sources/google-takeout/src sources/google-takeout/src
 COPY sources/whatsapp/src sources/whatsapp/src

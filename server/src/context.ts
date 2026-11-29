@@ -13,6 +13,7 @@ import {
   stat,
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { DocumentRenderer } from "@allod/documents-server";
 import { FileSpace } from "@allod/files-server";
 import { MessageLibrary } from "@allod/messages-server";
 import {
@@ -74,6 +75,8 @@ export class Context {
   readonly configDir: string;
   readonly trustProxy: boolean;
   readonly vision: Vision;
+  /** Office files and PDFs as pages (OpenDocument.core). */
+  readonly documents = new DocumentRenderer();
   readonly state: State;
   readonly usage = new UsageCache();
   readonly log: (line: string) => void;

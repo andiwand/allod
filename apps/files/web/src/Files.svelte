@@ -1,6 +1,8 @@
 <script lang="ts">
 // Files: folders on the server as they are. Your own, folders an admin gave you, and the folders
 // of your Photos libraries. Drop files or whole folders anywhere on the page to add them here.
+
+import { DocumentView, isDocumentName } from "@allod/documents-web";
 import {
   bytes,
   count,
@@ -145,8 +147,17 @@ function open(e: Entry) {
   else if (isImage(e) || isVideo(e)) {
     previewFrom = document.activeElement as HTMLElement | null;
     preview = e;
-  } else window.open(fileUrl(e), "_blank", "noopener");
+  } else if (isDocumentName(e.name)) reading = e;
+  else window.open(fileUrl(e), "_blank", "noopener");
 }
+
+/** A document open as pages (see DocumentView). */
+let reading: Entry | undefined = $state();
+const docPage = (e: Entry) => (key?: string) =>
+  `/api/files/${place?.id}/doc${qs({ path: e.path, key })}`;
+const unlockDoc = (e: Entry) => async (password: string) =>
+  (await post<{ key: string }>(`/api/files/${place?.id}/doc/unlock`, { path: e.path, password }))
+    .key;
 
 function closePreview() {
   preview = undefined;
@@ -473,6 +484,11 @@ async function remove() {
     </div>
   {/if}
 </div>
+
+{#if reading}
+  {@const doc = reading}
+  <DocumentView name={doc.name} page={docPage(doc)} download={fileUrl(doc, true)} unlock={unlockDoc(doc)} onClose={() => (reading = undefined)} />
+{/if}
 
 {#if preview}
   {@const shown = preview}

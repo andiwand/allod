@@ -830,6 +830,36 @@ describe("folders read in place: where they may be", () => {
   });
 });
 
+describe("documents", () => {
+  it("shows a document as a page in its own sandbox", async () => {
+    const places = (await anna.call("GET", "/api/files")).data.places as {
+      id: number;
+      name: string;
+    }[];
+    const id = places.find((p) => p.name === "My files")?.id as number;
+    const text = new TextEncoder().encode("# Shopping\n\n- bread\n- apples\n");
+    const up = (await anna.call("POST", "/api/uploads", { name: "list.md", size: text.length }))
+      .data.upload as { id: string };
+    await anna.call("PUT", `/api/uploads/${up.id}`, text, {
+      "content-range": `bytes 0-${text.length - 1}/${text.length}`,
+    });
+    await anna.call("POST", `/api/files/${id}/upload`, { path: "", uploads: [up.id] });
+    const page = await anna.call("GET", `/api/files/${id}/doc?path=list.md`);
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-security-policy")).toMatch(/^sandbox allow-scripts;/);
+    expect(page.headers.get("x-frame-options")).toBe("SAMEORIGIN");
+    expect(new TextDecoder().decode(page.data)).toContain("apples");
+    // Not a document, and not hers.
+    expect((await anna.call("GET", `/api/files/${id}/doc?path=../x.md`)).status).toBe(400);
+    const unlock = await anna.call("POST", `/api/files/${id}/doc/unlock`, {
+      path: "list.md",
+      password: "x",
+    });
+    expect(typeof unlock.data.key).toBe("string");
+    await anna.call("DELETE", `/api/files/${id}/item?path=list.md`);
+  });
+});
+
 describe("tags and questions", () => {
   it("tags photos on request, asks about unsure tags, and keeps the answers", async () => {
     const { photos } = await libraries(admin);

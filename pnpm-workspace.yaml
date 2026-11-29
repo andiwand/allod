@@ -8,6 +8,9 @@ packages:
 
 # Only install package versions that have been public for a week (supply-chain safety).
 minimumReleaseAge: 10080
+# OpenDocument.core is from the same people as Allod, and its newest renderer is wanted at once.
+minimumReleaseAgeExclude:
+  - "@opendocument/odr-core"
 
 # Packages whose install scripts may run (they fetch or build a native module).
 allowBuilds:

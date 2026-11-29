@@ -53,6 +53,10 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 - Better copies win over re-encodes, also in older libraries.
 - Stacks for versions of one picture (black and white edits stacked on their own).
 - Automatic tags from metadata and a local CLIP model; the gallery filters by tag.
+- Search by text ("a dog on the beach") with the same model's image vectors.
+- Dates for undated photos, set on the Undated page; files move into place.
+- Phone backup over WebDAV (PhotoSync, FolderSync, Files app, Finder) into a "Photos upload"
+  folder, with app passwords.
 - "Needs you" page for copies and tags; answers written into the files.
 - Web: timeline, albums, viewer with details, album names apart from folder names.
 
@@ -67,7 +71,11 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 - The server's folders as they are: own folder, admin-mapped folders (read or write), Photos
   library folders.
 - Upload files and folders by drop, new folder, rename, move (also by drag), delete, download,
-  previews.
+  previews; the same folders over WebDAV.
+
+**Documents** ([spec/documents.md](spec/documents.md))
+- Office files and PDFs open as pages in Files (OpenDocument.core, rendered on the server, shown
+  in a sandbox), with find; locked files open with their password.
 
 **Server and web app**
 - Accounts with quotas, own and shared libraries with read/write members, admin pages.
@@ -90,12 +98,9 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 
 Next, in this order:
 
-1. **Phone backup via WebDAV.** Existing backup apps upload into a folder read in place or into
-   a Photos upload inbox. The native phone app comes later on the same path.
-2. **Search photos by text** ("dog on a beach") with CLIP image embeddings, the model already
-   used for tags.
-3. **"Fix dates" page** for undated photos.
-4. **Documents on top of Files:** an OpenDocument.core viewer, and the text for search.
+1. **Google Photos and iCloud, continuously:** a one-time pull and an ongoing sync, beyond
+   Takeout (see "Sources" under Architecture).
+2. **Documents, further:** the text of documents for search; light editing and saving.
 
 After those:
 

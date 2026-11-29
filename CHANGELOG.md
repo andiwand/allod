@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 — 2026-11-29
+
+- **Documents.** Office files and PDFs open as pages in Files: Word, Excel, PowerPoint,
+  OpenDocument, PDF, text, CSV, Markdown and more, rendered on the server by OpenDocument.core,
+  with sheet tabs, slides, zoom and find in the document. Locked files open with their
+  password. Each document is shown in its own sandbox, so nothing in it can reach the app.
+
 ## 0.5.0 — 2026-11-29
 
 - **WebDAV: back up your phone.** Backup apps like PhotoSync and FolderSync, the iPhone's Files

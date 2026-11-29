@@ -137,7 +137,7 @@ export of the same chat adds only what is new.
 - **Messages:** your chats from every service, one conversation even when it spans WhatsApp
   and Signal.
 - **Files:** your own folder, folders an admin gives you, and the folders of your Photos
-  libraries, to browse, add to and tidy up.
+  libraries, to browse, add to and tidy up. Office files and PDFs open as pages (Documents).
 - **Import:** drop anything in (photos, folders, zips, a Takeout, chat exports and backups) and
   it works out what it is; admins can also pick from the server's folders.
 - **Admin:** users, quotas, shared libraries and folders.

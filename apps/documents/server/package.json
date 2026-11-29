@@ -1,0 +1,16 @@
+{
+  "name": "@allod/documents-server",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Documents: office files and PDFs shown as pages, by OpenDocument.core",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@opendocument/odr-core": "^7.10.0"
+  },
+  "devDependencies": {
+    "jszip": "^3.10.1"
+  }
+}
