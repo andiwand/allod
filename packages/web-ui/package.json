@@ -1,0 +1,14 @@
+{
+  "name": "@allod/web-ui",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Shared look and helpers of the Allod web apps: tokens, icons, API client, formatting",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tokens.css": "./src/tokens.css"
+  },
+  "dependencies": {
+    "svelte": "^5.40.0"
+  }
+}

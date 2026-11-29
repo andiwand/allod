@@ -1,0 +1,14 @@
+{
+  "name": "@allod/photos-web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Photos web app: timeline, albums, viewer",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@allod/web-ui": "workspace:*",
+    "svelte": "^5.40.0"
+  }
+}

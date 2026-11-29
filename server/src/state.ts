@@ -4,7 +4,7 @@
 
 import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 
@@ -136,12 +136,12 @@ interface LibraryRow {
   created_at: string;
 }
 
-function library(r: LibraryRow): Library {
+function library(r: LibraryRow, base: string): Library {
   return {
     id: r.id,
     app: r.app as App,
     name: r.name,
-    path: r.path,
+    path: isAbsolute(r.path) ? r.path : join(base, r.path),
     ownerId: r.owner_id,
     createdAt: r.created_at,
   };
@@ -183,8 +183,11 @@ function job(r: JobRow): Job {
 
 export class State {
   private readonly db: DatabaseSync;
+  /** Library folders inside it are stored relative to it, so the data folder can move. */
+  private readonly base: string;
 
-  constructor(path: string) {
+  constructor(path: string, base = "/") {
+    this.base = base;
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     this.db.exec(`
@@ -388,29 +391,36 @@ export class State {
 
   // ---------- libraries ----------
 
+  /** How a folder is stored: relative if it is inside the data folder. */
+  private stored(path: string): string {
+    const rel = relative(this.base, path);
+    return rel && !rel.startsWith("..") && !isAbsolute(rel) && !rel.startsWith(sep) ? rel : path;
+  }
+
   libraries(): Library[] {
     return (
       this.db.prepare("SELECT * FROM libraries ORDER BY app, name").all() as unknown as LibraryRow[]
-    ).map(library);
+    ).map((r) => library(r, this.base));
   }
 
   libraryById(id: number): Library | undefined {
     const r = this.db.prepare("SELECT * FROM libraries WHERE id = ?").get(id) as
       | LibraryRow
       | undefined;
-    return r ? library(r) : undefined;
+    return r ? library(r, this.base) : undefined;
   }
 
   createLibrary(input: { app: App; name: string; path: string; ownerId?: number | null }): Library {
     if (!APPS.includes(input.app)) throw new StateError(`app: ${APPS.join(" or ")}`);
     if (!input.name.trim()) throw new StateError("name is missing");
-    const clash = this.db.prepare("SELECT id FROM libraries WHERE path = ?").get(input.path);
+    const path = this.stored(input.path);
+    const clash = this.db.prepare("SELECT id FROM libraries WHERE path = ?").get(path);
     if (clash) throw new StateError("another library already uses this folder");
     const result = this.db
       .prepare(
         "INSERT INTO libraries (app, name, path, owner_id, created_at) VALUES (?, ?, ?, ?, ?)",
       )
-      .run(input.app, input.name.trim(), input.path, input.ownerId ?? null, now());
+      .run(input.app, input.name.trim(), path, input.ownerId ?? null, now());
     return this.libraryById(Number(result.lastInsertRowid)) as Library;
   }
 
@@ -420,11 +430,12 @@ export class State {
       this.db.prepare("UPDATE libraries SET name = ? WHERE id = ?").run(patch.name.trim(), id);
     }
     if (patch.path !== undefined) {
+      const path = this.stored(patch.path);
       const clash = this.db
         .prepare("SELECT id FROM libraries WHERE path = ? AND id != ?")
-        .get(patch.path, id);
+        .get(path, id);
       if (clash) throw new StateError("another library already uses this folder");
-      this.db.prepare("UPDATE libraries SET path = ? WHERE id = ?").run(patch.path, id);
+      this.db.prepare("UPDATE libraries SET path = ? WHERE id = ?").run(path, id);
     }
     return this.libraryById(id) as Library;
   }
@@ -469,7 +480,7 @@ export class State {
          ORDER BY app, owner_id IS NULL, name`,
       )
       .all(userId, userId, userId) as unknown as (LibraryRow & { role: string })[];
-    return rows.map((r) => ({ ...library(r), role: r.role as LibraryAccess["role"] }));
+    return rows.map((r) => ({ ...library(r, this.base), role: r.role as LibraryAccess["role"] }));
   }
 
   // ---------- uploads ----------

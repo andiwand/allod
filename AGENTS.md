@@ -43,7 +43,13 @@ TypeScript is one pnpm workspace; native apps share no code with it and follow `
 - Node 24 or later; pnpm through corepack (`corepack pnpm install`). Node runs the TypeScript
   directly (type stripping), so there is no build step: only erasable syntax (no enums, no
   parameter properties), and imports end in `.ts`.
-- `pnpm test` (Vitest), `pnpm check` (Biome and `tsc`), `pnpm format`. Keep all three clean.
+- `pnpm test` (Vitest), `pnpm check` (Biome, `tsc`, svelte-check), `pnpm format`, `pnpm build`
+  (the web app). Keep them clean. `pnpm dev:web` runs the web app with hot reload against a
+  server on :8080.
+- The web app is Svelte 5 with Vite: `packages/web-ui` (tokens, icons, API client),
+  `apps/<app>/web` (each app's views), `server/web` (shell, sign-in, imports, admin). Biome
+  formats `.svelte` but doesn't lint them; svelte-check does. In effects, call loaders inside
+  `untrack` when they read state they also write.
 - pnpm installs only package versions that are a week old (`minimumReleaseAge`).
 - Tests build their own fixtures (real JPEGs and MP4s, Takeouts as folder, `.zip`, `.tgz`);
   never commit personal photos or exports. `/data/` is ignored for local test data.

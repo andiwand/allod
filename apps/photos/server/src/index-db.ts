@@ -265,6 +265,11 @@ export class PhotoIndex {
     this.putStmt.run(sha256, path);
   }
 
+  remove(path: string): void {
+    this.db.prepare("DELETE FROM files WHERE path = ?").run(path);
+    this.db.prepare("DELETE FROM items WHERE path = ?").run(path);
+  }
+
   close(): void {
     this.db.close();
   }

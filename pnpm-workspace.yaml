@@ -4,6 +4,7 @@ packages:
   - packages/*
   - sources/*
   - server
+  - server/web
 
 # Only install package versions that have been public for a week (supply-chain safety).
 minimumReleaseAge: 10080

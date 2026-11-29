@@ -1,0 +1,379 @@
+<script lang="ts">
+import { Messages } from "@allod/messages-web";
+import { Photos } from "@allod/photos-web";
+import { bytes, get, Icon, type Library, onUnauthorized, post, type User } from "@allod/web-ui";
+import Account from "./Account.svelte";
+import Libraries from "./admin/Libraries.svelte";
+import Server from "./admin/Server.svelte";
+import Users from "./admin/Users.svelte";
+import Import from "./Import.svelte";
+import { route } from "./router.svelte.ts";
+import SignIn from "./SignIn.svelte";
+
+let user: User | null | undefined = $state();
+let setupNeeded = $state(false);
+let libraries: Library[] = $state([]);
+let usedBytes = $state(0);
+let account = $state(false);
+
+async function load() {
+  const session = await get<{ user: User | null; setupNeeded: boolean }>("/api/session");
+  setupNeeded = session.setupNeeded;
+  user = session.user;
+  if (user) await refreshMe();
+}
+
+async function refreshMe() {
+  const me = await get<{ user: User; libraries: Library[]; usedBytes: number }>("/api/me");
+  user = me.user;
+  libraries = me.libraries;
+  usedBytes = me.usedBytes;
+}
+
+load();
+onUnauthorized(() => {
+  user = null;
+});
+
+async function signOut() {
+  await post("/api/logout").catch(() => {});
+  user = null;
+  route.go("/", true);
+}
+
+const photoLibs = $derived(libraries.filter((l) => l.app === "photos"));
+const messageLibs = $derived(libraries.filter((l) => l.app === "messages"));
+const parts = $derived(route.parts);
+const section = $derived(parts[0] ?? "photos");
+
+function pick(list: Library[], id: string | undefined): Library | undefined {
+  return list.find((l) => String(l.id) === id) ?? list[0];
+}
+
+const nav = $derived([
+  { id: "photos", label: "Photos", mark: "/brand/apps/photos.svg", to: "/photos" },
+  { id: "messages", label: "Messages", mark: "/brand/apps/messages.svg", to: "/messages" },
+]);
+
+$effect(() => {
+  const titles: Record<string, string> = {
+    photos: "Photos",
+    messages: "Messages",
+    import: "Import",
+    admin: "Admin",
+  };
+  document.title = `${titles[section] ?? "Allod"} · Allod`;
+});
+</script>
+
+{#if user === undefined}
+  <div class="boot"><img src="/brand/allod.svg" alt="" width="56" height="56" /></div>
+{:else if user === null}
+  <SignIn {setupNeeded} onDone={load} />
+{:else}
+  <div class="shell">
+    <aside class="side">
+      <a class="brand" href="/photos" onclick={(e) => { e.preventDefault(); route.go("/photos"); }}>
+        <img src="/brand/allod.svg" alt="" width="30" height="30" /><span>allod</span>
+      </a>
+      <nav aria-label="Apps">
+        {#each nav as item (item.id)}
+          <a
+            href={item.to}
+            class:active={section === item.id}
+            onclick={(e) => { e.preventDefault(); route.go(item.to); }}
+          >
+            <img src={item.mark} alt="" width="22" height="22" /> {item.label}
+          </a>
+        {/each}
+        <div class="sep"></div>
+        <a href="/import" class:active={section === "import"} onclick={(e) => { e.preventDefault(); route.go("/import"); }}>
+          <span class="ico"><Icon name="import" /></span> Import
+        </a>
+        {#if user.isAdmin}
+          <a href="/admin/users" class:active={section === "admin"} onclick={(e) => { e.preventDefault(); route.go("/admin/users"); }}>
+            <span class="ico"><Icon name="admin" /></span> Admin
+          </a>
+        {/if}
+      </nav>
+      <div class="me">
+        {#if user.quotaBytes}
+          <div class="quota" title="{bytes(usedBytes)} of {bytes(user.quotaBytes)}">
+            <div class="bar"><i style:width="{Math.min(100, (usedBytes / user.quotaBytes) * 100)}%"></i></div>
+            <small>{bytes(usedBytes)} of {bytes(user.quotaBytes)}</small>
+          </div>
+        {/if}
+        <button class="who" onclick={() => (account = true)}>
+          <span class="avatar">{user.displayName.slice(0, 1).toUpperCase()}</span>
+          <span><strong>{user.displayName}</strong><small>@{user.username}</small></span>
+        </button>
+        <button class="icon-btn" onclick={signOut} aria-label="Sign out" title="Sign out"><Icon name="logout" /></button>
+      </div>
+    </aside>
+
+    <main class="main" class:flush={section === "messages"}>
+      {#if section === "photos"}
+        {@const lib = pick(photoLibs, parts[1])}
+        {#if lib}
+          <Photos
+            libraries={photoLibs}
+            library={lib}
+            view={(parts[2] as "albums" | "undated" | "received" | "album" | undefined) ?? "timeline"}
+            album={parts[2] === "album" ? parts.slice(3).join("/") : undefined}
+            navigate={route.go}
+          />
+        {:else}
+          <p class="none">You have no Photos library. Ask an admin to give you one.</p>
+        {/if}
+      {:else if section === "messages"}
+        {@const lib = pick(messageLibs, parts[1])}
+        {#if lib}
+          <Messages
+            libraries={messageLibs}
+            library={lib}
+            open={route.params.getAll("c")}
+            focus={route.params.get("at") ?? undefined}
+            navigate={route.go}
+          />
+        {:else}
+          <p class="none">You have no Messages archive. Ask an admin to give you one.</p>
+        {/if}
+      {:else if section === "import"}
+        <Import {user} {libraries} params={route.params} onImported={refreshMe} />
+      {:else if section === "admin" && user.isAdmin}
+        <div class="admin">
+          <header>
+            <h1 class="title">Admin</h1>
+            <div class="tabs" role="tablist">
+              <button role="tab" aria-selected={parts[1] === "users"} onclick={() => route.go("/admin/users")}><Icon name="users" size={16} /> Users</button>
+              <button role="tab" aria-selected={parts[1] === "libraries"} onclick={() => route.go("/admin/libraries")}><Icon name="library" size={16} /> Libraries</button>
+              <button role="tab" aria-selected={parts[1] === "server"} onclick={() => route.go("/admin/server")}><Icon name="server" size={16} /> Server</button>
+            </div>
+          </header>
+          {#if parts[1] === "libraries"}<Libraries onChange={refreshMe} />
+          {:else if parts[1] === "server"}<Server />
+          {:else}<Users me={user} onChange={refreshMe} />{/if}
+        </div>
+      {:else}
+        <p class="none">Nothing here. <a href="/photos" onclick={(e) => { e.preventDefault(); route.go("/photos"); }}>Go to your photos</a></p>
+      {/if}
+    </main>
+
+    <nav class="tabbar" aria-label="Apps">
+      {#each nav as item (item.id)}
+        <a href={item.to} class:active={section === item.id} onclick={(e) => { e.preventDefault(); route.go(item.to); }}>
+          <img src={item.mark} alt="" width="24" height="24" /><span>{item.label}</span>
+        </a>
+      {/each}
+      <a href="/import" class:active={section === "import"} onclick={(e) => { e.preventDefault(); route.go("/import"); }}>
+        <Icon name="import" size={24} /><span>Import</span>
+      </a>
+      <button class:active={account} onclick={() => (account = true)}><Icon name="users" size={24} /><span>You</span></button>
+    </nav>
+  </div>
+  <Account bind:open={account} {user} {usedBytes} onSignOut={signOut} onAdmin={() => route.go("/admin/users")} />
+{/if}
+
+<style>
+  .boot {
+    min-height: 100dvh;
+    display: grid;
+    place-items: center;
+  }
+  .boot img {
+    animation: breathe 1.6s ease-in-out infinite;
+  }
+  @keyframes breathe {
+    50% {
+      transform: scale(0.92);
+      opacity: 0.6;
+    }
+  }
+  .shell {
+    display: grid;
+    grid-template-columns: 236px 1fr;
+    min-height: 100dvh;
+  }
+  .side {
+    position: sticky;
+    top: 0;
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    padding: 20px 14px 16px;
+    border-right: 1px solid var(--line);
+    background: var(--paper-2);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 10px 8px;
+    color: var(--ink);
+    text-decoration: none;
+  }
+  .brand span {
+    font: 600 24px/1 var(--display);
+    letter-spacing: -0.03em;
+  }
+  nav {
+    display: grid;
+    gap: 2px;
+  }
+  nav a {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 42px;
+    padding: 0 10px;
+    border-radius: 11px;
+    color: var(--ink-2);
+    font-weight: 600;
+    text-decoration: none;
+    transition: background 0.15s, color 0.15s;
+  }
+  nav a:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  nav a.active {
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: var(--shadow-sm);
+  }
+  .ico {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    color: var(--muted);
+  }
+  .sep {
+    height: 1px;
+    background: var(--line);
+    margin: 10px 8px;
+  }
+  .me {
+    margin-top: auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .quota {
+    width: 100%;
+    display: grid;
+    gap: 6px;
+    padding: 0 10px 10px;
+  }
+  .quota small {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .who {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding: 6px;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    cursor: pointer;
+    text-align: left;
+  }
+  .who:hover {
+    background: var(--hover);
+  }
+  .who > span:last-child {
+    display: grid;
+    min-width: 0;
+    line-height: 1.25;
+  }
+  .who strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+  }
+  .who small {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .avatar {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 700;
+    flex: none;
+  }
+  .main {
+    min-width: 0;
+  }
+  .none {
+    padding: 48px;
+    color: var(--muted);
+  }
+  .admin {
+    padding: 28px clamp(16px, 3vw, 36px) 48px;
+    max-width: 1180px;
+  }
+  .admin header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 14px;
+    margin-bottom: 22px;
+  }
+  .tabbar {
+    display: none;
+  }
+  @media (max-width: 820px) {
+    .shell {
+      grid-template-columns: 1fr;
+      padding-bottom: 64px;
+    }
+    .side {
+      display: none;
+    }
+    .tabbar {
+      position: fixed;
+      inset: auto 0 0 0;
+      z-index: 50;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      height: calc(64px + env(safe-area-inset-bottom));
+      padding-bottom: env(safe-area-inset-bottom);
+      background: color-mix(in srgb, var(--paper-2) 92%, transparent);
+      backdrop-filter: blur(14px);
+      border-top: 1px solid var(--line);
+    }
+    .tabbar a,
+    .tabbar button {
+      display: grid;
+      place-items: center;
+      align-content: center;
+      gap: 3px;
+      border: 0;
+      background: none;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .tabbar .active {
+      color: var(--accent);
+    }
+    .tabbar a:not(.active) img {
+      filter: grayscale(0.6);
+      opacity: 0.75;
+    }
+  }
+</style>

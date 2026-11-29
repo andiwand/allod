@@ -53,6 +53,8 @@ export interface TakeoutSummary {
   added: number;
   duplicates: number;
   skipped: number;
+  /** Deleted in the library before; their fingerprints keep them out. */
+  deleted: number;
   trashed: number;
   alreadyDone: number;
   undated: number;
@@ -387,6 +389,7 @@ export async function importTakeout(
     added: 0,
     duplicates: 0,
     skipped: 0,
+    deleted: 0,
     trashed: planned.trashed,
     alreadyDone: 0,
     undated: 0,
@@ -428,6 +431,7 @@ export async function importTakeout(
       for (const r of results) {
         if (r.status === "added") summary.added++;
         else if (r.status === "duplicate") summary.duplicates++;
+        else if (r.status === "deleted") summary.deleted++;
         else summary.skipped++;
         if (r.status === "added" && r.dateConfidence === "none") summary.undated++;
         if (r.status === "added" && r.path?.startsWith("received/")) summary.received++;

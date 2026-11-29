@@ -130,7 +130,8 @@ export interface Provenance {
   at: IsoDateTime;
 }
 
-export type IngestStatus = "added" | "duplicate" | "skipped";
+/** "deleted": the user deleted this content before; its fingerprint keeps it out. */
+export type IngestStatus = "added" | "duplicate" | "skipped" | "deleted";
 
 export interface IngestResult {
   status: IngestStatus;

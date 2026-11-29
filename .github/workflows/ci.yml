@@ -28,8 +28,11 @@ jobs:
         env:
           COREPACK_ENABLE_DOWNLOAD_PROMPT: 0
 
-      - name: Check (Biome, TypeScript)
+      - name: Check (Biome, TypeScript, Svelte)
         run: pnpm check
+
+      - name: Build the web app
+        run: pnpm build
 
       - name: Test
         run: pnpm test

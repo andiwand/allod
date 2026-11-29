@@ -16,6 +16,13 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["apps/*/server", "packages/*", "sources/*", "server", "vitest.config.ts"],
+  "include": [
+    "apps/*/server",
+    "packages/archive",
+    "sources/*",
+    "server/src",
+    "server/test",
+    "vitest.config.ts"
+  ],
   "exclude": ["**/node_modules", "**/dist"]
 }

@@ -226,6 +226,7 @@ function printSummary(s: TakeoutSummary, ms: number): void {
   ];
   if (s.skipped > 0) lines.push(row("Skipped", s.skipped, "by the origin rules in allod.toml"));
   if (s.trashed > 0) lines.push(row("Trash", s.trashed, "in Google's trash, not imported"));
+  if (s.deleted > 0) lines.push(row("Deleted", s.deleted, "you deleted these before; kept out"));
   if (s.alreadyDone > 0) lines.push(row("Before", s.alreadyDone, "imported in an earlier run"));
   if (s.withoutSidecar > 0) {
     lines.push(row("No sidecar", s.withoutSidecar, "Google's JSON not found; file metadata used"));

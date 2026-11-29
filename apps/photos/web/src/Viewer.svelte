@@ -1,0 +1,483 @@
+<script lang="ts">
+// Full-screen viewer: one photo or video at a time, arrows and swipes to move, an info panel
+// that shows what Allod knows about the file and where it came from.
+import { Dialog, del, formatDateTime, get, Icon } from "@allod/web-ui";
+import { untrack } from "svelte";
+import { fileUrl, type GalleryItem, type PhotoRecord, thumbUrl, viewUrl } from "./types.ts";
+
+let {
+  library,
+  items,
+  index = $bindable(),
+  canWrite = false,
+  onClose,
+  onDeleted,
+  onNeedMore,
+}: {
+  library: number;
+  items: GalleryItem[];
+  index: number;
+  canWrite?: boolean;
+  onClose: () => void;
+  onDeleted: (paths: string[]) => void;
+  onNeedMore: () => void;
+} = $props();
+
+let info = $state(
+  typeof localStorage !== "undefined" && localStorage.getItem("allod.info") === "1",
+);
+let detail: { record: PhotoRecord; pair: GalleryItem[] } | undefined = $state();
+let showEdited = $state(false);
+let playingLive = $state(false);
+let confirmDelete = $state(false);
+let deleting = $state(false);
+let error = $state("");
+
+const item = $derived(items[index] as GalleryItem);
+const live = $derived(detail?.pair.find((p) => p.role === "live-video"));
+const edited = $derived(detail?.pair.find((p) => p.role === "edited"));
+const shown = $derived(showEdited && edited ? edited : item);
+
+$effect(() => {
+  const path = item.path;
+  detail = undefined;
+  showEdited = false;
+  playingLive = false;
+  error = "";
+  get<{ record: PhotoRecord; pair: GalleryItem[] }>(
+    `/api/photos/${library}/item?path=${encodeURIComponent(path)}`,
+  )
+    .then((d) => {
+      if (items[index]?.path === path) detail = d;
+    })
+    .catch(() => {});
+  if (index > items.length - 10) untrack(onNeedMore);
+  // Warm the neighbours.
+  for (const n of [index - 1, index + 1]) {
+    const next = items[n];
+    if (next && next.kind === "photo") new Image().src = viewUrl(library, next.path);
+  }
+});
+
+$effect(() => {
+  try {
+    localStorage.setItem("allod.info", info ? "1" : "0");
+  } catch {}
+});
+
+const go = (step: number) => {
+  const next = index + step;
+  if (next >= 0 && next < items.length) index = next;
+};
+
+function key(e: KeyboardEvent) {
+  if (confirmDelete) return;
+  if (e.key === "ArrowRight") go(1);
+  else if (e.key === "ArrowLeft") go(-1);
+  else if (e.key === "Escape") onClose();
+  else if (e.key === "i") info = !info;
+  else if (e.key === "Delete" && canWrite) confirmDelete = true;
+}
+
+let startX = 0;
+function pointerDown(e: PointerEvent) {
+  startX = e.clientX;
+}
+function pointerUp(e: PointerEvent) {
+  const dx = e.clientX - startX;
+  if (Math.abs(dx) > 60) go(dx < 0 ? 1 : -1);
+}
+
+async function remove() {
+  deleting = true;
+  try {
+    const res = await del<{ deleted: string[] }>(
+      `/api/photos/${library}/item?path=${encodeURIComponent(item.path)}`,
+    );
+    confirmDelete = false;
+    onDeleted(res.deleted);
+  } catch (e) {
+    error = (e as Error).message;
+  } finally {
+    deleting = false;
+  }
+}
+
+const SOURCES: Record<string, string> = {
+  exif: "From the camera",
+  quicktime: "From the video",
+  filename: "From the file name",
+  takeout: "From Google's records",
+  source: "From the source",
+  user: "Set by you",
+  upload: "Upload time",
+  mtime: "File time",
+};
+const SOURCE_NAMES: Record<string, string> = {
+  "google-takeout": "Google Takeout",
+  "google-drive-takeout": "Google Takeout via Drive",
+  "google-photos-web": "Google Photos",
+  "icloud-web": "iCloud",
+  "apple-photos": "Photos on a Mac",
+  push: "Phone backup",
+};
+const ORIGINS: Record<string, string> = {
+  camera: "Taken with a camera",
+  messenger: "Received in a chat",
+  screenshot: "Screenshot",
+  download: "Downloaded",
+  unknown: "Unknown",
+};
+</script>
+
+<svelte:window onkeydown={key} />
+
+<div class="viewer" role="dialog" aria-modal="true" aria-label="Photo viewer">
+  <header>
+    <button class="icon-btn" onclick={onClose} aria-label="Close (Esc)"><Icon name="close" /></button>
+    <div class="when">
+      {#if item.taken}
+        <strong>{formatDateTime(item.taken)}</strong>
+      {:else}
+        <strong>No date</strong>
+      {/if}
+      <span>{index + 1} of {items.length}{items.length % 300 === 0 ? "+" : ""}</span>
+    </div>
+    <div class="actions">
+      {#if live}
+        <button class="pill" class:on={playingLive} onclick={() => (playingLive = !playingLive)}>
+          <Icon name="live" size={16} /> Live
+        </button>
+      {/if}
+      {#if edited}
+        <button class="pill" class:on={showEdited} onclick={() => (showEdited = !showEdited)}>
+          <Icon name="edit" size={16} /> {showEdited ? "Edited" : "Original"}
+        </button>
+      {/if}
+      <a class="icon-btn" href={fileUrl(library, shown.path, true)} aria-label="Download the original" title="Download the original">
+        <Icon name="download" />
+      </a>
+      <button class="icon-btn" class:on={info} onclick={() => (info = !info)} aria-label="Info (i)" title="Info (i)">
+        <Icon name="info" />
+      </button>
+      {#if canWrite}
+        <button class="icon-btn" onclick={() => (confirmDelete = true)} aria-label="Delete" title="Delete">
+          <Icon name="trash" />
+        </button>
+      {/if}
+    </div>
+  </header>
+
+  <div class="stage" onpointerdown={pointerDown} onpointerup={pointerUp} role="presentation">
+    {#key shown.path + (playingLive ? ":live" : "")}
+      {#if playingLive && live}
+        <!-- svelte-ignore a11y_media_has_caption -->
+        <video src={fileUrl(library, live.path)} autoplay playsinline onended={() => (playingLive = false)}></video>
+      {:else if shown.kind === "video"}
+        <!-- svelte-ignore a11y_media_has_caption -->
+        <video src={fileUrl(library, shown.path)} poster={thumbUrl(library, shown.path, "l")} controls autoplay playsinline></video>
+      {:else}
+        <img
+          src={viewUrl(library, shown.path)}
+          alt=""
+          style:background-image="url({thumbUrl(library, shown.path)})"
+        />
+      {/if}
+    {/key}
+    {#if index > 0}
+      <button class="nav prev" onclick={() => go(-1)} aria-label="Previous"><Icon name="left" size={28} /></button>
+    {/if}
+    {#if index < items.length - 1}
+      <button class="nav next" onclick={() => go(1)} aria-label="Next"><Icon name="right" size={28} /></button>
+    {/if}
+  </div>
+
+  {#if info}
+    <aside>
+      <h3>Details</h3>
+      {#if detail}
+        {@const r = detail.record}
+        <dl>
+          <div>
+            <dt><Icon name="calendar" size={16} /> Taken</dt>
+            <dd>
+              {#if r.taken}{formatDateTime(r.taken)}{:else}Unknown{/if}
+              <span
+                class="chip"
+                class:good={r.dateConfidence === "high" || r.dateConfidence === "user"}
+                class:warn={r.dateConfidence === "low" || r.dateConfidence === "none"}
+              >
+                {SOURCES[r.dateSource ?? ""] ?? (r.dateConfidence === "none" ? "No trustworthy date" : r.dateConfidence)}
+              </span>
+              {#if r.dateGuess}<small>Only known: {SOURCES[r.dateGuessSource ?? ""] ?? "a guess"}, {formatDateTime(r.dateGuess)}</small>{/if}
+            </dd>
+          </div>
+          {#if r.title || r.description}
+            <div><dt><Icon name="edit" size={16} /> Description</dt><dd>{r.title ?? ""} {r.description ?? ""}</dd></div>
+          {/if}
+          <div>
+            <dt><Icon name="camera" size={16} /> Camera</dt>
+            <dd>{r.device ?? "Unknown"}{#if r.width}<small>{r.width} × {r.height}</small>{/if}</dd>
+          </div>
+          {#if r.gps}
+            <div>
+              <dt><Icon name="pin" size={16} /> Place</dt>
+              <dd>
+                <a
+                  href="https://www.openstreetmap.org/?mlat={r.gps.latitude}&mlon={r.gps.longitude}#map=15/{r.gps.latitude}/{r.gps.longitude}"
+                  target="_blank"
+                  rel="noreferrer noopener">{r.gps.latitude.toFixed(5)}, {r.gps.longitude.toFixed(5)}</a
+                >
+              </dd>
+            </div>
+          {/if}
+          {#if r.subjects.length}
+            <div><dt><Icon name="users" size={16} /> People</dt><dd>{r.subjects.join(", ")}</dd></div>
+          {/if}
+          {#if r.albums.length}
+            <div><dt><Icon name="album" size={16} /> Albums</dt><dd>{r.albums.join(", ")}</dd></div>
+          {/if}
+          <div><dt><Icon name="inbox" size={16} /> Origin</dt><dd>{ORIGINS[r.origin] ?? r.origin}</dd></div>
+          <div>
+            <dt><Icon name="file" size={16} /> File</dt>
+            <dd><code>{shown.path}</code><small>Originally {r.originalName}</small></dd>
+          </div>
+          <div>
+            <dt><Icon name="import" size={16} /> Came from</dt>
+            <dd>
+              {#each r.provenance as p, i (i)}
+                <span class="prov">{SOURCE_NAMES[p.source] ?? p.source} <small>{formatDateTime(p.at)}</small></span>
+              {/each}
+            </dd>
+          </div>
+        </dl>
+      {:else}
+        <div class="skeleton" style="height: 200px; border-radius: 10px"></div>
+      {/if}
+    </aside>
+  {/if}
+</div>
+
+<Dialog bind:open={confirmDelete} title="Delete for good?" width={440}>
+  <p>
+    The file, its details and its album links are removed from the library{#if live || edited}, together with its
+      {live ? "Live Photo video" : "edited version"}{/if}. Allod keeps only a fingerprint, so no later import brings it back.
+  </p>
+  {#if error}<p class="error-box">{error}</p>{/if}
+  {#snippet actions()}
+    <button class="btn ghost" onclick={() => (confirmDelete = false)}>Keep it</button>
+    <button class="btn danger" onclick={remove} disabled={deleting}>{deleting ? "Deleting…" : "Delete"}</button>
+  {/snippet}
+</Dialog>
+
+<style>
+  .viewer {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    background: var(--viewer);
+    color: #f3ede4;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    grid-template-rows: auto 1fr;
+    animation: fade 0.2s var(--ease);
+  }
+  @keyframes fade {
+    from {
+      opacity: 0;
+    }
+  }
+  header {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+    background: linear-gradient(rgb(0 0 0 / 0.5), transparent);
+    position: relative;
+    z-index: 2;
+  }
+  header .icon-btn {
+    color: #e9e1d4;
+  }
+  header .icon-btn:hover,
+  header .icon-btn.on {
+    background: rgb(255 255 255 / 0.12);
+    color: #fff;
+  }
+  .when {
+    display: grid;
+    line-height: 1.25;
+  }
+  .when span {
+    font-size: 12.5px;
+    color: rgb(243 237 228 / 0.6);
+  }
+  .actions {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid rgb(255 255 255 / 0.2);
+    background: transparent;
+    color: #f3ede4;
+    font-weight: 600;
+    font-size: 12.5px;
+    cursor: pointer;
+    margin-right: 4px;
+  }
+  .pill.on {
+    background: #f3ede4;
+    color: #15120e;
+  }
+  .stage {
+    position: relative;
+    grid-row: 2;
+    display: grid;
+    place-items: center;
+    min-height: 0;
+    padding: 0 12px 16px;
+    touch-action: pan-y;
+  }
+  .stage img,
+  .stage video {
+    max-width: 100%;
+    max-height: calc(100dvh - 80px);
+    object-fit: contain;
+    border-radius: 4px;
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    animation: fade 0.25s var(--ease);
+    user-select: none;
+  }
+  .nav {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    border: 0;
+    background: rgb(255 255 255 / 0.08);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.2s, background 0.2s;
+  }
+  .stage:hover .nav {
+    opacity: 1;
+  }
+  .nav:hover {
+    background: rgb(255 255 255 / 0.18);
+  }
+  .prev {
+    left: 16px;
+  }
+  .next {
+    right: 16px;
+  }
+  @media (hover: none) {
+    .nav {
+      display: none;
+    }
+  }
+  aside {
+    grid-row: 2;
+    width: 340px;
+    overflow: auto;
+    padding: 6px 22px 24px;
+    border-left: 1px solid rgb(255 255 255 / 0.08);
+    background: #17130f;
+    animation: slide 0.25s var(--ease);
+  }
+  @keyframes slide {
+    from {
+      transform: translateX(20px);
+      opacity: 0;
+    }
+  }
+  @media (max-width: 800px) {
+    .viewer {
+      grid-template-columns: 1fr;
+    }
+    aside {
+      position: absolute;
+      inset: auto 0 0 0;
+      width: auto;
+      max-height: 55dvh;
+      border-left: 0;
+      border-top: 1px solid rgb(255 255 255 / 0.1);
+      border-radius: 18px 18px 0 0;
+      z-index: 3;
+    }
+  }
+  aside h3 {
+    font: 500 20px var(--display);
+    margin: 8px 0 14px;
+  }
+  dl {
+    margin: 0;
+    display: grid;
+    gap: 16px;
+  }
+  dt {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: rgb(243 237 228 / 0.55);
+    margin-bottom: 4px;
+  }
+  dd {
+    margin: 0;
+    display: grid;
+    gap: 4px;
+    justify-items: start;
+    font-size: 14px;
+  }
+  dd small,
+  .prov small {
+    color: rgb(243 237 228 / 0.55);
+    font-size: 12.5px;
+  }
+  dd code {
+    font-size: 12px;
+    word-break: break-all;
+    color: rgb(243 237 228 / 0.85);
+  }
+  dd a {
+    color: #f0a07e;
+  }
+  .prov {
+    display: block;
+  }
+  .chip {
+    background: rgb(255 255 255 / 0.1);
+    color: #e9e1d4;
+  }
+  .chip.good {
+    background: rgb(140 191 110 / 0.18);
+    color: #b5dc9b;
+  }
+  .chip.warn {
+    background: rgb(224 166 64 / 0.18);
+    color: #f0c27a;
+  }
+  .skeleton {
+    opacity: 0.2;
+  }
+</style>

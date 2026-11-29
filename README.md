@@ -81,6 +81,19 @@ Each chat becomes a folder: `whatsapp/<chat>/messages.jsonl` (one message per li
 `media/` with the photos, videos and voice messages, and `chat.toml`. Importing a newer
 export of the same chat adds only what is new.
 
+## The web app
+
+`allod serve` runs the server with its web app: a timeline of your photos and videos, albums,
+a viewer that shows where each photo came from; your chats from every service, one
+conversation even when it spans WhatsApp and Signal; imports by upload or from the server's
+folders; users, quotas and shared libraries for admins. The first visit asks for a setup code
+the server prints in its log.
+
+```sh
+corepack pnpm install && corepack pnpm build    # builds the web app once
+corepack pnpm allod serve --data ~/allod-data   # then open http://localhost:8080
+```
+
 ## Run the server with Docker
 
 One image holds the server and the importers: `ghcr.io/andiwand/allod` (amd64 and arm64).
@@ -88,14 +101,16 @@ With [`compose.yaml`](compose.yaml):
 
 ```sh
 mkdir -p data import && sudo chown 1000:1000 data   # the container runs as uid 1000
-docker compose up -d                                 # status page on http://<server>:8080
+docker compose up -d                                 # the web app on http://<server>:8080
+docker compose logs allod | grep code                # the setup code for the first admin
 cp ~/Downloads/takeout-*.zip import/
 docker compose run --rm allod photos import google-takeout /import --library /data/photos
 ```
 
-Everything Allod keeps is in `data/`, as plain files. Set `TZ` in `compose.yaml` to your time
-zone before the first import: a new library reads photo times without a zone in it. The server
-answers `/healthz` and `/api/status`; the web apps come next.
+Everything Allod keeps is in `data/`: each user's libraries as plain files under
+`data/users/<name>/`, accounts and jobs in `data/.allod-server/`. Set `TZ` in `compose.yaml` to
+your time zone before the first import: a new library reads photo times without a zone in it.
+Files in `import/` can be imported from the web app by admins.
 
 ## Development
 

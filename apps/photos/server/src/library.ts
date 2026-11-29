@@ -3,6 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import {
+  appendFile,
   copyFile,
   link,
   mkdir,
@@ -45,6 +46,16 @@ export const ALBUMS_DIR = "albums";
 export const CACHE_DIR = ".allod";
 export const UNDATED_DIR = "undated";
 export const ALBUM_FILE = ".album.toml";
+/** Fingerprints of deleted content, one JSON object per line. Part of the data, not a cache. */
+export const DELETED_FILE = "deleted.jsonl";
+
+export interface DeletedEntry {
+  sha256: string;
+  originalName?: string;
+  path: string;
+  deletedAt: string;
+  by?: string;
+}
 
 const ROLE_SUFFIX: Record<Role, string> = {
   original: "",
@@ -103,7 +114,74 @@ export class PhotoLibrary {
       options.onWarning ?? (() => {}),
     );
     if (index.isEmpty() || index.itemsMissing()) await library.rebuildIndex();
+    await library.loadDeleted();
     return library;
+  }
+
+  private deleted = new Set<string>();
+
+  private async loadDeleted(): Promise<void> {
+    try {
+      const text = await readFile(join(this.root, DELETED_FILE), "utf8");
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        try {
+          this.deleted.add((JSON.parse(line) as DeletedEntry).sha256);
+        } catch {}
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+
+  /** True if this content was deleted; imports leave it out. */
+  isDeleted(sha256: string): boolean {
+    return this.deleted.has(sha256);
+  }
+
+  /**
+   * Deletes a file for good: the file, its sidecar and its album links go; its fingerprint
+   * stays in deleted.jsonl so that no later import brings it back. With `withPair`, the other
+   * files of its pair (Live Photo video, RAW, edit) go too. Returns the deleted paths.
+   */
+  async delete(path: string, options: { withPair?: boolean; by?: string } = {}): Promise<string[]> {
+    const item = this.index.item(path);
+    if (!item) throw new Error("no such file");
+    const targets = [item, ...(options.withPair ? this.index.pairOf(item) : [])];
+    const done: string[] = [];
+    for (const target of targets) {
+      const abs = this.resolve(target.path);
+      let record: PhotoRecord | undefined;
+      try {
+        record = await this.readSidecar(target.path);
+      } catch {}
+      // Album links: every file in the album folders with the same inode.
+      const info = await stat(abs).catch(() => undefined);
+      if (info) {
+        for (const album of record?.albums ?? []) {
+          const dir = join(this.root, ALBUMS_DIR, ...album.split("/"));
+          for (const name of await this.listDir(relative(this.root, dir))) {
+            const link = join(dir, name);
+            const other = await stat(link).catch(() => undefined);
+            if (other && other.ino === info.ino && other.dev === info.dev) await unlink(link);
+          }
+        }
+      }
+      const entry: DeletedEntry = {
+        sha256: target.sha256,
+        path: target.path,
+        deletedAt: isoWithOffset(DateTime.now()),
+      };
+      if (record?.originalName) entry.originalName = record.originalName;
+      if (options.by) entry.by = options.by;
+      await appendFile(join(this.root, DELETED_FILE), `${JSON.stringify(entry)}\n`);
+      this.deleted.add(target.sha256);
+      await rm(abs, { force: true });
+      await rm(`${abs}.xmp`, { force: true });
+      this.index.remove(target.path);
+      done.push(target.path);
+    }
+    return done;
   }
 
   /** How many files the library holds, by area (library, undated, received). */
@@ -161,6 +239,26 @@ export class PhotoLibrary {
     const at = isoWithOffset(DateTime.now());
     const albums = mergeAlbums(group.members.map((m) => m.hints.albums ?? []));
     const results: IngestResult[] = [];
+
+    // 0. Content the user deleted stays out, whichever backup it comes from.
+    const kept: ItemMember[] = [];
+    for (const member of group.members) {
+      if (this.deleted.has(member.file.sha256)) {
+        await this.discard(member.file);
+        results.push({
+          status: "deleted",
+          origin: "unknown",
+          dateConfidence: "none",
+          role: member.role,
+        });
+      } else {
+        kept.push(member);
+      }
+    }
+    if (kept.length < group.members.length) {
+      if (kept.length === 0) return results;
+      return [...results, ...(await this.ingest({ members: kept }, sourceId))];
+    }
 
     // 1. The primary member decides the name, the origin and the destination of the group.
     let base: Base;

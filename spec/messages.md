@@ -75,6 +75,30 @@ One JSON object per line, sorted by `time`, then `id`:
 | `attachments` | files in `media/`: path relative to the chat folder, SHA-256, size, kind (`image`, `video`, `audio`, `voice`, `sticker`, `document`, `other`) |
 | `omitted`     | `true` when the export left the media out ("<Media omitted>") |
 
+## Conversations across services
+
+The same conversation often lives on several services (a friend on WhatsApp and Signal). The
+web app shows them as one timeline, merged by time, each message marked with its service; the
+user can switch sources on and off. Chats are grouped:
+
+1. by the explicit links in `conversations.toml` at the archive root,
+2. else chats with the same name (and kind) on different services,
+3. except chats listed as `separate`.
+
+```toml
+separate = ["telegram/Ben"]
+
+[[conversation]]
+title = "Ben"
+chats = ["whatsapp/Ben", "signal/Ben Müller"]
+```
+
+## Deleting
+
+Deleting a message or a chat removes it and its media for good. Fingerprints stay in
+`deleted.jsonl` at the archive root (`{"message": "<id>"}` and `{"sha256": "<media hash>"}`),
+so a later export of the same chat doesn't bring them back.
+
 ## Open points
 
 - Reactions, replies (quotes), edits and polls: not in WhatsApp's text export; they come with

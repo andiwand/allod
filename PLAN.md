@@ -135,6 +135,13 @@ Details in [`spec/photos.md`](spec/photos.md).
   and downloads land in `received/`, outside the timeline, to keep or delete. Later the
   Messages archive keeps messenger media with its chat.
 - Thumbnails and previews are a cache that can be rebuilt.
+- **Deleting is for good:** the file goes, a fingerprint (its hash) stays in `deleted.jsonl`, so
+  no other backup or import brings it back.
+- **Better copies win (planned):** when an original turns up for a photo Google re-encoded, the
+  better copy replaces the worse one, keeping all details (see "Duplicates" in
+  `spec/photos.md`).
+- **Automatic tags (planned):** phone, camera, people, meme, internet, animal, landscape, …,
+  from metadata and local models (see "Automatic tags" in `spec/photos.md`).
 - Backup from the phone (the hard part on iOS: background limits), albums, a map, timeline,
   sharing, shared albums.
 - Search by text ("dog on a beach"), text in images, faces and duplicates, through the model
@@ -200,6 +207,9 @@ Getting the data out of each service is the hard part:
   [`spec/messages.md`](spec/messages.md). *Started 2026-11-29:* WhatsApp chat exports
   (`allod messages import whatsapp`); the full Android/iPhone backups come next.
 - Search across all chats and services, with attachments.
+- **One conversation across services:** the same person on WhatsApp and Signal shows as one
+  timeline; sources can be switched on and off, linked and separated (see
+  `spec/messages.md`).
 - Export to readable formats (HTML, JSON, text) always. Restoring into the original messenger
   only where the service allows it (best effort, per service; their backup formats change).
 
@@ -307,7 +317,10 @@ folder of `.ics` files.
   also run alone.
 - Speaks the Allod sync protocol plus the standards: CalDAV, CardDAV, WebDAV (documents, notes),
   and serves the web front end.
-- Users and devices, share links, server-to-server sharing.
+- Users and devices, share links, server-to-server sharing. *Built 2026-11-29:* accounts with
+  quotas, each user's own libraries plus shared ones with read/write members, special folders,
+  uploads and import jobs on the website (upload, or pick from the server for admins). Account
+  data is in a state database (`ALLOD_STATE`); user data stays plain files.
 - A hosted subscription later would be the same server, ideally end-to-end encrypted so the host
   can't read the data.
 
@@ -430,8 +443,9 @@ with its web UI comes first, the phone apps with Photos (step 5), desktop later.
 2. **Photos from Takeout.** A server command that turns a Google Photos Takeout into the
    configured layout. Useful alone: it gets the library off Google. *Started 2026-11-29:*
    `allod photos import google-takeout` (see README).
-3. **Photos on the web.** A read-only gallery (timeline, albums) served by the server, with
-   thumbnails in the cache.
+3. **Photos on the web.** A gallery (timeline, albums, undated, received, viewer with details)
+   served by the server, with thumbnails in the cache. *Built 2026-11-29*, together with the
+   Messages web app, imports on the website and the admin pages.
 4. **Push and more sources.** The upload API for push sources, Takeout via Google Drive, the
    browser extension with `google-photos-web` and its daily check, iCloud Photos (Mac helper or
    iCloud web).

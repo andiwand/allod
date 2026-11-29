@@ -168,13 +168,20 @@ describe("importing into the archive", () => {
     const r2 = await importWhatsAppExport(library, first, { me: "Ben" });
     expect(r2).toMatchObject({ added: 0, existing: 7, media: 0, total: 7 });
 
+    // A deleted message and its photo stay deleted when the export comes in again.
+    const photoMessage = messages[2]?.id as string;
+    expect(await library.deleteMessages("whatsapp/Anna", [photoMessage])).toBe(1);
+    expect(await readdir(join(r1.folder, "media"))).toEqual([]);
+    const r2b = await importWhatsAppExport(library, first, { me: "Ben" });
+    expect(r2b).toMatchObject({ added: 0, deleted: 1, media: 0, total: 6 });
+
     // A later export with one more message: only that one is added, media stays single.
     const later = await zip(join(work, "WhatsApp Chat - Anna (2).zip"), {
       "_chat.txt": `${IOS_CHAT}\r\n[14.05.24, 10:00:00] Anna: See you!`,
       "00000012-PHOTO-2024-05-01-14-30-16.jpg": photo,
     });
     const r3 = await importWhatsAppExport(library, later, { title: "Anna" });
-    expect(r3).toMatchObject({ added: 1, media: 0, total: 8 });
+    expect(r3).toMatchObject({ added: 1, deleted: 1, media: 0, total: 7 });
     expect((await messagesOf(r3.folder)).at(-1)).toMatchObject({ text: "See you!" });
   });
 

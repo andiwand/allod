@@ -251,6 +251,20 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     });
   });
 
+  router.delete("/api/photos/:id/item", async (req) => {
+    const user = userOf(req);
+    const lib = ctx.access(user, libraryId(req), true);
+    const library = await ctx.photoLibrary(lib);
+    const path = pathParam(req);
+    itemOrThrow(library, path);
+    const deleted = await library.delete(path, {
+      withPair: req.query.get("pair") !== "0",
+      by: user.username,
+    });
+    ctx.usage.invalidate();
+    return { deleted };
+  });
+
   router.get("/api/photos/:id/view", async (req) => {
     // What the viewer shows: the original if browsers can show it, else the large preview.
     const { photos: library } = await photos(req);
@@ -274,9 +288,50 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     return ctx.messageLibrary(lib);
   };
 
-  router.get("/api/messages/:id/chats", async (req) => ({
-    chats: await (await messages(req)).chats(),
-  }));
+  const writableMessages = async (req: Request) => {
+    const lib = ctx.access(userOf(req), libraryId(req), true);
+    return ctx.messageLibrary(lib);
+  };
+
+  router.get("/api/messages/:id/chats", async (req) => {
+    const archive = await messages(req);
+    const chats = await archive.chats();
+    return { chats, conversations: await archive.conversations(chats) };
+  });
+
+  router.get("/api/messages/:id/blend", async (req) => {
+    const archive = await messages(req);
+    const folders = req.query.getAll("c");
+    if (folders.length === 0) throw new HttpError(400, "choose chats (c=…)");
+    const options: { before?: string; around?: string; limit?: number } = {
+      limit: Number(req.query.get("limit") ?? 200) || 200,
+    };
+    const before = req.query.get("before");
+    const around = req.query.get("around");
+    if (before) options.before = before;
+    if (around) options.around = around;
+    try {
+      return await archive.blend(folders, options);
+    } catch {
+      throw new HttpError(404, "no such chat");
+    }
+  });
+
+  router.put("/api/messages/:id/conversations", async (req) => {
+    const archive = await writableMessages(req);
+    const body = await readJson<{ chats?: string[]; title?: string }>(req);
+    const chats = (body.chats ?? []).map(String);
+    if (chats.length < 2) throw new HttpError(400, "link at least two chats");
+    await archive.linkChats(chats, body.title ? String(body.title) : undefined);
+    return { conversations: await archive.conversations() };
+  });
+
+  router.post("/api/messages/:id/separate", async (req) => {
+    const archive = await writableMessages(req);
+    const body = await readJson<{ folder?: string }>(req);
+    await archive.separateChat(String(body.folder ?? ""));
+    return { conversations: await archive.conversations() };
+  });
 
   router.get("/api/messages/:id/chat", async (req) => {
     const archive = await messages(req);
@@ -301,6 +356,31 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       end = Math.min(all.length, start + limit);
     }
     return { total: all.length, start, messages: all.slice(start, end) };
+  });
+
+  router.put("/api/messages/:id/me", async (req) => {
+    const archive = await writableMessages(req);
+    const body = await readJson<{ folder?: string; me?: string | null }>(req);
+    await archive.setMe(String(body.folder ?? ""), body.me ? String(body.me) : null);
+    return { ok: true };
+  });
+
+  router.post("/api/messages/:id/delete", async (req) => {
+    const archive = await writableMessages(req);
+    const body = await readJson<{ folder?: string; ids?: string[] }>(req);
+    const deleted = await archive.deleteMessages(
+      String(body.folder ?? ""),
+      (body.ids ?? []).map(String),
+    );
+    ctx.usage.invalidate();
+    return { deleted };
+  });
+
+  router.delete("/api/messages/:id/chat", async (req) => {
+    const archive = await writableMessages(req);
+    const deleted = await archive.deleteChat(req.query.get("folder") ?? "");
+    ctx.usage.invalidate();
+    return { deleted };
   });
 
   router.get("/api/messages/:id/search", async (req) => {

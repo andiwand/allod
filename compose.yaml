@@ -1,9 +1,7 @@
-# Allod on a home server: `docker compose up -d`, then open http://<server>:8080.
+# Allod on a home server: `docker compose up -d`, then open http://<server>:8080 and set up the
+# first admin with the code from `docker compose logs allod`.
 #
-# Import a Google Photos Takeout: put the downloaded parts into ./import, then
-#   docker compose run --rm allod photos import google-takeout /import --library /data/photos
-# Import WhatsApp chat exports (.zip): put them into ./import/whatsapp, then
-#   docker compose run --rm allod messages import whatsapp /import/whatsapp --library /data/messages
+# Imports: upload in the web app, or put exports into ./import and pick them there (as admin).
 services:
   allod:
     image: ghcr.io/andiwand/allod:main
@@ -17,6 +15,5 @@ services:
       # Takeouts and other exports to import; read-only.
       - ./import:/import:ro
     environment:
-      ALLOD_PHOTOS: /data/photos
       # Your time zone: a new library reads photo times without a zone in it (see allod.toml).
       TZ: Etc/UTC

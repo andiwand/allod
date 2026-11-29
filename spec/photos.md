@@ -239,9 +239,44 @@ link every file of a pair.
 ## Duplicates
 
 The identity of a file is the SHA-256 of its bytes. A file already in the library is not added
-again; its sidecar only gains a provenance entry and any albums. Near duplicates (the same photo
-re-encoded, as Google does with "storage saver") are found later by perceptual hash and shown to
-the user, never removed automatically.
+again; its sidecar only gains a provenance entry and any albums.
+
+**Better copies replace worse ones (planned).** The same photo often exists twice: re-encoded by
+Google ("storage saver", smaller, metadata stripped) and as the original from the camera or an
+old backup. The intake finds such near duplicates by capture time, camera and a perceptual hash
+of the picture, keeps the better copy (higher resolution, larger, more metadata, not
+re-encoded), carries over the sidecar's details (albums, descriptions, people, provenance), and
+records the weaker copy's fingerprint in `deleted.jsonl` with `"supersededBy"`, so it doesn't
+come back. Every replacement is listed for the user, who can undo it.
+
+## Deleting
+
+Deleting is for good: the file, its sidecar and its album links go (with `withPair`, also its
+Live Photo video, RAW or edit). There is no trash folder. What stays is a fingerprint in
+`deleted.jsonl` at the library root, one JSON object per line:
+
+```json
+{"sha256":"…","path":"library/2024/2024-05/2024-05-01_143012.jpg","originalName":"IMG_1001.JPG","deletedAt":"…","by":"anna"}
+```
+
+The intake skips content whose hash is listed, whichever source or backup it comes from. The
+file is part of the data (not a cache): copying the library copies the decisions.
+
+## Automatic tags (planned)
+
+Tags that describe a photo, written into the sidecar (`dc:subject` with an `allod:` prefix, so
+they stay apart from the user's own keywords) and offered as filters in the gallery:
+
+| Tag         | From |
+| ----------- | ---- |
+| `phone`, `camera` | camera make and model (a list of phone makers and models), lens data |
+| `screenshot`, `internet` | origin, file names, sizes typical of screens, a classifier for memes and shared graphics |
+| `meme`      | image classifier (text over image, typical formats) |
+| `people`    | face detection and a classifier: people are the subject, not in the background |
+| `animal`, `landscape`, `food`, `document`, `city`, … | an image-text model (CLIP class) matching the picture against the tag names |
+
+Models run locally in the model slots (see "Search and AI" in PLAN.md). Tags carry a confidence;
+the user can confirm or remove them, which writes the decision into the sidecar.
 
 ## Changing the layout
 
@@ -254,6 +289,6 @@ result does not depend on when files were imported.
 
 - Default templates: is `YYYY/YYYY-MM/YYYY-MM-DD_HHMMSS` right, or should `{device}` be in it?
 - Do we also write a `.album.toml` member list, so album order survives tools that drop links?
-- Trash: a `trash/` folder with a 30-day expiry, or the operating system's trash?
+- Should deleting keep a short grace period (undo for a minute) before the file goes?
 - A duplicate that comes in later with a better date (for example from the phone, after a
   Takeout without EXIF) does not move the file yet. Should it, with the move shown to the user?

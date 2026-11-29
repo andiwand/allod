@@ -44,7 +44,7 @@ export class Context {
   constructor(options: ContextOptions) {
     this.dataDir = resolve(options.dataDir);
     this.stateDir = resolve(options.stateDir ?? join(this.dataDir, ".allod-server"));
-    this.state = new State(join(this.stateDir, "state.sqlite"));
+    this.state = new State(join(this.stateDir, "state.sqlite"), this.dataDir);
     this.defaultImportRoots = (options.importRoots ?? []).map((p) => resolve(p));
     this.log = options.log ?? ((line) => process.stdout.write(`${line}\n`));
     // Jobs that were running when the server stopped did not finish.

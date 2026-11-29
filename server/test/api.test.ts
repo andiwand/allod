@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -222,6 +222,81 @@ describe("uploads and imports", () => {
     expect((await anna.call("GET", "/api/uploads")).data.uploads).toEqual([]);
   });
 
+  it("deletes messages for good, and keeps them out of a re-import", async () => {
+    const { messages } = await libraries(anna);
+    const folder = encodeURIComponent("whatsapp/Ben");
+    const before = await anna.call("GET", `/api/messages/${messages}/chat?folder=${folder}`);
+    const first = (before.data.messages as { id: string }[])[0]?.id;
+    const res = await anna.call("POST", `/api/messages/${messages}/delete`, {
+      folder: "whatsapp/Ben",
+      ids: [first],
+    });
+    expect(res.data.deleted).toBe(1);
+    const after = await anna.call("GET", `/api/messages/${messages}/chat?folder=${folder}`);
+    expect(after.data.total).toBe(1);
+    await anna.call("PUT", `/api/messages/${messages}/me`, { folder: "whatsapp/Ben", me: "Anna" });
+    const chats = await anna.call("GET", `/api/messages/${messages}/chats`);
+    expect((chats.data.chats as { me?: string }[])[0]?.me).toBe("Anna");
+  });
+
+  it("blends the same conversation from two services, and splits it on request", async () => {
+    const { messages } = await libraries(anna);
+    const root = join(work, "data", "users", "anna", "messages");
+    const chat = async (service: string, lines: object[]) => {
+      const dir = join(root, service, "Ben");
+      await mkdir(join(dir, "media"), { recursive: true });
+      await writeFile(
+        join(dir, "chat.toml"),
+        `title = "Ben"\nservice = "${service}"\nkind = "direct"\n`,
+      );
+      await writeFile(
+        join(dir, "messages.jsonl"),
+        `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
+      );
+    };
+    await chat("signal", [
+      { id: "s1", time: "2024-05-02T10:00:00+02:00", sender: "Ben", text: "On Signal now" },
+    ]);
+    const listed = await anna.call("GET", `/api/messages/${messages}/chats`);
+    const ben = (listed.data.conversations as { title: string; chats: string[] }[]).find(
+      (c) => c.title === "Ben",
+    );
+    expect(ben?.chats.sort()).toEqual(["signal/Ben", "whatsapp/Ben"]);
+
+    const blended = await anna.call(
+      "GET",
+      `/api/messages/${messages}/blend?c=whatsapp/Ben&c=signal/Ben`,
+    );
+    expect(
+      (blended.data.messages as { text: string; service: string }[]).map((m) => [
+        m.service,
+        m.text,
+      ]),
+    ).toEqual([
+      ["signal", "On Signal now"],
+      ["whatsapp", "Hi Ben"],
+    ]);
+
+    await anna.call("POST", `/api/messages/${messages}/separate`, { folder: "signal/Ben" });
+    const split = await anna.call("GET", `/api/messages/${messages}/chats`);
+    expect(
+      (split.data.conversations as { chats: string[] }[]).filter((c) =>
+        c.chats.some((f) => f.endsWith("/Ben")),
+      ).length,
+    ).toBe(2);
+
+    await anna.call("PUT", `/api/messages/${messages}/conversations`, {
+      chats: ["whatsapp/Ben", "signal/Ben"],
+      title: "Ben",
+    });
+    const linked = await anna.call("GET", `/api/messages/${messages}/chats`);
+    expect(
+      (linked.data.conversations as { chats: string[]; linked: boolean }[]).find(
+        (c) => c.chats.length === 2,
+      )?.linked,
+    ).toBe(true);
+  });
+
   it("keeps users within their quota", async () => {
     const res = await anna.call("POST", "/api/uploads", { name: "big.zip", size: 10_000_000 });
     expect(res.status).toBe(507);
@@ -317,6 +392,39 @@ describe("uploads and imports", () => {
 
     // Anna can't see the admin's library.
     expect((await anna.call("GET", `/api/photos/${photos}/summary`)).status).toBe(404);
+  });
+
+  it("deletes for good, and keeps deleted photos out of later imports", async () => {
+    const { photos } = await libraries(admin);
+    const path = "library/2024/2024-05/2024-05-01_143012.jpg";
+    const res = await admin.call(
+      "DELETE",
+      `/api/photos/${photos}/item?path=${encodeURIComponent(path)}`,
+    );
+    expect(res.data.deleted).toEqual([path, "library/2024/2024-05/2024-05-01_143012.mp4"]);
+    expect(
+      (await admin.call("GET", `/api/photos/${photos}/item?path=${encodeURIComponent(path)}`))
+        .status,
+    ).toBe(404);
+
+    // Another backup with the same photos: the source's memory of what it imported is no help.
+    await rm(join(work, "data", "users", "root", "photos", ".allod", "sources"), {
+      recursive: true,
+      force: true,
+    });
+    const again = await admin.call("POST", "/api/jobs", {
+      libraryId: photos,
+      kind: "google-takeout",
+      paths: [join(work, "import", "takeout-001.zip")],
+      options: {},
+    });
+    const job = await waitForJob(admin, (again.data.job as { id: number }).id);
+    // The photo and its video, each in the year folder and in the album: all four kept out.
+    expect(job?.summary).toMatchObject({ added: 0, deleted: 4 });
+    expect(
+      (await admin.call("GET", `/api/photos/${photos}/item?path=${encodeURIComponent(path)}`))
+        .status,
+    ).toBe(404);
   });
 
   it("shares a library with read access only", async () => {

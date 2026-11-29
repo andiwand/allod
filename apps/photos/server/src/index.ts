@@ -5,6 +5,8 @@ export type { LibraryWarning, OpenOptions } from "./library.ts";
 export {
   ALBUMS_DIR,
   albumPath,
+  DELETED_FILE,
+  type DeletedEntry,
   LIBRARY_DIR,
   PhotoLibrary,
   RECEIVED_DIR,

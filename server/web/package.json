@@ -1,0 +1,24 @@
+{
+  "name": "@allod/web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Allod web app: sign-in, the apps, imports and admin",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json"
+  },
+  "dependencies": {
+    "@allod/web-ui": "workspace:*",
+    "@allod/photos-web": "workspace:*",
+    "@allod/messages-web": "workspace:*",
+    "svelte": "^5.40.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.0.0",
+    "svelte-check": "^4.3.0",
+    "vite": "^8.0.0",
+    "typescript": "^5.9.0"
+  }
+}

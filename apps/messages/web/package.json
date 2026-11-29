@@ -1,0 +1,14 @@
+{
+  "name": "@allod/messages-web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The Messages web app: chats from every service, search",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@allod/web-ui": "workspace:*",
+    "svelte": "^5.40.0"
+  }
+}

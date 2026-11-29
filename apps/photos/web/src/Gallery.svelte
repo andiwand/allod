@@ -1,0 +1,296 @@
+<script lang="ts">
+// A timeline of photos and videos: grouped by day, justified rows, more as you scroll.
+import { formatDay, get, Icon, qs } from "@allod/web-ui";
+import { untrack } from "svelte";
+import { justify, type Row } from "./layout.ts";
+import { type GalleryItem, thumbUrl } from "./types.ts";
+import Viewer from "./Viewer.svelte";
+
+let {
+  library,
+  area,
+  album,
+  years = [],
+  canWrite = false,
+  onChange,
+}: {
+  library: number;
+  area?: "library" | "undated" | "received";
+  album?: string;
+  years?: { year: number; count: number }[];
+  canWrite?: boolean;
+  onChange?: () => void;
+} = $props();
+
+const PAGE = 300;
+let items: GalleryItem[] = $state([]);
+let done = $state(false);
+let loading = $state(false);
+let error = $state("");
+let width = $state(0);
+let open: number | null = $state(null);
+let sentinel: HTMLElement | undefined = $state();
+let generation = 0;
+
+async function load(reset = false, before?: number) {
+  if (loading && !reset) return;
+  const gen = reset ? ++generation : generation;
+  loading = true;
+  error = "";
+  try {
+    const last = reset ? undefined : items.at(-1);
+    const after =
+      before !== undefined ? `${before}:` : last ? `${last.sortMs}:${last.path}` : undefined;
+    const res = await get<{ items: GalleryItem[] }>(
+      `/api/photos/${library}/items${qs({ area, album, after, limit: PAGE })}`,
+    );
+    if (gen !== generation) return;
+    items = reset ? res.items : [...items, ...res.items];
+    done = res.items.length < PAGE;
+  } catch (e) {
+    error = (e as Error).message;
+  } finally {
+    if (gen === generation) loading = false;
+  }
+}
+
+$effect(() => {
+  // Reload when the library, area or album changes.
+  void library;
+  void area;
+  void album;
+  untrack(() => {
+    items = [];
+    done = false;
+    load(true);
+  });
+});
+
+$effect(() => {
+  if (!sentinel) return;
+  const observer = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((e) => e.isIntersecting) && !done && !loading) load();
+    },
+    { rootMargin: "1200px 0px" },
+  );
+  observer.observe(sentinel);
+  return () => observer.disconnect();
+});
+
+// Group by day, then justify each day.
+const target = $derived(width < 600 ? 120 : width < 1100 ? 180 : 220);
+const groups = $derived.by(() => {
+  const out: { key: string; label: string; rows: Row[]; count: number }[] = [];
+  if (width === 0) return out;
+  let current:
+    | { key: string; label: string; entries: { item: GalleryItem; index: number }[] }
+    | undefined;
+  const flush = () => {
+    if (current) {
+      out.push({
+        key: current.key,
+        label: current.label,
+        rows: justify(current.entries, width, target, 4),
+        count: current.entries.length,
+      });
+    }
+  };
+  items.forEach((item, index) => {
+    const key = item.taken ? item.taken.slice(0, 10) : "none";
+    if (!current || current.key !== key) {
+      flush();
+      current = { key, label: item.taken ? formatDay(item.taken) : "No date", entries: [] };
+    }
+    current.entries.push({ item, index });
+  });
+  flush();
+  return out;
+});
+
+function jump(year: number) {
+  items = [];
+  done = false;
+  load(true, Date.UTC(year + 1, 0, 1, 12));
+  window.scrollTo({ top: 0 });
+}
+
+function removed(paths: string[]) {
+  items = items.filter((i) => !paths.includes(i.path));
+  if (open !== null && open >= items.length) open = items.length ? items.length - 1 : null;
+  onChange?.();
+}
+</script>
+
+<div class="gallery" bind:clientWidth={width}>
+  {#if error}<p class="error-box">{error}</p>{/if}
+
+  {#each groups as group (group.key)}
+    <section>
+      <h3 class="day">{group.label} <span>{group.count}</span></h3>
+      {#each group.rows as row, r (r)}
+        <div class="row" style:height="{row.height}px">
+          {#each row.tiles as tile (tile.item.path)}
+            <button
+              class="tile"
+              style:width="{tile.width}px"
+              onclick={() => (open = tile.index)}
+              aria-label={tile.item.taken ? formatDay(tile.item.taken) : tile.item.path}
+            >
+              <img src={thumbUrl(library, tile.item.path)} alt="" loading="lazy" decoding="async" />
+              {#if tile.item.kind === "video"}
+                <span class="badge"><Icon name="play" size={14} stroke={2.2} /></span>
+              {:else if tile.item.pair}
+                <span class="badge"><Icon name="live" size={14} stroke={2} /></span>
+              {/if}
+            </button>
+          {/each}
+        </div>
+      {/each}
+    </section>
+  {/each}
+
+  {#if loading && items.length === 0}
+    <div class="skeletons">
+      {#each Array(18) as _, i (i)}<div class="skeleton" style:width="{140 + ((i * 47) % 120)}px"></div>{/each}
+    </div>
+  {/if}
+  <div bind:this={sentinel} class="sentinel"></div>
+</div>
+
+{#if years.length > 1 && !album && (area ?? "library") === "library"}
+  <nav class="years" aria-label="Years">
+    {#each years as y (y.year)}
+      <button onclick={() => jump(y.year)} title="{y.count} photos">{y.year}</button>
+    {/each}
+  </nav>
+{/if}
+
+{#if open !== null && items[open]}
+  <Viewer
+    {library}
+    {items}
+    bind:index={open}
+    {canWrite}
+    onClose={() => (open = null)}
+    onDeleted={removed}
+    onNeedMore={() => !done && load()}
+  />
+{/if}
+
+<style>
+  .gallery {
+    position: relative;
+    padding-right: 54px;
+  }
+  @media (max-width: 700px) {
+    .gallery {
+      padding-right: 0;
+    }
+  }
+  section {
+    margin-bottom: 18px;
+  }
+  .day {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    padding: 14px 0 10px;
+    font: 600 14px/1.2 var(--body);
+    color: var(--ink);
+    background: linear-gradient(var(--paper) 70%, transparent);
+  }
+  .day span {
+    color: var(--faint);
+    font-weight: 500;
+    margin-left: 6px;
+  }
+  .row {
+    display: flex;
+    gap: 4px;
+    margin-bottom: 4px;
+  }
+  .tile {
+    position: relative;
+    flex: none;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    border-radius: 6px;
+    background: var(--surface-2);
+    cursor: zoom-in;
+  }
+  .tile img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    transition: transform 0.5s var(--ease), filter 0.3s;
+  }
+  .tile:hover img {
+    transform: scale(1.035);
+    filter: brightness(1.04);
+  }
+  .tile:focus-visible {
+    outline-offset: 2px;
+  }
+  .badge {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: rgb(0 0 0 / 0.45);
+    color: #fff;
+    backdrop-filter: blur(6px);
+  }
+  .skeletons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-top: 44px;
+  }
+  .skeletons div {
+    height: 180px;
+    flex-grow: 1;
+    border-radius: 6px;
+  }
+  .sentinel {
+    height: 1px;
+  }
+  .years {
+    position: fixed;
+    right: 14px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 5;
+    max-height: 70vh;
+    overflow: auto;
+  }
+  .years button {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font: 600 11.5px var(--mono);
+    padding: 4px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    text-align: right;
+  }
+  .years button:hover {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  @media (max-width: 700px) {
+    .years {
+      display: none;
+    }
+  }
+</style>

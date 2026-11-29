@@ -21,5 +21,13 @@
         "noDescendingSpecificity": "off"
       }
     }
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["**/*.svelte"],
+      "linter": {
+        "enabled": false
+      }
+    }
+  ]
 }
