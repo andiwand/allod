@@ -297,6 +297,57 @@ describe("uploads and imports", () => {
     ).toBe(true);
   });
 
+  it("lists every import, and imports a zipped Signal Desktop folder", async () => {
+    const kinds = (await anna.call("GET", "/api/imports/kinds")).data.kinds as { id: string }[];
+    expect(kinds.map((k) => k.id)).toEqual([
+      "google-takeout",
+      "whatsapp",
+      "telegram",
+      "signal",
+      "threema",
+    ]);
+
+    const { makeProfile } = await import("../../sources/signal/test/fixtures.ts");
+    const profile = join(work, "signal-profile", "Signal");
+    await makeProfile(profile);
+    const yazl = (await import("yazl")).default;
+    const { readdir: rd, readFile: rf } = await import("node:fs/promises");
+    const zip = new yazl.ZipFile();
+    const walk = async (dir: string, prefix: string) => {
+      for (const e of await rd(dir, { withFileTypes: true })) {
+        if (e.isDirectory()) await walk(join(dir, e.name), `${prefix}${e.name}/`);
+        else zip.addBuffer(await rf(join(dir, e.name)), `${prefix}${e.name}`);
+      }
+    };
+    await walk(profile, "Signal/");
+    zip.end();
+    const chunks: Buffer[] = [];
+    for await (const c of zip.outputStream) chunks.push(c as Buffer);
+    const bytes = Buffer.concat(chunks);
+
+    const { messages } = await libraries(admin);
+    const created = await admin.call("POST", "/api/uploads", {
+      name: "Signal.zip",
+      size: bytes.length,
+    });
+    const upload = created.data.upload as { id: string };
+    await admin.call("PUT", `/api/uploads/${upload.id}`, new Uint8Array(bytes), {
+      "content-range": `bytes 0-${bytes.length - 1}/${bytes.length}`,
+    });
+    const started = await admin.call("POST", "/api/jobs", {
+      libraryId: messages,
+      kind: "signal",
+      uploads: [upload.id],
+    });
+    const job = await waitForJob(admin, (started.data.job as { id: number }).id);
+    expect(job).toMatchObject({ status: "done", error: null });
+    expect(job?.summary).toMatchObject({ added: 8 });
+    const chats = (await admin.call("GET", `/api/messages/${messages}/chats`)).data.chats as {
+      folder: string;
+    }[];
+    expect(chats.map((c) => c.folder).sort()).toEqual(["signal/Climbing crew", "signal/Mara"]);
+  });
+
   it("keeps users within their quota", async () => {
     const res = await anna.call("POST", "/api/uploads", { name: "big.zip", size: 10_000_000 });
     expect(res.status).toBe(507);

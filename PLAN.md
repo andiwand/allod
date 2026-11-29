@@ -205,7 +205,8 @@ Getting the data out of each service is the hard part:
 
 - Storage: one folder per chat, messages as JSON Lines, media next to them. Details in
   [`spec/messages.md`](spec/messages.md). *Started 2026-11-29:* WhatsApp chat exports
-  (`allod messages import whatsapp`); the full Android/iPhone backups come next.
+  (`allod messages import whatsapp`); Telegram exports, Signal Desktop and Threema backups since
+  the same day. WhatsApp's full Android/iPhone backups come next.
 - Search across all chats and services, with attachments.
 - **One conversation across services:** the same person on WhatsApp and Signal shows as one
   timeline; sources can be switched on and off, linked and separated (see

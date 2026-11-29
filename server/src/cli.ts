@@ -11,6 +11,9 @@ import {
   type ProgressEvent,
   type TakeoutSummary,
 } from "@allod/source-google-takeout";
+import { defaultSignalFolder, importSignalDesktop } from "@allod/source-signal";
+import { importTelegramExport } from "@allod/source-telegram";
+import { importThreemaBackup } from "@allod/source-threema";
 import { type DateOrder, importWhatsAppExport } from "@allod/source-whatsapp";
 import pc from "picocolors";
 import { Context } from "./context.ts";
@@ -53,6 +56,14 @@ ${pc.bold("Import WhatsApp chats")}
   --date-order <o>   dmy, mdy or ymd, if the dates are ambiguous (01/02/24).
 
   Importing a newer export of the same chat adds only what is new.
+
+${pc.bold("Import Telegram, Signal and Threema")}
+  allod messages import telegram <export folder or .zip> --library <folder>
+                     Telegram Desktop's export as JSON (all chats or one).
+  allod messages import signal [<Signal folder>] --library <folder> [--key <hex>]
+                     Signal Desktop's data; the folder defaults to where Signal keeps it.
+  allod messages import threema <backup.zip> --library <folder> --password <p> [--me <name>]
+                     A Threema data backup from Android.
 
 ${pc.bold("Rebuild the index")}
   allod photos reindex --library <folder>
@@ -438,6 +449,73 @@ async function importWhatsApp(args: string[]): Promise<void> {
   if (failed > 0) process.exitCode = 1;
 }
 
+async function importMessenger(
+  service: "telegram" | "signal" | "threema",
+  args: string[],
+): Promise<void> {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      library: { type: "string" },
+      key: { type: "string" },
+      password: { type: "string" },
+      me: { type: "string" },
+      only: { type: "string" },
+    },
+  });
+  if (!values.library) fail("--library <folder> is missing");
+  const input =
+    positionals[0] !== undefined
+      ? fromCwd(positionals[0])
+      : service === "signal"
+        ? defaultSignalFolder()
+        : fail(`give the ${service} export to import`);
+  const root = fromCwd(values.library);
+  const library = await MessageLibrary.open(root);
+  const names = { telegram: "Telegram", signal: "Signal", threema: "Threema" };
+  process.stdout.write(
+    `${pc.bold(`Importing ${names[service]}`)} from ${pc.cyan(input)} into ${pc.cyan(root)}\n\n`,
+  );
+  const status = new Status();
+  const onProgress = (done: number, total: number, title: string) =>
+    status.update(
+      `${bar(total ? done / total : 1)} ${number(done)}/${number(total)}  ${pc.dim(title)}`,
+    );
+  const common = { onProgress, ...(values.only ? { only: values.only } : {}) };
+  let summary: {
+    chats: { title: string; added: number; existing: number; media: number; omitted: number }[];
+    added: number;
+  };
+  try {
+    if (service === "telegram") summary = await importTelegramExport(library, input, common);
+    else if (service === "signal") {
+      summary = await importSignalDesktop(library, input, {
+        ...common,
+        ...(values.key ? { key: values.key } : {}),
+      });
+    } else {
+      summary = await importThreemaBackup(library, input, {
+        onProgress,
+        ...(values.password ? { password: values.password } : {}),
+        ...(values.me ? { me: values.me } : {}),
+      });
+    }
+  } finally {
+    status.clear();
+  }
+  for (const c of summary.chats) {
+    const media = c.media > 0 ? `, ${plural(c.media, "file")}` : "";
+    const before = c.existing > 0 ? pc.dim(` (${number(c.existing)} known)`) : "";
+    process.stdout.write(
+      `${pc.green("✔")} ${pc.bold(c.title)}  ${plural(c.added, "new message")}${media}${before}\n`,
+    );
+  }
+  process.stdout.write(
+    `\n${pc.green("✔")} ${pc.bold("Done.")} ${plural(summary.added, "message")} from ${plural(summary.chats.length, "chat")} ${summary.added === 1 ? "is" : "are"} now yours.\n`,
+  );
+}
+
 async function reindex(args: string[]): Promise<void> {
   const { values } = parseArgs({ args, options: { library: { type: "string" } } });
   if (!values.library) fail("--library <folder> is missing");
@@ -464,6 +542,13 @@ async function main(argv: string[]): Promise<void> {
   if (app === "users") return usersCommand(argv.slice(1));
   if (app === "messages" && command === "import" && rest[0] === "whatsapp") {
     return importWhatsApp(rest.slice(1));
+  }
+  if (
+    app === "messages" &&
+    command === "import" &&
+    ["telegram", "signal", "threema"].includes(rest[0] ?? "")
+  ) {
+    return importMessenger(rest[0] as "telegram" | "signal" | "threema", rest.slice(1));
   }
   process.stderr.write(HELP);
   fail(`unknown command: ${argv.join(" ")}`);

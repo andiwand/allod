@@ -254,6 +254,54 @@ unpacked folder, or the `.txt` with the media beside it. One export is one chat.
 - Exports have limits (fewer messages with media) and carry no reactions, replies or edits.
   The backup source below has all of it.
 
+### `telegram-export` (import)
+
+Telegram Desktop's export (Settings → Advanced → Export Telegram data, or a chat's Export chat
+history) in machine-readable JSON, as a folder or `.zip`. One `result.json` holds one chat, or
+in a full export all chats under `chats.list` (and `left_chats`).
+
+- Times from `date_unixtime` (UTC seconds), shown in the archive's zone.
+- Message ids from the chat's id and Telegram's message id: stable across exports.
+- The chat's id goes into `chat.toml`, so a renamed chat stays one folder.
+- `text` is a string or a list of pieces (bold, links …): flattened to plain text.
+- Media: `photo` and `file` paths relative to `result.json`; "(File not included …)" when the
+  export left them out → `omitted`. Polls, places and contacts become text.
+- Your own messages: `from_id` is `user<id>` of `personal_information`.
+- Replies (`reply_to_message_id`), edits and forwards are kept.
+
+### `signal-desktop` (import)
+
+The data folder of Signal Desktop (`~/Library/Application Support/Signal`, `~/.config/Signal`,
+`%APPDATA%\Signal`): `config.json`, the SQLCipher database `sql/db.sqlite` and
+`attachments.noindex/`. Continuous in principle: run it again for what is new.
+
+- The database key: `key` in `config.json` (older versions), or `encryptedKey` encrypted with
+  Electron's safeStorage: on macOS with the Keychain item "Signal Safe Storage" (PBKDF2, 1003
+  rounds), on Linux with libsecret or the fallback password; else the user gives it (`--key`).
+  The import has to run where Signal Desktop is, or get the key.
+- Conversations and messages are JSON rows; names from the contact, the profile, or the number.
+- Attachments of newer versions are encrypted on disk (`version: 2`, `localKey`): IV,
+  AES-256-CBC, HMAC-SHA256; checked, decrypted, padding cut to `size`.
+- Kept: text, media, stickers, voice messages, replies (`quote`), edits, calls (as system
+  lines), group changes. Left out: key changes, safety-number and profile updates, erased and
+  deleted-for-everyone messages.
+
+### `threema-backup` (import)
+
+Threema's data backup on Android (Settings → Backups → Data backup): a ZIP encrypted (AES) with
+the backup password, or the unpacked folder.
+
+- `contacts.csv` and `groups.csv` name people and groups; `message_<identity>.csv` is a direct
+  chat, `group_message_<id>-<creator>.csv` a group (with the sender in `identity`).
+- Columns are read by name; times may be epoch milliseconds or text.
+- Media in `message_media_<uid>` / `group_message_media_<uid>`, described by JSON in the body
+  (file name, MIME type, caption).
+- The backup doesn't say who the user is: `--me` names them.
+- Threema on iPhone has no export of messages; only a move to another phone.
+
+The Signal and Threema formats are read as documented by their apps and by the tools that read
+them; they change with app versions, so real backups are the test that counts.
+
 ### `whatsapp-backup` (import, planned)
 
 The full history from a phone backup, including reactions, replies, edits and media:
@@ -272,7 +320,7 @@ Both need real backups to build and test against; the formats change with WhatsA
   `mbox` (import, for Takeout).
 - Calendar and Contacts: `google-calendar`, `google-people` (pull), `caldav`, `carddav` (pull),
   Takeout `.ics` and `.vcf` (import).
-- Messages: Telegram export and API, Signal Desktop, iMessage `chat.db`.
+- Messages: Telegram's API (continuous), iMessage `chat.db`, Signal's Android backup.
 
 ## Open points
 

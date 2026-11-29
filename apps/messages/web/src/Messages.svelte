@@ -217,7 +217,7 @@ async function deleteConversation(sources: ChatSummary[]) {
       />
     {:else if chats && chats.length === 0}
       <Empty mark="/brand/apps/messages.svg" title="Your chats will live here">
-        Bring in WhatsApp chats now; Signal, Telegram and Threema follow. Each chat stays a folder you can read
+        Bring in chats from WhatsApp, Telegram, Signal and Threema. Each chat stays a folder you can read
         without Allod.
         {#snippet actions()}
           {#if library.role !== "read"}<button class="btn" onclick={() => navigate(`/import?app=messages&library=${library.id}`)}><Icon name="import" size={18} /> Import chats</button>{/if}

@@ -1,0 +1,18 @@
+{
+  "name": "@allod/source-threema",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Imports Threema data backups (Android, password-protected ZIP) into the Messages archive",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@allod/messages-server": "workspace:*",
+    "@zip.js/zip.js": "^2.7.0",
+    "luxon": "^3.7.0"
+  },
+  "devDependencies": {
+    "@types/luxon": "^3.7.0"
+  }
+}

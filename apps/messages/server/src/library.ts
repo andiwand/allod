@@ -52,6 +52,11 @@ export interface Message {
   text?: string;
   attachments?: Attachment[];
   omitted?: boolean;
+  /** Id of the message this one replies to (in the same chat). */
+  replyTo?: string;
+  edited?: boolean;
+  /** Who the message was forwarded from. */
+  forwardedFrom?: string;
 }
 
 export interface StagedFile {
@@ -68,6 +73,8 @@ export interface IncomingMessage extends Omit<Message, "attachments"> {
 export interface ChatInfo {
   service: string;
   title: string;
+  /** The chat's id at the service, if it has one: it finds the chat again after a rename. */
+  id?: string;
   kind?: "direct" | "group";
   participants?: string[];
   me?: string;
@@ -574,13 +581,22 @@ export class MessageLibrary {
   private async chatFolder(chat: ChatInfo): Promise<string> {
     const serviceDir = join(this.root, safeName(chat.service));
     await mkdir(serviceDir, { recursive: true });
+    const readInfo = async (dir: string) =>
+      parse(await readFile(join(dir, CHAT_FILE), "utf8")) as { title?: string; id?: string };
+    if (chat.id) {
+      for (const entry of await readdir(serviceDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const info = await readInfo(join(serviceDir, entry.name)).catch(() => undefined);
+        if (info?.id === chat.id) return join(serviceDir, entry.name);
+      }
+    }
     const base = safeName(chat.title);
     for (let n = 1; ; n++) {
       const name = n === 1 ? base : `${base}_${n}`;
       const dir = join(serviceDir, name);
       try {
-        const info = parse(await readFile(join(dir, CHAT_FILE), "utf8")) as { title?: string };
-        if (info.title === chat.title) return dir;
+        const info = await readInfo(dir);
+        if (info.title === chat.title && (!chat.id || !info.id)) return dir;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         const exists = await readdir(dir).then(
@@ -700,6 +716,7 @@ export class MessageLibrary {
       info = parse(await readFile(path, "utf8")) as Record<string, unknown>;
     } catch {}
     info.title = chat.title;
+    if (chat.id) info.id = chat.id;
     info.service = chat.service;
     if (chat.kind) info.kind = chat.kind;
     const participants = new Set<string>([

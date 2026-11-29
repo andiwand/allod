@@ -1,0 +1,19 @@
+{
+  "name": "@allod/source-signal",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Imports chats from Signal Desktop (its encrypted database and attachments) into the Messages archive",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@allod/messages-server": "workspace:*",
+    "better-sqlite3-multiple-ciphers": "^12.0.0",
+    "luxon": "^3.7.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.0",
+    "@types/luxon": "^3.7.0"
+  }
+}

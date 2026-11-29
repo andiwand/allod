@@ -8,7 +8,11 @@ ARG NODE_VERSION=24
 FROM node:${NODE_VERSION}-slim AS base
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 WORKDIR /app
-RUN corepack enable
+# Build tools, in case a native module (SQLCipher for Signal) has no prebuilt binary here.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 make g++ \
+ && rm -rf /var/lib/apt/lists/* \
+ && corepack enable
 # Every workspace manifest, so the lockfile matches; sources come later and stay cached apart.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/archive/package.json packages/archive/
@@ -19,6 +23,9 @@ COPY apps/messages/server/package.json apps/messages/server/
 COPY apps/messages/web/package.json apps/messages/web/
 COPY sources/google-takeout/package.json sources/google-takeout/
 COPY sources/whatsapp/package.json sources/whatsapp/
+COPY sources/telegram/package.json sources/telegram/
+COPY sources/signal/package.json sources/signal/
+COPY sources/threema/package.json sources/threema/
 COPY server/package.json server/
 COPY server/web/package.json server/web/
 
@@ -39,6 +46,9 @@ COPY apps/photos/server/src apps/photos/server/src
 COPY apps/messages/server/src apps/messages/server/src
 COPY sources/google-takeout/src sources/google-takeout/src
 COPY sources/whatsapp/src sources/whatsapp/src
+COPY sources/telegram/src sources/telegram/src
+COPY sources/signal/src sources/signal/src
+COPY sources/threema/src sources/threema/src
 COPY server/src server/src
 
 FROM node:${NODE_VERSION}-slim

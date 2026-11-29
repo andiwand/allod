@@ -19,7 +19,7 @@ interface Kind {
   label: string;
   hint: string;
   accept: string;
-  options?: { id: string; label: string; placeholder?: string }[];
+  options?: { id: string; label: string; placeholder?: string; secret?: boolean }[];
 }
 interface Job {
   id: number;
@@ -256,7 +256,7 @@ const facts = (s: Record<string, unknown>) =>
       {#if kind.options?.length}
         <div class="opts">
           {#each kind.options as o (o.id)}
-            <label class="field"><span>{o.label}</span><input class="input" bind:value={options[o.id]} placeholder={o.placeholder ?? ""} /></label>
+            <label class="field"><span>{o.label}</span><input class="input" type={o.secret ? "password" : "text"} autocomplete="off" bind:value={options[o.id]} placeholder={o.placeholder ?? ""} /></label>
           {/each}
         </div>
       {/if}

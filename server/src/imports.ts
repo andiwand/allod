@@ -1,9 +1,18 @@
 // The kinds of import the server can run, for the web app and the job queue. Each one wraps a
 // source; adding a source here makes it available on the website.
 
+import { createWriteStream } from "node:fs";
+import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { openPart } from "@allod/archive";
 import type { MessageLibrary } from "@allod/messages-server";
 import type { PhotoLibrary } from "@allod/photos-server";
 import { importTakeout } from "@allod/source-google-takeout";
+import { importSignalDesktop } from "@allod/source-signal";
+import { importTelegramExport } from "@allod/source-telegram";
+import { importThreemaBackup } from "@allod/source-threema";
 import { type DateOrder, importWhatsAppExport } from "@allod/source-whatsapp";
 import type { App } from "./state.ts";
 
@@ -30,11 +39,48 @@ export interface ImportKind {
   /** File types the upload picker offers. */
   accept: string;
   /** Options the web app shows. */
-  options?: { id: string; label: string; placeholder?: string }[];
+  options?: { id: string; label: string; placeholder?: string; secret?: boolean }[];
   run(run: ImportRun): Promise<Record<string, unknown>>;
 }
 
 const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+
+/** Unpacks a .zip into a temporary folder (for sources that need real files, like databases). */
+async function unpacked<T>(path: string, run: (folder: string) => Promise<T>): Promise<T> {
+  if ((await stat(path)).isDirectory()) return run(path);
+  const dir = await mkdtemp(join(tmpdir(), "allod-unpack-"));
+  try {
+    const part = await openPart(path);
+    await part.forEach(async (entry, open) => {
+      const target = join(dir, entry.path);
+      if (!target.startsWith(dir)) return;
+      await mkdir(dirname(target), { recursive: true });
+      await pipeline(open(), createWriteStream(target));
+    });
+    // A zipped folder: use the folder inside if there is just one.
+    const { readdir } = await import("node:fs/promises");
+    const top = await readdir(dir, { withFileTypes: true });
+    const only = top.length === 1 && top[0]?.isDirectory() ? join(dir, top[0].name) : dir;
+    return await run(only);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+function messageSummary(
+  chats: { title: string; added: number; existing: number; media: number; deleted: number }[],
+) {
+  return {
+    chats: chats.map((c) => ({
+      title: c.title,
+      added: c.added,
+      existing: c.existing,
+      media: c.media,
+    })),
+    added: chats.reduce((n, c) => n + c.added, 0),
+    deleted: chats.reduce((n, c) => n + c.deleted, 0),
+  };
+}
 
 export const importKinds: ImportKind[] = [
   {
@@ -102,6 +148,80 @@ export const importKinds: ImportKind[] = [
       }
       onProgress({ phase: "Done", done: inputs.length, total: inputs.length });
       return { chats, added: chats.reduce((n, c) => n + (c.added as number), 0) };
+    },
+  },
+  {
+    id: "telegram",
+    app: "messages",
+    label: "Telegram",
+    hint: "Telegram Desktop → Settings → Advanced → Export Telegram data (or Export chat history), as JSON. Zip the export folder.",
+    accept: ".zip",
+    async run({ library, inputs, onProgress }) {
+      const chats = [];
+      for (const path of inputs) {
+        const r = await importTelegramExport(library as MessageLibrary, path, {
+          onProgress: (done, total, title) =>
+            onProgress({ phase: "Importing", done, total, message: title }),
+        });
+        chats.push(...r.chats);
+      }
+      return messageSummary(chats);
+    },
+  },
+  {
+    id: "signal",
+    app: "messages",
+    label: "Signal Desktop",
+    hint: "Signal Desktop's data folder (with config.json, sql/ and attachments.noindex/), zipped. Newer versions encrypt its key with the computer's keychain: then give the key.",
+    accept: ".zip",
+    options: [
+      { id: "key", label: "Database key (if needed)", placeholder: "64 hex digits", secret: true },
+    ],
+    async run({ library, inputs, options, onProgress }) {
+      const chats = [];
+      for (const path of inputs) {
+        const key = text(options.key);
+        const r = await unpacked(path, (folder) =>
+          importSignalDesktop(library as MessageLibrary, folder, {
+            ...(key ? { key } : {}),
+            onProgress: (done, total, title) =>
+              onProgress({ phase: "Importing", done, total, message: title }),
+          }),
+        );
+        chats.push(...r.chats);
+      }
+      return messageSummary(chats);
+    },
+  },
+  {
+    id: "threema",
+    app: "messages",
+    label: "Threema",
+    hint: "A data backup from Threema on Android (Settings → Backups → Data backup): the .zip and its password.",
+    accept: ".zip",
+    options: [
+      {
+        id: "password",
+        label: "Backup password",
+        placeholder: "the password you chose",
+        secret: true,
+      },
+      { id: "me", label: "Your name", placeholder: "how you want to appear" },
+    ],
+    async run({ library, inputs, options, onProgress }) {
+      const chats = [];
+      for (const path of inputs) {
+        const password = text(options.password);
+        const me = text(options.me);
+        const r = await importThreemaBackup(library as MessageLibrary, path, {
+          ...(password ? { password } : {}),
+          ...(me ? { me } : {}),
+          onProgress: (done, total, title) =>
+            onProgress({ phase: "Importing", done, total, message: title }),
+        });
+        chats.push(...r.chats);
+      }
+      return messageSummary(chats);
     },
   },
 ];

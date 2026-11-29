@@ -77,6 +77,14 @@ In WhatsApp, open a chat → Export chat → Include media, and save the `.zip` 
 corepack pnpm allod messages import whatsapp ~/Downloads/WhatsApp\ Chat*.zip --library ~/Messages --me "Your Name"
 ```
 
+Telegram, Signal and Threema work the same way:
+
+```sh
+corepack pnpm allod messages import telegram ~/Downloads/Telegram\ Desktop/DataExport_* --library ~/Messages
+corepack pnpm allod messages import signal --library ~/Messages          # reads Signal Desktop on this computer
+corepack pnpm allod messages import threema threema-backup.zip --password … --me "Your Name" --library ~/Messages
+```
+
 Each chat becomes a folder: `whatsapp/<chat>/messages.jsonl` (one message per line),
 `media/` with the photos, videos and voice messages, and `chat.toml`. Importing a newer
 export of the same chat adds only what is new.

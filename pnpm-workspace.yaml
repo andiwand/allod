@@ -8,3 +8,7 @@ packages:
 
 # Only install package versions that have been public for a week (supply-chain safety).
 minimumReleaseAge: 10080
+
+# Packages whose install scripts may run (they fetch or build a native module).
+allowBuilds:
+  better-sqlite3-multiple-ciphers: true
