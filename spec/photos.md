@@ -1,0 +1,249 @@
+# Photos: library layout
+
+Draft, 2026-11-29. How the Photos app keeps photos and videos on disk: the folders, the file
+names, the sidecars and the albums. How data gets in is in [`sources.md`](sources.md).
+
+## Principles
+
+- **One real file per photo.** Every photo or video exists once, in `library/`.
+- **Content is never changed.** Allod renames and moves files, but never rewrites their bytes.
+  Edits are separate files (see "Pairs and versions").
+- **Names are ours, and uniform.** Every file is named by the library's template, whatever the
+  source called it. The original name is kept in the sidecar.
+- **Albums are folders of hard links.** A photo in three albums takes the space of one, and
+  every album is a plain folder any tool can open.
+- **Everything can be rebuilt** from `library/`, the sidecars and the album folders. What is in
+  `.allod/` (thumbnails, index, source state) is a cache.
+
+## Folders
+
+```
+photos/                          the library root (any folder the user picks)
+  allod.toml                     layout and sources (part of the data, not a cache)
+  library/
+    2024/2024-05/
+      2024-05-01_143012.heic
+      2024-05-01_143012.heic.xmp sidecar
+      2024-05-01_143012.mov      Live Photo video, same base name
+      2024-05-01_143012.mov.xmp
+      2024-05-01_143012_2.jpg    second photo in the same second
+    undated/                     files whose capture time is unknown (see "Capture time")
+  received/
+    messenger/                   media that did not come from the camera (see "Own photos and
+    download/                    received media"), outside the timeline
+  albums/
+    Italy 2024/
+      .album.toml                album metadata
+      2024-05-01_143012.heic     hard link to library/2024/2024-05/2024-05-01_143012.heic
+    Family/Christmas 2023/       albums can be nested in folders
+  .allod/                        cache: thumbnails, index, source state
+```
+
+## Configuration
+
+`allod.toml` at the library root:
+
+```toml
+[layout]
+# Path of every file in library/, without the extension.
+library = "{taken:%Y}/{taken:%Y-%m}/{taken:%Y-%m-%d_%H%M%S}"
+# Name of the link inside an album folder, without the extension. Default: the library name.
+album = "{taken:%Y-%m-%d_%H%M%S}"
+# Time zone for photos whose capture time has no offset.
+default_timezone = "Europe/Vienna"
+```
+
+### Template tokens
+
+| Token              | Value |
+| ------------------ | ----- |
+| `{taken:<fmt>}`    | capture time in the photo's local time, strftime format (`%Y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%f`) |
+| `{device}`         | camera make and model as a slug (`apple-iphone-15-pro`), `unknown` if missing |
+| `{original}`       | the original file name without extension, as a slug |
+| `{hash:<n>}`       | first `n` hex characters of the SHA-256 of the file |
+| `{source}`         | id of the source the file came from |
+| `{kind}`           | `photo` or `video` |
+
+A token can have a fallback: `{device|unknown}`. Templates may contain `/` to make folders.
+Characters that are not allowed in file names on Windows, macOS or Linux are replaced by `_`.
+
+The extension is always the original one in lower case, normalised (`.jpeg` → `.jpg`,
+`.tif` → `.tiff`). It is never part of the template.
+
+### Name clashes
+
+If two different files get the same name, the first one keeps it and the next ones get
+`_2`, `_3`, … before the extension. A file whose hash is already in the library is not added a
+second time (see "Duplicates"). Names, once given, are stable: a new file never renames an
+existing one.
+
+## Capture time
+
+A wrong date is worse than a missing one: it puts a photo in the wrong place in the timeline,
+and hundreds of photos on the day they were uploaded or copied hide among the real ones. So
+every capture time carries a **confidence**, and Allod never quietly treats an upload or copy
+time as the capture time.
+
+The capture time is taken from the first of these that exists. The sidecar records which one
+was used (`allod:dateSource`) and how sure it is (`allod:dateConfidence`):
+
+| # | Source                                                              | Confidence |
+| - | ------------------------------------------------------------------- | ---------- |
+| 1 | EXIF `DateTimeOriginal` with `OffsetTimeOriginal` (and `SubSecTimeOriginal`) | high |
+| 2 | QuickTime `CreationDate` (videos; it carries an offset), else `CreateDate` (UTC) | high |
+| 3 | time given by a source that knows it (PhotoKit, iCloud)             | high |
+| 4 | a date and time in the original name (`IMG_20240501_143012.jpg`, `PXL_…`, `Screenshot_…`) | medium |
+| 5 | `photoTakenTime` from a Takeout sidecar, if it is not the upload time (see below) | medium |
+| 6 | a date only in the original name (`IMG-20240501-WA0003.jpg`): that day, time unknown | low |
+| 7 | none of these: the file's modification time, or the upload time      | **none** |
+
+Rules:
+
+- **Upload time is not capture time.** Takeout's `photoTakenTime` equals `creationTime`, the
+  upload, when Google knew nothing better. If the two are within a minute of each other and the
+  file has no EXIF date, the time counts as `none`.
+- **Clusters are suspicious.** If many files from one intake without a date in the file get the
+  same time to the minute, they get `none` too, whatever the source claims.
+- Times without an offset are read in `default_timezone`.
+- The capture time is written into the sidecar (never into the file), so it stays fixed even
+  if the template changes.
+
+Files with confidence `none` go to `library/undated/` instead of the date tree, named by the
+template with `{taken}` left out (the hash or original name instead). They are not shown in the
+timeline. The website's **Fix dates** view shows them in groups (same intake, same original
+folder, neighbours by name) and lets the user set a date for a group, from a neighbouring photo,
+or from a folder or album name. A fixed date gets confidence `user` and moves the file into the
+date tree. `low` dates stay in the date tree but are listed in the same view for checking.
+
+## Own photos and received media
+
+A phone holds more than the photos taken with it: WhatsApp and Telegram images, memes,
+screenshots, downloads, images saved from the web. Google Photos backs up all of it when backup
+is on for those folders, and it ends up in the timeline between the real photos. Allod keeps them
+apart.
+
+Every item gets an **origin** (`allod:origin`) at intake:
+
+| Origin       | Signals |
+| ------------ | ------- |
+| `camera`     | camera make and model in EXIF, a camera folder (`DCIM/Camera`), PhotoKit says it was taken on the device |
+| `messenger`  | names like `IMG-20240501-WA0003.jpg`, `VID-…-WA…`; folders `WhatsApp Images`, `Telegram Images`, `Signal`; Takeout's `googlePhotosOrigin…deviceFolder` naming them |
+| `screenshot` | `Screenshot_…`, `Screen Recording …`, PhotoKit's screenshot subtype |
+| `download`   | folders `Download`, `Pictures/Instagram`, `Pictures/Twitter` and similar |
+| `unknown`    | none of these, for example no EXIF at all and no telling name |
+
+Rules in `allod.toml` say where each origin goes:
+
+```toml
+[origins]
+camera = "library"
+screenshot = "library"
+unknown = "library"
+messenger = "received"       # or "library", or "skip"
+download = "received"
+```
+
+- `library`: the normal library and timeline.
+- `received`: kept, but in `received/<origin>/` with the same naming, outside the timeline. The
+  website's **Received** view shows them for sorting: keep (moves into `library/`) or delete
+  (goes to the trash). Keeping one photo from a chat, for example a group photo a friend sent,
+  is one click.
+- `skip`: not taken at all. The intake still notes the hash in the source state, so the file
+  is not offered again.
+
+Messenger media is best kept with its chat. Once the Messages archive exists, it holds WhatsApp
+and Telegram media together with the conversation, and Photos can leave messenger media to it
+by default.
+
+Origins are decided by the rules above, on the device or the server, with no cloud service.
+Later a local model may sort `unknown` (memes and graphics against photos), but only to suggest,
+never to delete.
+
+## Sidecars
+
+Every file in `library/` has an XMP sidecar named `<file name>.xmp` (with the original
+extension in it, as darktable does), so `x.jpg` and `x.raw` never share one. XMP is a standard
+other tools (darktable, digiKam, Lightroom, exiftool) read.
+
+Standard fields where they exist:
+
+| What              | XMP property |
+| ----------------- | ------------ |
+| capture time      | `exif:DateTimeOriginal`, `photoshop:DateCreated` |
+| description       | `dc:description` |
+| title             | `dc:title` |
+| place             | `exif:GPSLatitude`, `exif:GPSLongitude`, `exif:GPSAltitude` |
+| people, keywords  | `dc:subject`, `mwg-rs:Regions` for faces (later) |
+| favourite, rating | `xmp:Rating` (favourite = 5) |
+
+Allod's own namespace (`allod:`, `https://allod.app/ns/photos/1.0/`, URL to be fixed with the
+name) for the rest:
+
+| Property             | Meaning |
+| -------------------- | ------- |
+| `allod:sha256`       | hash of the file, the identity of the photo |
+| `allod:originalName` | file name at the source |
+| `allod:dateSource`   | `exif`, `quicktime`, `source`, `filename`, `takeout`, `mtime` or `user` |
+| `allod:dateConfidence` | `high`, `medium`, `low`, `none` or `user` |
+| `allod:origin`       | `camera`, `messenger`, `screenshot`, `download` or `unknown` |
+| `allod:albums`       | the albums the photo is in (paths below `albums/`) |
+| `allod:pair`         | base name shared with its Live Photo video, RAW or edit |
+| `allod:role`         | `original`, `edited`, `live-video`, `raw` |
+| `allod:provenance`   | list of (source id, id at the source, time of intake) |
+| `allod:archived`, `allod:hidden` | Google's archive and iCloud's hidden flags |
+
+The sidecar is written by Allod. If another tool edits the standard fields, Allod keeps those
+edits.
+
+## Albums
+
+- An album is a folder below `albums/`. Nested folders group albums (`Family/Christmas 2023`).
+- Its contents are **hard links** to files in `library/`. Only the media files are linked, not
+  the sidecars.
+- `.album.toml` holds what the folder can't: title (if it differs from the folder name),
+  description, cover, sort order, and the album's id at each source.
+- Membership has two records that Allod keeps in step: the links in the album folder and
+  `allod:albums` in the sidecar. On a scan, the folder wins: a file the user drops into an album
+  folder joins the album, a link the user deletes leaves it.
+- **When a link becomes a copy.** Hard links only work on one file system, and some tools
+  (Syncthing, plain `cp`, many cloud drives) copy them as separate files. A file in an album
+  folder whose hash matches a library file is treated as a member, and Allod turns it back into a
+  link. A file with an unknown hash is added to the library first, then linked.
+- Backups must keep hard links (`rsync -H`, restic, Borg and Time Machine do). Otherwise the
+  album folders take extra space, but nothing is lost.
+- Smart albums (favourites, videos, a person) are not folders; they are queries in the app.
+
+## Pairs and versions
+
+Files that belong together share one base name and differ in extension or suffix:
+
+| Pair                 | Names |
+| -------------------- | ----- |
+| Live Photo           | `…143012.heic` + `…143012.mov` |
+| RAW + JPEG           | `…143012.dng` + `…143012.jpg` |
+| Edited version       | `…143012.jpg` + `…143012_edited.jpg` |
+| Burst                | `…143012.jpg`, `…143012_2.jpg`, … with `allod:pair` set to the burst |
+
+Pairs are found by the source (iCloud and PhotoKit know them, Takeout gives `-edited` names) or
+by matching capture time and content identifiers (`ContentIdentifier` in Apple files). Albums
+link every file of a pair.
+
+## Duplicates
+
+The identity of a file is the SHA-256 of its bytes. A file already in the library is not added
+again; its sidecar only gains a provenance entry and any albums. Near duplicates (the same photo
+re-encoded, as Google does with "storage saver") are found later by perceptual hash and shown to
+the user, never removed automatically.
+
+## Changing the layout
+
+When the templates in `allod.toml` change, `allod photos relayout` first prints every move it
+would make and runs only when confirmed. It moves files in `library/` together with their
+sidecars and recreates the links in `albums/`. Capture times come from the sidecars, so the
+result does not depend on when files were imported.
+
+## Open points
+
+- Default templates: is `YYYY/YYYY-MM/YYYY-MM-DD_HHMMSS` right, or should `{device}` be in it?
+- Do we also write a `.album.toml` member list, so album order survives tools that drop links?
+- Trash: a `trash/` folder with a 30-day expiry, or the operating system's trash?

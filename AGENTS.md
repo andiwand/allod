@@ -27,9 +27,10 @@ project is at the idea stage: there is no code yet. The name may change.
 ## Layout
 
 Planned, see "Repository layout" in PLAN.md: `spec/`, `core/`, `apps/<app>/`, `server/`,
-`shells/{web,desktop,mobile}/`, `importers/`, `website/`.
+`shells/{web,desktop,mobile}/`, `sources/`, `website/`.
 
 ## Conventions
 
-- No GitHub remote yet. Commit locally only.
+- Remote: `git@github.com:andiwand/allod.git` (`origin`). Push only when asked.
 - Keep PLAN.md current: move decisions out of "Open questions" when they are made.
+- Specs live in `spec/` (one Markdown file per topic). Keep them in step with PLAN.md.

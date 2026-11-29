@@ -1,7 +1,8 @@
 # Plan
 
 The idea, its borders, the technology we suggest, and an order of work. Written on 2026-11-22
-from the first design discussion. Everything here can still change, the name too.
+from the first design discussion, updated on 2026-11-29 (Photos first, sources, layout).
+Everything here can still change, the name too.
 
 ## The idea
 
@@ -93,17 +94,38 @@ first step.
 
 ### Photos
 
-- Originals stay untouched in a date-based folder tree. Metadata that is not in the file
-  (albums, edits, Google's descriptions) goes into a sidecar file next to it (XMP or JSON;
-  to be decided).
+The first app (see "Order of work"): getting photos and videos off Google matters most.
+Details in [`spec/photos.md`](spec/photos.md).
+
+- **A uniform layout the user configures.** Each photo has exactly one real file, in a
+  date-based library tree, named by a template (for example
+  `2024/2024-05/2024-05-01_143012.heic`). Content is never changed; only the name is ours.
+- **Albums are folders of hard links** to the library files: a photo in three albums takes the
+  space of one, and every album is a plain folder that any file manager or photo tool shows.
+- Metadata that is not in the file (albums, descriptions, the original name, where it came from)
+  goes into an XMP sidecar next to it (`<file>.xmp`).
+- Live Photos, RAW+JPEG and edited versions keep one shared base name.
+- **No false dates.** Every capture time has a confidence. Upload or copy times are never
+  taken as capture times; such files go to `library/undated/` and a "Fix dates" view on the
+  website instead of piling up on one day in the timeline.
+- **Own photos apart from received media.** Each file gets an origin (camera, messenger,
+  screenshot, download). Rules decide where each goes: by default WhatsApp and Telegram media
+  and downloads land in `received/`, outside the timeline, to keep or delete. Later the
+  Messages archive keeps messenger media with its chat.
 - Thumbnails and previews are a cache that can be rebuilt.
 - Backup from the phone (the hard part on iOS: background limits), albums, a map, timeline,
   sharing, shared albums.
 - Later: search by content (CLIP-like models), faces, duplicates. Run on the device or the
   server.
-- Import from Google: **once, from Takeout**. Since March 2025 the Google Photos API can't read a
-  user's existing library, so continuous sync is not possible. Takeout's JSON sidecars hold
-  dates, places and descriptions; the importer merges them.
+- **From Google:** since March 2025 the Google Photos API can't read a user's existing library,
+  so there is no continuous sync. The way out is Takeout, once or scheduled (every two months
+  for a year), downloaded or delivered to Google Drive, where the server can fetch it through
+  the Drive API. Takeout's JSON sidecars hold dates, places and descriptions; the source merges
+  them.
+- **From iCloud:** Apple has no public API. Options, in order of robustness: the phone app
+  (PhotoKit reads the whole library with albums), a small Mac helper that reads Photos.app,
+  and the unofficial iCloud web API (as icloudpd does: Apple ID password and 2FA on the server,
+  Advanced Data Protection off, sessions expire). The last one is good for a first copy only.
 - Study [Immich](https://immich.app/) for what works and what we would do differently (local
   first, files as the truth).
 
@@ -166,7 +188,9 @@ a hidden `.allod/` folder that backups may skip.
 Allod/                       one folder per app; any of them can be used alone
   calendar/<calendar>/<uid>.ics
   contacts/<uid>.vcf
-  photos/2024/2024-05-01/IMG_1234.jpg (+ sidecar)
+  photos/allod.toml          layout templates and sources (see spec/photos.md)
+  photos/library/2024/2024-05/2024-05-01_143012.heic (+ .xmp sidecar)
+  photos/albums/<album>/…    hard links into library/
   notes/**/*.md
   documents/**
   mail/<account>/<folder>/{cur,new}/…eml
@@ -198,11 +222,30 @@ folder of `.ics` files.
 - A hosted subscription later would be the same server, ideally end-to-end encrypted so the host
   can't read the data.
 
-### Importers
+### Sources
 
-Separate from the apps, so they can grow without touching them: Google Takeout (photos,
-calendar, contacts, Keep, Drive, mail), Gmail IMAP, Google Calendar and People APIs, WhatsApp,
-Signal, Telegram, iMessage. Each importer writes the app's file format, nothing else.
+Data comes in through **sources** (this replaces the earlier "importers"). Details in
+[`spec/sources.md`](spec/sources.md). There are three kinds:
+
+- **Import**: a one-off archive is handed over (a Takeout zip, a WhatsApp chat export).
+- **Pull**: the server fetches on a schedule or holds a connection open (Takeout zips in
+  Google Drive, iCloud web, IMAP with IDLE).
+- **Push**: an app on a device sends data to the server without being asked (the phone's camera
+  roll, a Mac helper reading Photos.app, later webhooks such as Gmail's push notifications).
+
+Every source hands items to the same intake step of the app: hash, skip what is already there,
+merge metadata, place the file by the layout rules, write the sidecar. Sources are separate from
+the apps, so they can grow without touching them, and they write only the app's file format.
+Deletes at the source are not copied by default: leaving a service must never lose data.
+
+Planned sources: Google Takeout (photos, calendar, contacts, Keep, Drive, mail), Takeout via
+Google Drive, iCloud Photos, the Allod phone app, Gmail and IMAP, Google Calendar and People
+APIs, WhatsApp, Signal, Telegram, iMessage.
+
+Accounts: Google sources sign in with OAuth (the consent screen on the Allod website; the
+server keeps the refresh token). A self-hosted server uses an OAuth client the user creates once
+in Google Cloud Console; API keys can't read private data. Credentials live in the server's
+state, never in the data folder.
 
 ## Technology (suggested)
 
@@ -241,7 +284,7 @@ shells/
   web/        hosts one or all apps in the browser
   desktop/    Tauri
   mobile/     iOS and Android
-importers/    google-takeout, gmail, google-calendar, whatsapp, signal, telegram, imessage, …
+sources/      google-takeout, google-drive-takeout, icloud-photos, gmail, imap, whatsapp, …
 website/
 ```
 
@@ -250,20 +293,25 @@ others.
 
 ## Order of work
 
-1. **Specs.** The data folder layout and file formats per app, the isolation contract, and a
-   first draft of the sync protocol. Decide the core language.
-2. **Core + Mail archive.** It is useful right away (continuous Gmail/IMAP copy), stresses the
-   core where every app needs it (storage, search, attachments through OpenDocument.core), and
-   needs no sync yet. Desktop and CLI first.
-3. **Calendar + Contacts.** Small formats, CalDAV/CardDAV make the server useful immediately,
-   and a good test of "one app alone". The first app with sync.
-4. **Notes.** Small, and the first app where conflicts matter.
-5. **Photos.** The biggest app: phone backup, thumbnails, sharing, then search.
-6. **Messages archive.** One service at a time, starting with what has an official export
-   (Telegram, WhatsApp chat export).
-7. **Documents.** Wrap OpenDocument.core as an app with a file browser, sync and sharing.
+Photos comes first: getting photos and videos off Google is the most urgent need. The first
+shell is **the server with its website**; desktop and mobile shells come later.
 
-Mobile shells come with the first app that needs the phone (Calendar or Photos).
+1. **Specs.** [`spec/photos.md`](spec/photos.md) (layout, naming, sidecars, albums) and
+   [`spec/sources.md`](spec/sources.md) (import, pull, push). Decide the core language.
+2. **Photos from Takeout.** A server command that turns a Google Photos Takeout into the
+   configured layout. Useful alone: it gets the library off Google.
+3. **Photos on the web.** A read-only gallery (timeline, albums) served by the server, with
+   thumbnails in the cache.
+4. **Push and more sources.** The upload API for push sources, Takeout via Google Drive, iCloud
+   Photos (Mac helper or iCloud web).
+5. **Phone app.** Camera-roll backup as a push source; the first mobile shell.
+6. **Mail archive**, on the same source model (IMAP with IDLE, Gmail).
+7. **Calendar + Contacts.** Small formats, CalDAV/CardDAV make the server useful immediately,
+   and a good test of "one app alone".
+8. **Notes.** Small, and the first app where conflicts matter.
+9. **Messages archive.** One service at a time, starting with what has an official export
+   (Telegram, WhatsApp chat export).
+10. **Documents.** Wrap OpenDocument.core as an app with a file browser, sync and sharing.
 
 ## Directions for later
 
@@ -286,8 +334,10 @@ Mobile shells come with the first app that needs the phone (Calendar or Photos).
 
 ## Open questions
 
-- Core language: Rust with OpenDocument.core over FFI, or C++ throughout?
-- Sidecar format for photos: XMP (standard, other tools read it) or JSON (simple)?
+- Core language: Rust with OpenDocument.core over FFI, or C++ throughout? With the server
+  first, Rust (axum) is the lean.
+- Is the Google Data Portability API (EU/EEA users, recurring access) a way to sync Google
+  Photos continuously? Not confirmed: its scopes list only Maps photos so far.
 - Licence: AGPL for the server and MPL or GPL for the apps? It must fit OpenDocument.core's licence.
 - Sync protocol: our own, or build on an existing one (for example WebDAV + sync tokens, or
   Automerge's sync for everything)?
