@@ -14,6 +14,10 @@ Draft, 2026-11-29. How data gets into an Allod app. The first user is Photos (la
 Push is the way to get data without polling. It is also the only kind that works the same for
 every phone, whatever cloud it uses.
 
+**Web sources** read a service through its website where it offers no usable API (Google Photos,
+iCloud). They are pull or push depending on where they run: in the browser extension they push,
+on the server they pull. They follow extra rules, see "Web sources" below.
+
 ## Configuration
 
 Sources are listed in the app's `allod.toml`, next to the layout:
@@ -97,6 +101,63 @@ For the phone app, the Mac helper, and anything else that sends data:
 Webhook sources (Gmail's push notifications, later) use the same idea: the notification only says
 "something changed", and the source then pulls the changes.
 
+## Web sources
+
+Some services have no API that gives a user their own data (Google Photos since March 2025,
+iCloud always). Takeout and similar exports get the history out; staying in step while the user
+still uses the service needs reading the service's website. That is brittle by nature, so web
+sources are built to break safely and to be fixed fast.
+
+### Rules
+
+- **Read-only.** A web source never uploads, deletes, edits or changes settings at the service.
+- **The user's own session.** It runs as the user, logged in the normal way (password, 2FA,
+  passkeys). Allod never stores the service's password.
+- **Gentle.** Requests are rate-limited, back off on errors, and stop on a captcha or a
+  security challenge. The source then tells the user instead of retrying harder. The risk is the
+  service restricting the account; the user is told so when they add the source.
+- **The service's web API, not its page layout.** Web front ends load their data through
+  internal calls that return structured data (ids, times, albums). They change less often than
+  the HTML, so adapters use them where they can and read the page only where they must.
+- **One adapter per service**, behind the normal source interface: `list(cursor)` gives item
+  references with metadata, `fetch(ref)` gives the bytes. Everything after that is the normal
+  intake: hashing, dates, origins and layout rules stay the same, so a broken adapter cannot
+  damage the library.
+- **Fail loudly.** Every response is checked against a schema. Something unexpected stops the
+  source with "adapter out of date"; it never guesses. Takeout remains the fallback.
+
+### The browser extension (first)
+
+Web sources run first in the **Allod browser extension** (Manifest V3, Chrome and Firefox):
+
+- It is paired with the server like a device (see "Push protocol") and pushes what it reads.
+- It uses the browser's existing login for the service, so Google or Apple see an ordinary
+  session, and 2FA and passkeys just work.
+- It asks for host permissions only for the services the user enables.
+- It syncs on a schedule while the browser is open, and on demand from its popup. Progress and
+  errors show in the popup and on the server's website.
+- Before downloading, it asks the server which items it already has by the service's item id
+  (the cheap key of the push protocol), so a run only fetches what is new.
+
+Adapters ship inside the extension (stores do not allow loading code remotely), so an adapter
+fix is an extension release. Store review can take days; Firefox also allows signed
+self-distribution, which is faster.
+
+Later, the same adapters can run on the server in a headless browser (Playwright), after the
+user logs in once through a browser window on the server's website. That syncs without a
+browser open, but sessions expire sooner and bot detection is more likely.
+
+### Keeping adapters working
+
+LLMs help to maintain the adapters; they are never in the data path:
+
+- **Daily check.** CI runs each adapter against a test account and compares the result with
+  recorded examples. A break is known within a day, usually before users notice.
+- **Repair.** On a break, a coding agent gets a fresh recording of the web traffic (HAR) and the
+  failing tests, updates the adapter, and a person reviews and releases the fix.
+- **Not at runtime.** No model drives the browser during a sync: it would be slow,
+  unpredictable, and would send the user's private pages to a model.
+
 ## Photo sources
 
 ### `google-takeout` (import)
@@ -123,12 +184,32 @@ with OAuth (`drive.readonly`, or `drive.file` if that suffices), waits for new T
 downloads them and runs them through `google-takeout`. Google counts the parts against the Drive
 quota, so the source can delete them after a successful intake if the user allows it.
 
-### `icloud-web` (pull)
+### `google-photos-web` (web source, extension)
 
-The unofficial iCloud web API (as [icloudpd](https://github.com/icloud-photos-downloader/icloud_photos_downloader)
+Reads Google Photos through its website, for the time a user still uses it. It adds what Takeout
+can only give every two months and the phone app cannot give at all:
+
+- changes to albums and album membership,
+- edits made in Google Photos,
+- shared albums, including what other people add to them,
+- photos from devices without the Allod phone app,
+- descriptions, favourites and archived flags.
+
+Items are matched by Google's media id first, then by hash, so items already imported from
+Takeout are not downloaded again. Deletes in Google Photos are not copied (`deletes = "ignore"`).
+
+To verify against a Takeout of the same items before relying on it: whether web downloads give
+the original bytes with all metadata (location in particular), and how Live Photos and edits
+come out.
+
+### `icloud-web` (web source)
+
+A web source like `google-photos-web`. A first version can use the unofficial iCloud web API (as [icloudpd](https://github.com/icloud-photos-downloader/icloud_photos_downloader)
 uses). Needs the Apple ID password and a 2FA code on the website, Advanced Data Protection off
 and web access on. Sessions expire after a few weeks and need a new 2FA code. Gives originals,
 albums, Live Photos and edits. Good for a first copy; it may break when Apple changes things.
+Later it moves into the browser extension, which avoids keeping the Apple ID password and 2FA
+on the server.
 
 ### `apple-photos` (push, Mac helper)
 
@@ -153,4 +234,5 @@ on Android. Comes with the phone app; the hard part is background upload on iOS.
 
 - Should the website be able to import an upload directly (dragging a Takeout zip into the
   browser), or only a folder on the server?
+- Which browsers beyond Chrome and Firefox (Safari needs an Xcode project and the App Store)?
 - Exact wire format of the push API: plain JSON over HTTPS, versioned under `/api/v1/`?

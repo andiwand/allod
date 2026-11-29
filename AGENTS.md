@@ -10,27 +10,31 @@ Allod is a set of open-source, local-first apps that replace everyday Google ser
 works offline on one device with no account; a self-hosted server adds sync and sharing. The
 project is at the idea stage: there is no code yet. The name may change.
 
-The first app is Photos, the first shell the server with its website, both in TypeScript (see
-"Technology" in PLAN.md). Formats are defined in `spec/`, not by the code.
+The first app is Photos: its server part and web UI in TypeScript, phone apps in Swift and
+Kotlin (see "Technology" in PLAN.md). Formats are defined in `spec/`, not by the code.
 
 ## Rules
 
 - **Files are the truth.** Data lives as plain files in open formats (iCalendar, vCard, `.eml`,
   Markdown, JSON Lines, original photos plus sidecars). Indexes, thumbnails and sync state are
   disposable caches in `.allod/`. No database is the source of truth.
-- **Each app stands alone.** Apps depend on `core` and `spec`, never on each other. Links between
+- **Each app stands alone.** Apps depend on `spec` and shared `packages/`, never on each other. Links between
   apps use open identifiers (email addresses, UIDs, URLs) and degrade gracefully when the other
   app is missing.
 - **The server is optional.** Nothing may require it for one user on one device.
 - **Out of scope:** a mail server, a messenger, maps. See "Borders" in PLAN.md. Passwords is a
   stretch goal (see "Directions for later"), not part of the first apps.
 - **Standards at the edges:** CalDAV, CardDAV, WebDAV, IMAP wherever they fit.
-- No telemetry, no cloud AI.
+- No telemetry. AI runs locally by default, in pluggable model slots; a cloud model only when the
+  user connects one. Machine output is a cache, what the user confirms goes into the files. See
+  "Search and AI" in PLAN.md.
 
 ## Layout
 
-Planned, see "Repository layout" in PLAN.md: `spec/`, `core/`, `apps/<app>/`, `server/`,
-`shells/{web,desktop,mobile}/`, `sources/`, `website/`.
+One monorepo, see "Repository layout" in PLAN.md: `spec/` (with `spec/api/`), `packages/`,
+`apps/<app>/{server,web,ios,android}/`, `sources/`, `browser-extension/`, `server/`,
+`desktop/`, `website/`. All
+TypeScript is one pnpm workspace; native apps share no code with it and follow `spec/api/`.
 
 ## Conventions
 

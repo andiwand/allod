@@ -35,7 +35,7 @@ This is a hard rule, not a goal:
 
 - Each app installs, runs, syncs and ships on its own. A user who only wants the calendar gets
   only the calendar: its own app, its own data folder, its own (optional) server.
-- Apps depend on the shared `core` library and the `spec`, **never on each other**.
+- Apps depend on the `spec` and shared packages, **never on each other**.
 - Cross-app links degrade gracefully. An event's attendee is an email address. If Contacts is
   installed, the address shows as a contact. If it isn't, it stays an address. Links use open
   identifiers (email addresses, vCard/iCalendar UIDs, URLs), not internal IDs of another app.
@@ -71,8 +71,9 @@ first step.
   later"), it uses an existing open format and audited libraries.
 - **No lock-in by us.** No proprietary formats, no account required for local use, no telemetry,
   no ads. If Allod disappears, the folder still holds everything in formats other tools read.
-- **No mandatory cloud AI.** Features like photo search or faces run on the device or the user's
-  server.
+- **No cloud AI unless the user connects it.** Models run on the device or the user's server by
+  default. A cloud model is used only when the user connects one, per feature, and Allod shows
+  what data leaves. See "Search and AI".
 
 ## Apps
 
@@ -115,13 +116,15 @@ Details in [`spec/photos.md`](spec/photos.md).
 - Thumbnails and previews are a cache that can be rebuilt.
 - Backup from the phone (the hard part on iOS: background limits), albums, a map, timeline,
   sharing, shared albums.
-- Later: search by content (CLIP-like models), faces, duplicates. Run on the device or the
-  server.
+- Search by text ("dog on a beach"), text in images, faces and duplicates, through the model
+  slots in "Search and AI".
 - **From Google:** since March 2025 the Google Photos API can't read a user's existing library,
-  so there is no continuous sync. The way out is Takeout, once or scheduled (every two months
-  for a year), downloaded or delivered to Google Drive, where the server can fetch it through
-  the Drive API. Takeout's JSON sidecars hold dates, places and descriptions; the source merges
-  them.
+  so there is no official continuous sync. The history comes from Takeout, once or scheduled
+  (every two months for a year), downloaded or delivered to Google Drive, where the server can
+  fetch it through the Drive API. Takeout's JSON sidecars hold dates, places and descriptions;
+  the source merges them. Staying in step while still using Google Photos (album changes,
+  edits, shared albums others add to) needs a web source: the browser extension reads Google
+  Photos' website.
 - **From iCloud:** Apple has no public API. Options, in order of robustness: the phone app
   (PhotoKit reads the whole library with albums), a small Mac helper that reads Photos.app,
   and the unofficial iCloud web API (as icloudpd does: Apple ID password and 2FA on the server,
@@ -143,7 +146,7 @@ Details in [`spec/photos.md`](spec/photos.md).
 - Reuse [OpenDocument.core](https://github.com/opendocument-app/OpenDocument.core): it turns
   ODF, OOXML, PDF and more into HTML. It gives Documents its viewer and light editing, and the
   text for search.
-- Documents are plain files in a folder (like a drive). Sync and sharing come from the core.
+- Documents are plain files in a folder (like a drive). Sync and sharing come from the shared packages and the server.
 - **The same library previews and indexes attachments** in Mail, Messages and Notes. A PDF in a
   2014 email becomes viewable and searchable.
 - Import from Google Drive: Takeout, or continuous through the Drive API while moving (Google
@@ -176,6 +179,69 @@ Getting the data out of each service is the hard part:
 - Search across all chats and services, with attachments.
 - Export to readable formats (HTML, JSON, text) always. Restoring into the original messenger
   only where the service allows it (best effort, per service; their backup formats change).
+
+## Search and AI
+
+Having all of one's data in one place is what makes search across it possible: "the email about
+the deposit", "photos of the whiteboard", "when did we last meet Anna". Search is part of every
+app, and AI models make it better. The rules:
+
+- **Optional and pluggable.** Every app works with no model at all (keyword search). Models sit
+  in **slots** that the user fills, swaps or leaves empty.
+- **Local by default.** Models run on the server, or later on the device. A cloud model is used
+  only if the user connects one, for the features they choose, and the app shows what data
+  leaves.
+- **Machine output is a cache, user decisions are data.** Embeddings, face clusters, OCR text and
+  transcripts live in `.allod/` and can be rebuilt, with the same or a better model. What the
+  user confirms (a name for a face, a tag, a corrected date) goes into the files and sidecars
+  (XMP face regions, `dc:subject`), where other tools see it too.
+
+### What it is for
+
+| Feature                 | Where                           | How |
+| ----------------------- | ------------------------------- | --- |
+| Keyword search          | every app: mail, messages, notes, calendar, contacts, documents, photo descriptions and places | full-text index; attachments through OpenDocument.core |
+| Search by meaning       | every app                       | text embeddings, combined with keyword search |
+| Photos by text          | Photos                          | image-text embeddings (CLIP/SigLIP family) |
+| Text in images          | Photos, attachments             | OCR, so screenshots, receipts and documents in photos are found by their text |
+| Faces                   | Photos                          | detection, face embeddings, clusters the user names; linked to Contacts when installed |
+| Speech                  | voice messages, videos          | transcription (Whisper class) |
+| Sorting help            | Photos                          | memes against photos, duplicates, blurry shots: suggestions only, never automatic deletes |
+| Ask questions           | across apps                     | an LLM over the search results; every answer links the mails, messages, events or photos it comes from |
+| Let assistants in       | across apps                     | an MCP server, so an assistant the user picks (local or cloud) can search Allod: read-only by default, allowed per app |
+
+### Model slots
+
+Each slot has one job and a fixed interface: `text-embedding`, `image-embedding`, `faces`,
+`ocr`, `transcribe`, `llm`. The server's configuration says what fills each one:
+
+```toml
+[ai.image-embedding]
+runtime = "onnx"                    # in the server process
+model = "…"
+
+[ai.llm]
+runtime = "openai-compatible"       # Ollama, llama.cpp, vLLM, or a cloud API the user connects
+url = "http://localhost:11434/v1"
+model = "…"
+```
+
+- Runtimes: ONNX Runtime inside the server, a separate inference service (for a machine with a
+  GPU), or any OpenAI-compatible endpoint. Models are downloaded when a slot is filled, not
+  shipped with Allod.
+- The index records which model made each vector. Swapping a model re-indexes in the
+  background; search keeps working on the old index until the new one is done.
+- Model licences matter: many face models (InsightFace's, for example) forbid commercial use.
+  The defaults must be openly licensed; users can slot in others.
+
+### Search across apps
+
+Each app indexes its own data in its own `.allod/` and answers the same search API: a query in;
+results with app, id, title, snippet, time and link out. The suite's search box asks every
+installed app and merges the results. With one app installed, it is that app's search. Questions
+that cross apps ("photos from the day of the meeting with Anna") join on time and open
+identifiers (email addresses, UIDs), never on another app's internal ids, so "each app stands
+alone" still holds.
 
 ## Architecture
 
@@ -233,6 +299,13 @@ Data comes in through **sources** (this replaces the earlier "importers"). Detai
 - **Push**: an app on a device sends data to the server without being asked (the phone's camera
   roll, a Mac helper reading Photos.app, later webhooks such as Gmail's push notifications).
 
+Where a service has no usable API (Google Photos, iCloud), **web sources** read its website,
+first through the Allod browser extension in the user's own logged-in browser. They are
+read-only, rate-limited and built to fail loudly; one adapter per service sits behind the normal
+source interface. A daily check against a test account notices breaks, and a coding agent helps
+to repair the adapter, which a person reviews. No model runs during a sync. Takeout stays the
+fallback. Details in [`spec/sources.md`](spec/sources.md).
+
 Every source hands items to the same intake step of the app: hash, skip what is already there,
 merge metadata, place the file by the layout rules, write the sidecar. Sources are separate from
 the apps, so they can grow without touching them, and they write only the app's file format.
@@ -264,12 +337,13 @@ file.
 | Thumbnails, video | libvips (through sharp), ffmpeg              | fast, native, widely used |
 | Hashing           | Node's built-in crypto (SHA-256)             | native speed |
 | Formats           | iCalendar, vCard 4, `.eml`/Maildir, Markdown, JSON Lines, XMP | open, long-lived, other tools read them |
-| Search index      | SQLite FTS5                                  | rebuildable, in `.allod/` |
-| Mobile            | native Swift and Kotlin, a thin push client  | reliable background upload on iOS needs native code anyway |
+| Search index      | SQLite FTS5 for keywords, sqlite-vec for vectors | one file per app in `.allod/`, rebuildable |
+| Mobile            | native Swift (iOS) and Kotlin (Android), one phone app per Allod app, clients of the API in `spec/api/` | reliable background upload on iOS needs native code anyway |
 | Desktop (later)   | the same server running locally, the web UI in a window | keeps "the server is optional" true without a second code base |
 | Documents (later) | OpenDocument.core (C++) through a Node binding, WebAssembly or its command-line tool | to be decided when Documents starts |
 | CRDT (later)      | Automerge                                    | local first, has a JavaScript implementation |
-| Photo ML (later)  | ONNX models (CLIP, faces) run locally        | no cloud AI |
+| Models            | ONNX Runtime in the server; any OpenAI-compatible endpoint for LLMs (Ollama locally) | runs on a home server without a GPU; the user picks the LLM |
+| Assistants        | an MCP server                                | assistants the user chooses can search Allod with permission |
 
 **A shared core is decided later.** What is common between the apps (storage, index, sync,
 sharing, the source framework) will show once a second app exists. Until then, shared code is
@@ -279,36 +353,53 @@ server.
 
 ## Repository layout
 
-One monorepo. Planned, nothing exists yet:
+One monorepo for everything: specs, the server parts, web UIs, the phone apps, sources and the
+project's homepage. Planned, nothing exists yet:
 
 ```
-spec/         file formats per app, the sync protocol, the app isolation contract
-core/         shared code, once there is some (see "Technology")
+spec/                 formats and protocols: the contract every part follows
+  photos.md
+  sources.md
+  api/                the HTTP API as OpenAPI; TypeScript, Swift and Kotlin types are generated from it
+packages/             shared TypeScript used by more than one app (empty until there is some)
 apps/
-  calendar/   one folder per app: its logic (on top of core) and its UI
-  contacts/
   photos/
+    server/           the Photos part of the server: intake, layout, search, API (TypeScript)
+    web/              the Photos web UI (TypeScript)
+    ios/              the Photos iPhone app (Swift)
+    android/          the Photos Android app (Kotlin)
+  calendar/           the same shape for every app; each part only once it is needed
+  contacts/
   notes/
   documents/
   mail/
   messages/
-server/       the Allod server: sync, sharing, CalDAV/CardDAV/WebDAV, web hosting
-shells/
-  web/        hosts one or all apps in the browser
-  desktop/    later: the local server with the web UI in a window
-  mobile/     iOS and Android
-sources/      google-takeout, google-drive-takeout, icloud-photos, gmail, imap, whatsapp, …
-website/
+sources/              one package per source: google-takeout, google-drive-takeout,
+                      google-photos-web, icloud-web, …
+browser-extension/    runs the web sources in the user's browser (TypeScript, Chrome and
+                      Firefox); the adapters themselves live in sources/
+server/               the Allod server: hosts the server parts of the enabled apps, users,
+                      devices, sharing, the AI model slots
+desktop/              later: the local server with the web UI in a window
+website/              the project's homepage (not the apps' web UI)
 ```
 
-Each app builds alone: `apps/calendar` plus `core` gives a calendar app with no trace of the
-others. Until a second app exists, Photos lives in `apps/photos/` and `server/`, and `core/`
-stays empty.
+- **Workspaces.** All TypeScript (server parts, web UIs, sources, packages, the server) is one
+  pnpm workspace. The iOS and Android apps are an Xcode and a Gradle project inside their app's
+  folder and build on their own.
+- **The API is the bridge.** Native apps share no code with the server. They follow
+  `spec/api/`, and their API types are generated from it, as the TypeScript ones are. A change
+  to the API is a change to the spec first.
+- **Each app builds alone.** `apps/photos` with `spec/` and the `packages/` it uses gives a
+  Photos server, web UI and phone apps with no trace of the other apps. Phone apps are one per
+  Allod app (Calendar and Contacts may not need one: phones speak CalDAV and CardDAV); a suite
+  app that bundles them is a later option.
+- CI builds and tests each part separately, so a change to Photos never waits on Mail.
 
 ## Order of work
 
-Photos comes first: getting photos and videos off Google is the most urgent need. The first
-shell is **the server with its website**; desktop and mobile shells come later.
+Photos comes first: getting photos and videos off Google is the most urgent need. The server
+with its web UI comes first, the phone apps with Photos (step 5), desktop later.
 
 1. **Specs.** [`spec/photos.md`](spec/photos.md) (layout, naming, sidecars, albums) and
    [`spec/sources.md`](spec/sources.md) (import, pull, push). Drafted; the language is
@@ -317,16 +408,21 @@ shell is **the server with its website**; desktop and mobile shells come later.
    configured layout. Useful alone: it gets the library off Google.
 3. **Photos on the web.** A read-only gallery (timeline, albums) served by the server, with
    thumbnails in the cache.
-4. **Push and more sources.** The upload API for push sources, Takeout via Google Drive, iCloud
-   Photos (Mac helper or iCloud web).
-5. **Phone app.** Camera-roll backup as a push source; the first mobile shell.
-6. **Mail archive**, on the same source model (IMAP with IDLE, Gmail).
-7. **Calendar + Contacts.** Small formats, CalDAV/CardDAV make the server useful immediately,
+4. **Push and more sources.** The upload API for push sources, Takeout via Google Drive, the
+   browser extension with `google-photos-web` and its daily check, iCloud Photos (Mac helper or
+   iCloud web).
+5. **Phone app.** Camera-roll backup for iOS and Android as a push source.
+6. **Photo search.** Keyword search over descriptions and places, then the model slots: search
+   by text (image embeddings) and OCR, then faces.
+7. **Mail archive**, on the same source model (IMAP with IDLE, Gmail), with keyword and meaning
+   search from the start. The second app, so also: search across apps, asking questions (LLM
+   slot) and the MCP server.
+8. **Calendar + Contacts.** Small formats, CalDAV/CardDAV make the server useful immediately,
    and a good test of "one app alone".
-8. **Notes.** Small, and the first app where conflicts matter.
-9. **Messages archive.** One service at a time, starting with what has an official export
-   (Telegram, WhatsApp chat export).
-10. **Documents.** Wrap OpenDocument.core as an app with a file browser, sync and sharing.
+9. **Notes.** Small, and the first app where conflicts matter.
+10. **Messages archive.** One service at a time, starting with what has an official export
+    (Telegram, WhatsApp chat export). Voice messages get transcribed.
+11. **Documents.** Wrap OpenDocument.core as an app with a file browser, sync and sharing.
 
 ## Directions for later
 
@@ -353,6 +449,7 @@ shell is **the server with its website**; desktop and mobile shells come later.
   app needs the logic without a server.
 - Is the Google Data Portability API (EU/EEA users, recurring access) a way to sync Google
   Photos continuously? Not confirmed: its scopes list only Maps photos so far.
+- Which openly licensed models fill the slots by default (image-text, faces, OCR, speech)?
 - Licence: AGPL for the server and MPL or GPL for the apps? It must fit OpenDocument.core's licence.
 - Sync protocol: our own, or build on an existing one (for example WebDAV + sync tokens, or
   Automerge's sync for everything)?
