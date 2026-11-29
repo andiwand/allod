@@ -19,12 +19,15 @@ let {
   usedBytes,
   onSignOut,
   onAdmin,
+  onImport,
 }: {
   open?: boolean;
   user: User;
   usedBytes: number;
   onSignOut: () => void;
   onAdmin: () => void;
+  /** On a phone, Import is here (the tab bar has Search in its place). */
+  onImport?: () => void;
 } = $props();
 
 let current = $state("");
@@ -181,6 +184,7 @@ async function change(e: SubmitEvent) {
     <button class="btn ghost">Change password</button>
   </form>
   {#snippet actions()}
+    {#if onImport}<button class="btn quiet phone-only" onclick={() => { open = false; onImport(); }}>Import</button>{/if}
     {#if user.isAdmin}<button class="btn quiet" onclick={() => { open = false; onAdmin(); }}>Admin</button>{/if}
     <button class="btn ghost" onclick={onSignOut}>Sign out</button>
   {/snippet}
@@ -296,5 +300,13 @@ async function change(e: SubmitEvent) {
   .ok {
     color: var(--good);
     margin: 0;
+  }
+  .phone-only {
+    display: none;
+  }
+  @media (max-width: 820px) {
+    .phone-only {
+      display: inline-flex;
+    }
   }
 </style>

@@ -23,6 +23,7 @@ import Server from "./admin/Server.svelte";
 import Users from "./admin/Users.svelte";
 import Import from "./Import.svelte";
 import { route } from "./router.svelte.ts";
+import Search from "./Search.svelte";
 import SignIn from "./SignIn.svelte";
 
 let user: User | null | undefined = $state();
@@ -97,6 +98,7 @@ $effect(() => {
     files: "Files",
     mail: "Mail",
     import: "Import",
+    search: "Search",
     admin: "Admin",
   };
   document.title = `${titles[section] ?? "Allod"} · Allod`;
@@ -123,6 +125,9 @@ $effect(() => {
         <img src="/brand/allod.svg" alt="" width="30" height="30" /><span>allod</span>
       </a>
       <nav aria-label="Apps">
+        <a href="/search" class:active={section === "search"} onclick={(e) => { e.preventDefault(); route.go("/search"); }}>
+          <span class="ico"><Icon name="search" /></span> Search
+        </a>
         {#each nav as item (item.id)}
           <a
             href={item.to}
@@ -196,6 +201,8 @@ $effect(() => {
         {/if}
       {:else if section === "files"}
         <Files placeId={parts[1]} path={parts.slice(2).join("/")} navigate={route.go} />
+      {:else if section === "search"}
+        <Search q={route.params.get("q") ?? ""} navigate={route.go} />
       {:else if section === "import"}
         <Import {libraries} params={route.params} onImported={refreshMe} navigate={route.go} />
       {:else if section === "admin" && user.isAdmin}
@@ -223,8 +230,8 @@ $effect(() => {
           <img src={item.mark} alt="" width="24" height="24" /><span>{item.label}</span>
         </a>
       {/each}
-      <a href="/import" class:active={section === "import"} onclick={(e) => { e.preventDefault(); route.go("/import"); }}>
-        <Icon name="import" size={24} /><span>Import</span>
+      <a href="/search" class:active={section === "search"} onclick={(e) => { e.preventDefault(); route.go("/search"); }}>
+        <Icon name="search" size={24} /><span>Search</span>
       </a>
       <button class:active={account} onclick={() => (account = true)}>
         <span class="you">
@@ -235,7 +242,7 @@ $effect(() => {
       </button>
     </nav>
   </div>
-  <Account bind:open={account} {user} {usedBytes} onSignOut={signOut} onAdmin={() => route.go("/admin/users")} />
+  <Account bind:open={account} {user} {usedBytes} onSignOut={signOut} onAdmin={() => route.go("/admin/users")} onImport={() => route.go("/import")} />
   <Unlock bind:open={seal.asking} />
 {/if}
 

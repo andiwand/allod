@@ -73,6 +73,62 @@ export class DocumentRenderer {
     this.queue = run.catch(() => {});
     return run;
   }
+
+  /**
+   * A document's text, for search: every view (sheets, slides) of it. Undefined for a locked
+   * one or one that can't be read.
+   */
+  text(bytes: Uint8Array, name: string): Promise<string | undefined> {
+    const run = this.queue.then(async () => {
+      const odr = await this.load();
+      let doc: ReturnType<Odr["open"]> | undefined;
+      try {
+        doc = odr.open(bytes, { name, spreadsheetCellLimit: SHEET_CELL_BUDGET });
+        if (doc.isPasswordEncrypted()) return undefined;
+        const views = Math.max(1, doc.listViews().length);
+        const parts: string[] = [];
+        let size = 0;
+        for (let i = 0; i < views && size < TEXT_LIMIT; i++) {
+          const text = textOfPage(doc.render(i).html);
+          if (parts.includes(text)) continue;
+          parts.push(text);
+          size += text.length;
+        }
+        return parts.join("\n").slice(0, TEXT_LIMIT) || undefined;
+      } catch {
+        return undefined;
+      } finally {
+        doc?.close();
+      }
+    });
+    this.queue = run.catch(() => {});
+    return run;
+  }
+}
+
+/** Most text kept of one document, for search. */
+const TEXT_LIMIT = 200_000;
+
+/**
+ * A document's text, for search. For now taken from the page the renderer makes (scripts and
+ * styles left out, tags removed); OpenDocument.core's coming text export will replace this.
+ */
+export function textOfPage(html: string): string {
+  return html
+    .replace(/<(head|script|style|template|title)\b[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<br\s*\/?>|<\/(p|div|li|tr|h[1-6]|td|th)>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&amp;/g, "&")
+    .replace(/[ \t\f\v]+/g, " ")
+    .replace(/\s*\n\s*/g, "\n")
+    .trim()
+    .slice(0, TEXT_LIMIT);
 }
 
 function plain(error: unknown): string {

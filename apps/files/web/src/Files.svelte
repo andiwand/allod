@@ -904,6 +904,10 @@ const daysLeft = (i: BinItem, days: number) =>
           <button role="tab" aria-selected={!grid} aria-label="List" title="List" onclick={() => { grid = false; save("allod.files.grid", "0"); }}><Icon name="file" size={16} /></button>
           <button role="tab" aria-selected={grid} aria-label="Grid" title="Grid" onclick={() => { grid = true; save("allod.files.grid", "1"); }}><Icon name="image" size={16} /></button>
         </div>
+        {#if entries?.length && !choosing}
+          <button class="icon-btn" onclick={() => (choosing = true)} aria-label="Choose" title="Choose (to download or delete several)"><Icon name="check" size={17} /></button>
+          <button class="icon-btn" disabled={zipping} onclick={() => downloadMany(shown)} aria-label="Download all as a zip" title={zipping ? "Making the zip…" : "Download all as a zip"}><Icon name="download" size={17} /></button>
+        {/if}
         {#if writable}
           <button class="btn ghost small" onclick={() => { folderName = ""; making = true; }}><Icon name="plus" size={16} /> Folder</button>
           <label class="btn small">
@@ -919,8 +923,8 @@ const daysLeft = (i: BinItem, days: number) =>
       </div>
     </header>
 
-    {#if entries?.length}
-      <div class="choosebar" class:on={choosing}>
+    {#if choosing}
+      <div class="choosebar on">
         {#if choosing}
           <strong>{plural(chosen.length, "thing")} chosen</strong>
           <button class="btn quiet small" onclick={() => (chosen = chosen.length === shown.length ? [] : shown.map((e) => e.path))}>{chosen.length === shown.length ? "None" : "All"}</button>
@@ -928,9 +932,6 @@ const daysLeft = (i: BinItem, days: number) =>
           <button class="btn ghost small" onclick={() => { choosing = false; chosen = []; }}>Cancel</button>
           {#if writable}<button class="btn ghost small" disabled={!chosen.length} onclick={removeChosen}><Icon name="trash" size={16} /> Delete</button>{/if}
           <button class="btn small" disabled={!chosen.length || zipping} onclick={() => downloadMany(shown.filter((e) => chosen.includes(e.path)))}><Icon name="download" size={16} /> {zipping ? "Making the zip…" : "Download"}</button>
-        {:else}
-          <button class="btn quiet small" onclick={() => (choosing = true)}><Icon name="check" size={16} /> Choose</button>
-          <button class="btn quiet small" disabled={zipping} onclick={() => downloadMany(shown)}><Icon name="download" size={16} /> {zipping ? "Making the zip…" : "Download all"}</button>
         {/if}
       </div>
     {/if}

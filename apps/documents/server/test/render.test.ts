@@ -46,3 +46,12 @@ it("says plainly when a file can't be read", async () => {
   const broken = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0, 0, 0, 8, 0]);
   await expect(renderer.render(broken, "broken.docx")).rejects.toThrow(/can't be/);
 });
+
+it("gives a document's text for search, without scripts or styles", async () => {
+  const text = await renderer.text(await odt("Taxes 2024 &amp; receipts"), "taxes.odt");
+  expect(text).toContain("Taxes 2024 & receipts");
+  expect(text).not.toMatch(/<|function|odr\./);
+  const sheet = await renderer.text(new TextEncoder().encode("name,amount\nrent,900\n"), "x.csv");
+  expect(sheet).toMatch(/rent[\s\S]*900/);
+  expect(await renderer.text(new Uint8Array([1, 2, 3]), "broken.docx")).toBeUndefined();
+});

@@ -4,4 +4,5 @@ export {
   DocumentRenderer,
   isDocument,
   type Rendered,
+  textOfPage,
 } from "./render.ts";

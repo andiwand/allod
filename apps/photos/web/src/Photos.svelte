@@ -390,6 +390,9 @@ async function rename() {
         <Icon name="search" size={16} />
         <input class="input" type="search" bind:value={draftQ} placeholder="Search photos" title="What is in them: a dog on the beach, a red car, a birthday cake" aria-label="Search photos" />
       </form>
+      {#if !choosing && view !== "albums" && view !== "review" && view !== "undated"}
+        <button class="icon-btn" onclick={() => (choosing = true)} aria-label="Choose photos" title="Choose photos (to download, encrypt…)"><Icon name="check" size={18} /></button>
+      {/if}
       {#if canWrite}
         <button class="icon-btn" onclick={openEncryption} aria-label="Encryption" title="Encryption"><Icon name={encrypted.count ? "lock" : "unlock"} size={18} /></button>
       {/if}
@@ -500,7 +503,7 @@ async function rename() {
         </p>
       </div>
     {/if}
-    {#if canWrite && (view !== "search" || choosing)}
+    {#if choosing || (canWrite && view === "undated")}
       <div class="choose" class:on={choosing}>
         {#if choosing}
           <strong>{plural(chosen.length, "photo")} chosen</strong>
@@ -508,16 +511,14 @@ async function rename() {
           <span class="grow"></span>
           <button class="btn ghost small" onclick={() => { choosing = false; chosen = []; }}>Cancel</button>
           <button class="btn ghost small" disabled={chosen.length === 0 || zipping} onclick={downloadChosen}><Icon name="download" size={16} /> {zipping ? "Making the zip…" : "Download"}</button>
-          {#if seal.setUp && !inPlace}
+          {#if canWrite && seal.setUp && !inPlace}
             <button class="btn ghost small" disabled={!chosen.some((p) => !isEncryptedPath(p)) || !!encrypting} onclick={encryptChosen}><Icon name="lock" size={16} /> {encrypting || "Encrypt"}</button>
           {/if}
-          {#if view === "undated"}
+          {#if view === "undated" && canWrite}
             <button class="btn small" disabled={chosen.length === 0} onclick={() => { dateError = ""; dating = true; }}><Icon name="undated" size={16} /> Set the date…</button>
           {/if}
-        {:else if view === "undated"}
-          <button class="btn small" onclick={() => (choosing = true)}><Icon name="check" size={16} /> Choose photos to date</button>
         {:else}
-          <button class="btn quiet small" onclick={() => (choosing = true)}><Icon name="check" size={16} /> Choose</button>
+          <button class="btn small" onclick={() => (choosing = true)}><Icon name="check" size={16} /> Choose photos to date</button>
         {/if}
       </div>
     {/if}

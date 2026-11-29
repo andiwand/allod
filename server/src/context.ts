@@ -29,6 +29,7 @@ import type { ImapConnect } from "@allod/source-imap";
 import { forgetDecrypted } from "./decrypt.ts";
 import { type ImportKind, importKinds, type Progress } from "./imports.ts";
 import { Keys } from "./keys.ts";
+import { closeFileIndexes, staleFileIndex } from "./search.ts";
 import { Secrets } from "./secrets.ts";
 import {
   type App,
@@ -146,6 +147,7 @@ export class Context {
   async close(): Promise<void> {
     if (this.mailTimer) clearInterval(this.mailTimer);
     this.keys.close();
+    closeFileIndexes();
     for (const sealer of this.sealers.values()) sealer.forget();
     this.sealers.clear();
     await this.queue.catch(() => {});
@@ -281,8 +283,10 @@ export class Context {
         space: new FileSpace(lib.path, { writable }),
         kind: "files",
         ...(owner ? { owner } : {}),
-        changed: () =>
-          this.usage.invalidate(lib.ownerId === null ? undefined : `user:${lib.ownerId}`),
+        changed: () => {
+          this.usage.invalidate(lib.ownerId === null ? undefined : `user:${lib.ownerId}`);
+          staleFileIndex(lib.id);
+        },
       };
     }
     if (lib.app !== "photos") throw new AccessError("no such folder");

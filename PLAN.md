@@ -87,6 +87,10 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 - A bin per place: deleting moves there (Undo, restore, empty), 30 days, also for WebDAV.
 - Downloads of several things as one zip (Files, Photos, a message's attachments), streamed.
 
+**Search**
+- One search across the apps: photos by what is in them and albums by name, mail, messages,
+  files by name and document text (an index in the cache).
+
 **Documents** ([spec/documents.md](spec/documents.md))
 - Office files and PDFs open as pages in Files (OpenDocument.core, rendered on the server, shown
   in a sandbox), with find; locked files open with their password.
@@ -126,8 +130,8 @@ Next, in this order:
 1. **Encryption, further:** the open items under "Privacy from the server's admin".
 2. **Documents, further:** the text of documents for search; light editing and saving.
 3. **Mail, further:** flags pushed back and IMAP IDLE; Gmail over OAuth; deletes mirrored by
-   choice; restore with IMAP `APPEND`; `.eml` and `.pst` imports. Then search across apps,
-   asking questions (LLM slot) and the MCP server.
+   choice; restore with IMAP `APPEND`; `.eml` and `.pst` imports. Then asking questions (LLM
+   slot) and the MCP server.
 4. **Calendar + Contacts:** `.ics` per item, vCard 4 per contact; CalDAV/CardDAV so phones and
    Thunderbird work as clients; import from Google APIs or Takeout.
 5. **Notes:** Markdown with front matter, attachments next to the note, Keep import. One writer

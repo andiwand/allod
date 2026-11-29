@@ -35,6 +35,16 @@ A user sees these places:
   once, within 5 minutes); and **preview** photos and videos (thumbnails for HEIC and RAW too, cached in
   `<data>/.cache/files`, never in the folder).
 
+## Search
+
+- File and folder names, and the text of documents (what OpenDocument.core renders of them;
+  text, Markdown and CSV as they are, up to 200,000 characters), are found by the app-wide
+  search (`GET /api/search?q=`).
+- The index is a cache, `<data>/.cache/search/files-<library>.sqlite` (SQLite, FTS5), never in
+  the folder: made by reading the folder, then kept up to date by each file's size and date. It
+  is read again when Files changed something, or when it is older than two minutes at a search.
+- Hidden files and encrypted items (their names are encrypted) are not indexed.
+
 ## Bin
 
 What is deleted in a place that can be changed (in Files, or with WebDAV DELETE) goes to the
