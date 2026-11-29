@@ -1,7 +1,8 @@
 // A Notes library: a folder of Markdown notes, notebooks as folders, attachments next to a note
 // in "<note>.assets/". The file name is the note's title. Changes are checked against what was
 // read (an etag of size and time): one writer at a time, never a silent overwrite. Other apps
-// may edit the files too; Allod reads them again when they change. See spec/notes.md.
+// may edit the files too; Allod reads them again when they change. Two people saving one note
+// at once: their changes are merged (merge.ts). See spec/notes.md.
 
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
@@ -18,6 +19,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { merge3 } from "./merge.ts";
 import { checklist, formatNote, type NoteMeta, parseNote, snippet } from "./note.ts";
 
 export interface NoteSummary extends NoteMeta {
@@ -183,13 +185,16 @@ export class NotesLibrary {
   }
 
   /**
-   * Writes a note: a new one (no `path`), or changes to one read before (`etag` from then; if
-   * it changed since, 409 and nothing is written). A new title renames the file (and its
-   * attachments folder). Answers the note as it is now.
+   * Writes a note: a new one (no `path`), or changes to one read before (`etag` from then). If
+   * it changed since and `base` (the text as it was read) is given, the two are merged line by
+   * line (see merge.ts; `merged` in the answer); without `base`, 409 and nothing is written. A
+   * new title renames the file (and its attachments folder). Answers the note as it is now.
    */
   async save(input: {
     path?: string;
     etag?: string;
+    /** The body and title as read with `etag`: for merging with a change made meanwhile. */
+    base?: { title: string; body: string };
     folder?: string;
     title: string;
     body: string;
@@ -197,15 +202,41 @@ export class NotesLibrary {
     archived?: boolean;
     color?: string | null;
     labels?: string[];
-  }): Promise<Note> {
+  }): Promise<Note & { merged?: { clean: boolean } }> {
+    return this.serial(() => this.saveNow(input));
+  }
+
+  /** Saves one at a time: a check and its write never interleave with another save. */
+  private queue: Promise<unknown> = Promise.resolve();
+  private serial<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(work, work);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  private async saveNow(
+    input: Parameters<NotesLibrary["save"]>[0],
+  ): Promise<Note & { merged?: { clean: boolean } }> {
     const now = new Date().toISOString();
     let meta: NoteMeta;
     let abs: string;
+    let merged: { clean: boolean } | undefined;
     if (input.path) {
       const old = await this.note(input.path);
-      if (input.etag !== undefined && input.etag !== old.etag)
-        throw new NotesError("this note was changed elsewhere meanwhile; open it again", 409);
-      const oldAbs = await this.resolve(input.path);
+      if (input.etag !== undefined && input.etag !== old.etag) {
+        if (!input.base)
+          throw new NotesError("this note was changed elsewhere meanwhile; open it again", 409);
+        // Changed meanwhile (someone else, or another device): both changes are kept.
+        const body = merge3(input.base.body, old.body, input.body);
+        input = {
+          ...input,
+          body: body.text,
+          // A title changed only on one side is that side's.
+          title: input.title === input.base.title ? old.title : input.title,
+        };
+        merged = { clean: body.clean };
+      }
+      const oldAbs = await this.resolve(old.path);
       abs = await this.freeName(dirname(oldAbs), input.title, oldAbs);
       meta = {
         id: old.id,
@@ -237,7 +268,8 @@ export class NotesLibrary {
     const tmp = join(dirname(abs), `.${randomUUID()}.tmp`);
     await writeFile(tmp, formatNote(meta, input.body));
     await rename(tmp, abs);
-    return this.read(abs);
+    const note = await this.read(abs);
+    return merged ? { ...note, merged } : note;
   }
 
   /**

@@ -37,6 +37,22 @@ let images: Record<string, boolean> = $state({});
 let error = $state("");
 let deleting: MessageSummary | undefined = $state();
 let reading: { uid: string; a: AttachmentInfo } | undefined = $state();
+/** What adding an invitation to the calendar said, per message. */
+let added: Record<string, string> = $state({});
+
+const isCalendar = (a: AttachmentInfo) => /calendar/i.test(a.type) || /\.ics$/i.test(a.name);
+async function toCalendar(m: string, a: AttachmentInfo) {
+  added[m] = "Adding…";
+  try {
+    const r = await post<{ added: number; updated: number }>(`/api/mail/${library}/to-calendar`, {
+      m,
+      part: a.part,
+    });
+    added[m] = r.updated && !r.added ? "Updated in your calendar." : "Added to your calendar.";
+  } catch (e) {
+    added[m] = (e as Error).message;
+  }
+}
 
 async function load() {
   const id = uid;
@@ -191,6 +207,14 @@ const people = (list: { name: string; address: string }[]) =>
                 <iframe class="html" title={m.subject} src={pageUrl(m.uid)} sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer"></iframe>
               {:else}
                 <div class="body text">{#each pieces(d.text) as p, i (i)}{#if p.href}<a href={p.href} target="_blank" rel="noopener noreferrer" class:quote={p.quote}>{p.text}</a>{:else}<span class:quote={p.quote}>{p.text}</span>{/if}{/each}</div>
+              {/if}
+              {@const invite = d.attachmentList.find(isCalendar)}
+              {#if invite}
+                <div class="invite">
+                  <Icon name="calendar" size={18} />
+                  <span>{added[m.uid] ?? "An invitation or event."}</span>
+                  {#if !added[m.uid]}<button class="btn small" onclick={() => toCalendar(m.uid, invite)}>Add to calendar</button>{/if}
+                </div>
               {/if}
               {@const files = d.attachmentList.filter((a) => !a.inline)}
               {#if files.length}
@@ -484,5 +508,19 @@ const people = (list: { name: string; address: string }[]) =>
   }
   .all {
     margin-top: 8px;
+  }
+  .invite {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 10px 0;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+    font-size: 14px;
+  }
+  .invite span {
+    flex: 1;
   }
 </style>

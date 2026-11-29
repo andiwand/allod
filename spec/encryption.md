@@ -114,7 +114,8 @@ Planned parts are marked as such.
     file at the place's root.
   - Photos: the library (`[encryption] everything = true` in `allod.toml`); an album is
     encrypted as an action (see Photos).
-  - Mail and Messages (planned): an archive, an account, a chat.
+  - Mail and Messages: the archive (`[encryption] everything = true` in its `allod.toml`); see
+    "Encryption" in [`mail.md`](mail.md) and [`messages.md`](messages.md).
 - Turning a rule on offers to encrypt what is already there. Turning it off
   leaves what is encrypted as it is; decrypting is an action of its own.
 - Rules are not secret: the admin sees which folders encrypt what comes in.
@@ -124,7 +125,7 @@ Planned parts are marked as such.
 - **The browser**, for what the user adds there in Files (uploads into a folder that encrypts,
   "Encrypt" on a file or folder): nothing plain leaves the device.
 - **The server, on arrival**, for what comes in through it into a place with a rule: WebDAV
-  uploads (phone backups), imports, mail syncs (planned). It needs only the recipients. It sees
+  uploads (phone backups), imports, mail syncs. It needs only the recipients. It sees
   the plain content while it passes through, as it does now, but keeps only the encrypted file.
   A WebDAV upload is encrypted as it streams in, never on disk plain; an import works on its
   files as always (see "Imports") and removes them when done.
@@ -164,9 +165,14 @@ Chosen when unlocking, remembered per device; the browser is the default.
   and documents decrypt in the browser (or on the server, by choice).
 - The bin keeps encrypted items encrypted.
 - WebDAV shows encrypted items as they are on disk (`<id>.age`), so a backup app can copy them
-  without the key. Uploads over WebDAV into a folder with a rule are encrypted on arrival; for
-  an hour the server answers a check of the name the app sent (HEAD, PROPFIND), so the app sees
-  its upload arrived. Folders made over WebDAV (and by plain uploads with folders) keep their
+  without the key. Uploads over WebDAV into a folder with a rule are encrypted on arrival. For
+  as long as the encrypted file is there, WebDAV shows it under the name the app sent (in a
+  folder's listing, HEAD and PROPFIND, in place of `<id>.age`), so a backup app that compares
+  names doesn't upload it again; sending it again replaces it, deleting it by that name puts it
+  in the bin, and reading it is refused (it is encrypted). The names are kept in
+  `config/arrivals.sqlite`, apart from the data, each found by a keyed hash and encrypted with a
+  key made from the server's own (the server saw them as they came; a copy of the data folder
+  doesn't show them). Folders made over WebDAV (and by plain uploads with folders) keep their
   names: the server can't look up an encrypted folder by its name. What is in them is encrypted.
 - Routes: the listing marks encrypted entries (`encrypted`: the names line), says what encrypts
   the folder (`encryption: {rule, recipients, available}`) and gives the names lines of the
@@ -255,8 +261,7 @@ Chosen when unlocking, remembered per device; the browser is the default.
 ## Open points
 
 - Phone and desktop apps, which close the web app's weak spot.
-- A WebDAV backup app that compares names sees encrypted names it doesn't know and may upload
-  again after the hour the server answers for them (it costs traffic and a copy).
-- Mail and Messages: their search indexes are made on the server from what the messages say;
-  encrypting them needs an index made and kept on the devices (or in the server's memory only
-  while it holds the key). A design of its own.
+- Mail and Messages are read on the server only (their search runs there, from an index made
+  in its memory while it holds the key); decrypting them in the browser would need the index on
+  the device.
+- Encrypting Mail or Messages per account or per chat (now: the whole archive).

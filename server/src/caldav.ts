@@ -24,6 +24,8 @@ const NS = {
 const XMLNS = Object.entries(NS)
   .map(([k, v]) => `xmlns:${k}="${v}"`)
   .join(" ");
+/** Sync tokens are URIs (RFC 6578); the number after this is the collection's change count. */
+const SYNC_PREFIX = "urn:allod:sync:";
 export const GROUPWARE_ROOTS = new Set(["principals", "calendars", "contacts"]);
 
 const esc = (s: string) =>
@@ -83,8 +85,8 @@ function propsXml(href: string, props: Props, asked: Prop[] | undefined): string
   }${missing ? `<D:propstat><D:prop>${missing}</D:prop><D:status>HTTP/1.1 404 Not Found</D:status></D:propstat>` : ""}</D:response>`;
 }
 
-function multistatus(req: Request, responses: string[]): void {
-  const body = `<?xml version="1.0" encoding="utf-8"?>\n<D:multistatus ${XMLNS}>${responses.join("")}</D:multistatus>\n`;
+function multistatus(req: Request, responses: string[], after = ""): void {
+  const body = `<?xml version="1.0" encoding="utf-8"?>\n<D:multistatus ${XMLNS}>${responses.join("")}${after}</D:multistatus>\n`;
   req.res.writeHead(207, {
     "content-type": "application/xml; charset=utf-8",
     "content-length": Buffer.byteLength(body),
@@ -189,8 +191,9 @@ export function buildGroupware(ctx: Context) {
       [P(NS.D, "current-user-privilege-set"), privileges(c.writable)],
       [
         P(NS.D, "supported-report-set"),
-        `<D:supported-report><D:report>${kind === CAL ? "<C:calendar-multiget/>" : "<CR:addressbook-multiget/>"}</D:report></D:supported-report><D:supported-report><D:report>${kind === CAL ? "<C:calendar-query/>" : "<CR:addressbook-query/>"}</D:report></D:supported-report>`,
+        `<D:supported-report><D:report>${kind === CAL ? "<C:calendar-multiget/>" : "<CR:addressbook-multiget/>"}</D:report></D:supported-report><D:supported-report><D:report>${kind === CAL ? "<C:calendar-query/>" : "<CR:addressbook-query/>"}</D:report></D:supported-report><D:supported-report><D:report><D:sync-collection/></D:report></D:supported-report>`,
       ],
+      [P(NS.D, "sync-token"), esc(`${SYNC_PREFIX}${await c.store.syncToken(c.id)}`)],
     ]);
     if (kind === CAL) {
       props.set(
@@ -322,6 +325,52 @@ export function buildGroupware(ctx: Context) {
               propsXml(href([kind.root, second, item.name], false), itemProps(kind, item), asked),
             );
         multistatus(req, out);
+        return;
+      }
+      if (req.method === "REPORT" && /<(?:[\w.-]+:)?sync-collection\b/.test(await readBody(req))) {
+        // What changed since a token (RFC 6578): written items with what was asked, deleted
+        // ones as 404; no token: everything.
+        const body = await readBody(req);
+        const asked = askedProps(body) ?? [];
+        const wantsData = asked.some((p) => key(p) === kind.data);
+        const given = /<(?:[\w.-]+:)?sync-token[^>]*>([^<]*)</.exec(body)?.[1]?.trim() ?? "";
+        let token: string;
+        let changed: string[];
+        let deleted: string[] = [];
+        if (!given) {
+          token = await c.store.syncToken(c.id);
+          changed = (await c.store.items(c.id)).map((i) => i.name);
+        } else {
+          try {
+            ({ token, changed, deleted } = await c.store.changesSince(
+              c.id,
+              given.startsWith(SYNC_PREFIX) ? given.slice(SYNC_PREFIX.length) : "x",
+            ));
+          } catch {
+            const error = `<?xml version="1.0" encoding="utf-8"?>\n<D:error xmlns:D="DAV:"><D:valid-sync-token/></D:error>\n`;
+            send(req, 403, error, { "content-type": "application/xml; charset=utf-8" });
+            return;
+          }
+        }
+        const out: string[] = [];
+        for (const name of changed) {
+          const item = await c.store.item(c.id, name).catch(() => undefined);
+          if (!item) continue;
+          const props = itemProps(kind, item);
+          if (wantsData) props.set(kind.data, esc(item.text));
+          out.push(
+            propsXml(
+              href([kind.root, second, name], false),
+              props,
+              asked.length ? asked : undefined,
+            ),
+          );
+        }
+        for (const name of deleted)
+          out.push(
+            `<D:response><D:href>${esc(href([kind.root, second, name], false))}</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>`,
+          );
+        multistatus(req, out, `<D:sync-token>${esc(`${SYNC_PREFIX}${token}`)}</D:sync-token>`);
         return;
       }
       if (req.method === "REPORT") {

@@ -473,6 +473,27 @@ describe("encryption in Files", () => {
     const prop = await dav("PROPFIND", "Private/Camera/IMG_1.jpg", undefined, { depth: "0" });
     expect(prop.status).toBe(207);
     expect(await prop.text()).toContain("<D:getcontentlength>12</D:getcontentlength>");
+    // Listing the folder, it sees the names it sent, not the encrypted files they became; and
+    // that stays so (no hour after which it would upload them again).
+    const list = await (await dav("PROPFIND", "Private/Camera/", undefined, { depth: "1" })).text();
+    expect(list).toContain("IMG_1.jpg");
+    expect(list).not.toContain(".age");
+    expect((await dav("GET", "Private/Camera/IMG_1.jpg")).status).toBe(403);
+    // Sent again (changed): it takes the old one's place.
+    expect((await dav("PUT", "Private/Camera/IMG_1.jpg", "camera bytes")).status).toBe(201);
+    expect(
+      (await readdir(join(files, "Private", "Camera"))).filter((n) => n.endsWith(".age")),
+    ).toHaveLength(1);
+    // Deleted by its name, by an app that mirrors.
+    await dav("PUT", "Private/Camera/IMG_2.jpg", "second");
+    expect((await dav("DELETE", "Private/Camera/IMG_2.jpg")).status).toBe(204);
+    expect((await dav("HEAD", "Private/Camera/IMG_2.jpg")).status).toBe(404);
+    expect(
+      (await readdir(join(files, "Private", "Camera"))).filter((n) => n.endsWith(".age")),
+    ).toHaveLength(1);
+    // The names are not in the data folder, and not plain in the config folder either.
+    const config = await readFile(join(work, "config", "arrivals.sqlite"));
+    expect(config.includes(Buffer.from("IMG_1"))).toBe(false);
     // Outside the rule, WebDAV writes as it did.
     expect((await dav("PUT", "plain.txt", "plain")).status).toBe(201);
     expect(await readFile(join(files, "plain.txt"), "utf8")).toBe("plain");

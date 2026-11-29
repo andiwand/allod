@@ -351,6 +351,27 @@ describe("merging with chat exports", () => {
     expect(await messagesOf(folder)).toHaveLength(5);
   });
 
+  it("keeps a message deleted from an exported chat out of a later backup", async () => {
+    const library = await archive("deleted-then-backup");
+    const txt = join(work, "export-deleted", "WhatsApp Chat with Anna.txt");
+    await mkdir(join(work, "export-deleted"), { recursive: true });
+    await writeFile(txt, EXPORT);
+    await importWhatsAppExport(library, txt, { me: "Andreas" });
+    const folder = join(library.root, "whatsapp", "Anna");
+    const before = await messagesOf(folder);
+    const hello = before.find((m) => m.text === "Hello Anna");
+    expect(await library.deleteMessages("whatsapp/Anna", [hello?.id as string])).toBe(1);
+    // Nothing of what it said is kept.
+    expect(await readFile(join(library.root, "deleted.jsonl"), "utf8")).not.toContain("Hello Anna");
+
+    const container = join(work, "deleted-ios");
+    await makeIosFolder(container);
+    await importWhatsAppBackup(library, container);
+    const after = await messagesOf(folder);
+    expect(after.map((m) => m.text)).not.toContain("Hello Anna");
+    expect(after.map((m) => m.text)).toContain("Hi there");
+  });
+
   it("doesn't double a backup's messages when an export comes after it", async () => {
     const library = await archive("export-after");
     const container = join(work, "export-after-ios");

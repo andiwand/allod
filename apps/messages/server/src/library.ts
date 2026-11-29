@@ -12,11 +12,24 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import { type Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { readRecipients } from "@allod/seal/node";
 import { DateTime } from "luxon";
 import { parse, stringify } from "smol-toml";
+import {
+  type Batch,
+  isSealedChat,
+  locator,
+  type OpenedChat,
+  openChat,
+  readIds,
+  readMediaList,
+  rewriteChat,
+  sealMedia,
+  writeBatch,
+} from "./sealed.ts";
 
 export const CONFIG_FILE = "allod.toml";
 export const CHAT_FILE = "chat.toml";
@@ -41,6 +54,8 @@ export interface Attachment {
   sha256: string;
   size: number;
   kind: AttachmentKind;
+  /** Its name as it came (an encrypted chat's media is stored as media/<id>.age). */
+  name?: string;
 }
 
 export interface Message {
@@ -98,7 +113,12 @@ export interface ImportOptions {
    * Staged media of messages it drops is discarded. A message it returns under a known id only
    * adds what that one lacks: its left-out media, or its reply.
    */
-  reconcile?: (existing: Message[], incoming: IncomingMessage[]) => IncomingMessage[];
+  reconcile?: (
+    existing: Message[],
+    incoming: IncomingMessage[],
+    /** Messages deleted from the chat, as tombstones: what matches one stays out. */
+    gone: Tombstone[],
+  ) => IncomingMessage[];
 }
 
 /** What a source reports per chat. */
@@ -119,6 +139,10 @@ export interface ChatSummary {
   count: number;
   first?: string;
   last?: { time: string; sender?: string; text?: string; kind?: "system"; media: boolean };
+  /** Kept encrypted. */
+  encrypted?: true;
+  /** Encrypted and not opened (no key): only that it is there, and how many messages. */
+  locked?: true;
 }
 
 export interface SearchHit {
@@ -219,17 +243,84 @@ function sortMessages(messages: Message[]): Message[] {
 const newestFirst = (a: string | undefined, b: string | undefined) =>
   (b ? Date.parse(b) : 0) - (a ? Date.parse(a) : 0);
 
+/**
+ * What a deleted message was like, without what it said: so that the same message coming in
+ * again under another id (a WhatsApp backup after an export) stays out. Its minute and side,
+ * whether it had media, and hashes of its text and sender (see "Deleting" in spec/messages.md).
+ */
+export interface Tombstone {
+  id: string;
+  /** Minutes since 1970. */
+  minute: number;
+  fromMe?: true;
+  system?: true;
+  media?: true;
+  /** A hash of the normalized text (see textHash); none for an empty text. */
+  text?: string;
+  /** A hash of the normalized sender name. */
+  sender?: string;
+}
+
+interface DeletedLine {
+  message?: string;
+  sha256?: string;
+  chat: string;
+  like?: Omit<Tombstone, "id">;
+}
+
+/** Text as the export and the backup both show it: no direction marks, single spaces. */
+export const normalizeText = (text: string | undefined) =>
+  (text ?? "")
+    .normalize("NFC")
+    .replace(/[\u200e\u200f\u202a-\u202e]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** A short hash of a normalized text or name, for matching without keeping it. */
+export const textHash = (text: string) =>
+  createHash("sha256").update(`allod-tombstone\0${text}`).digest("hex").slice(0, 16);
+
+function likeOf(m: Message): Omit<Tombstone, "id"> {
+  const text = normalizeText(m.text);
+  return {
+    minute: Math.floor(Date.parse(m.time) / 60_000),
+    ...(m.fromMe ? { fromMe: true as const } : {}),
+    ...(m.kind === "system" ? { system: true as const } : {}),
+    ...(m.attachments?.length || m.omitted ? { media: true as const } : {}),
+    ...(text ? { text: textHash(text) } : {}),
+    ...(m.sender ? { sender: textHash(normalizeText(m.sender).toLowerCase()) } : {}),
+  };
+}
+
+/** An encrypted chat, and no key that opens it. */
+export class MessagesLocked extends Error {
+  constructor() {
+    super("this chat is encrypted; unlock (decrypting on the server) to read it");
+  }
+}
+
 export class MessageLibrary {
   readonly root: string;
   readonly config: MessagesConfig;
+  /** Whether what comes in is encrypted (`[encryption] everything` in allod.toml). */
+  encrypts = false;
+  /**
+   * The key that names encrypted chats' folders (the server's, kept outside the archive), so an
+   * import finds a chat again without reading it.
+   */
+  private readonly lookupKey: Uint8Array | undefined;
 
-  private constructor(root: string, config: MessagesConfig) {
+  private constructor(root: string, config: MessagesConfig, lookupKey?: Uint8Array) {
     this.root = root;
     this.config = config;
+    this.lookupKey = lookupKey;
   }
 
   /** Opens (and if needed creates) the archive at `root`. */
-  static async open(root: string): Promise<MessageLibrary> {
+  static async open(
+    root: string,
+    options: { lookupKey?: Uint8Array } = {},
+  ): Promise<MessageLibrary> {
     await mkdir(join(root, CACHE_DIR, "tmp"), { recursive: true });
     const path = join(root, CONFIG_FILE);
     let config: MessagesConfig = { defaultTimezone: systemTimezone() };
@@ -252,9 +343,192 @@ export class MessageLibrary {
         { flag: "wx" },
       );
     }
-    const library = new MessageLibrary(root, config);
+    const library = new MessageLibrary(root, config, options.lookupKey);
     await library.loadDeleted();
+    const raw = parse(await readFile(path, "utf8").catch(() => "")) as {
+      encryption?: { everything?: unknown };
+    };
+    library.encrypts = raw.encryption?.everything === true;
     return library;
+  }
+
+  // ---------- encryption ----------
+
+  /** Turns "encrypt what comes in" on or off. */
+  async setEncryption(on: boolean): Promise<void> {
+    const path = join(this.root, CONFIG_FILE);
+    const raw = parse(await readFile(path, "utf8").catch(() => "")) as Record<string, unknown>;
+    const section =
+      typeof raw.encryption === "object" && raw.encryption !== null
+        ? (raw.encryption as Record<string, unknown>)
+        : {};
+    section.everything = on;
+    raw.encryption = section;
+    await atomicWrite(
+      path,
+      `# Allod Messages archive. See spec/messages.md.\n\n${stringify(raw)}\n`,
+    );
+    this.encrypts = on;
+  }
+
+  /** Who the archive's chats are encrypted for. */
+  async recipients(): Promise<string[]> {
+    return (await readRecipients(this.root)).map((r) => r.recipient);
+  }
+
+  private async recipientsOrFail(): Promise<string[]> {
+    const r = await this.recipients();
+    if (!r.length) throw new Error("this archive encrypts, but nobody to encrypt for is set up");
+    return r;
+  }
+
+  /** Encrypted chats opened, kept while their batches don't change; per key that opened them. */
+  private readonly opened = new Map<
+    string,
+    { stamp: string; allowed: Set<string>; chat: OpenedChat }
+  >();
+
+  /** An encrypted chat, opened with a key (each key is checked once by decrypting). */
+  private async openSealed(dir: string, identity: string | undefined): Promise<OpenedChat> {
+    if (!identity) throw new MessagesLocked();
+    const names = (await readdir(join(dir, "batches")).catch(() => [] as string[])).sort();
+    const stamp = names.join("|");
+    const who = createHash("sha256").update(identity).digest("hex");
+    const hit = this.opened.get(dir);
+    if (hit && hit.stamp === stamp && hit.allowed.has(who)) return hit.chat;
+    let chat: OpenedChat;
+    try {
+      chat = await openChat(dir, identity);
+    } catch {
+      throw new MessagesLocked();
+    }
+    const allowed = hit && hit.stamp === stamp ? hit.allowed : new Set<string>();
+    allowed.add(who);
+    this.opened.set(dir, { stamp, allowed, chat });
+    return chat;
+  }
+
+  /** Forgets every chat opened with a key (when a key is forgotten). */
+  lock(): void {
+    this.opened.clear();
+  }
+
+  /** How many chats are encrypted, and how many not. */
+  async sealedCount(): Promise<{ encrypted: number; plain: number }> {
+    let encrypted = 0;
+    let plain = 0;
+    for (const folder of await this.chatFolders()) {
+      if (await isSealedChat(join(this.root, folder))) encrypted++;
+      else plain++;
+    }
+    return { encrypted, plain };
+  }
+
+  /** Every chat folder ("whatsapp/Anna"), plain or encrypted. */
+  private async chatFolders(): Promise<string[]> {
+    const out: string[] = [];
+    const services = await readdir(this.root, { withFileTypes: true }).catch(() => []);
+    for (const service of services) {
+      if (!service.isDirectory() || service.name.startsWith(".")) continue;
+      const chats = await readdir(join(this.root, service.name), { withFileTypes: true }).catch(
+        () => [],
+      );
+      for (const chat of chats) if (chat.isDirectory()) out.push(`${service.name}/${chat.name}`);
+    }
+    return out;
+  }
+
+  /** The folder an encrypted chat has (or would have). */
+  private sealedDir(chat: { service: string; id?: string; title: string }): string | undefined {
+    if (!this.lookupKey) return undefined;
+    return join(this.root, safeName(chat.service), locator(this.lookupKey, chat));
+  }
+
+  /**
+   * Encrypts every plain chat (when the archive starts to encrypt): its messages into a batch,
+   * its media one by one, then the plain folder goes. Returns how many chats.
+   */
+  encryptExisting(onProgress?: (done: number, total: number) => void): Promise<number> {
+    return this.exclusive(async () => {
+      const recipients = await this.recipientsOrFail();
+      const plain: string[] = [];
+      for (const f of await this.chatFolders())
+        if (!(await isSealedChat(join(this.root, f)))) plain.push(f);
+      let done = 0;
+      const renamed = new Map<string, string>();
+      for (const folder of plain) {
+        const dir = join(this.root, folder);
+        let info: Record<string, unknown>;
+        try {
+          info = parse(await readFile(join(dir, CHAT_FILE), "utf8")) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        const chat: ChatInfo = {
+          service:
+            typeof info.service === "string" ? info.service : (folder.split("/")[0] as string),
+          title: typeof info.title === "string" ? info.title : (folder.split("/")[1] as string),
+          ...(typeof info.id === "string" ? { id: info.id } : {}),
+        };
+        const target = this.sealedDir(chat);
+        if (!target) throw new Error("no key to name encrypted chats with");
+        const messages = await this.readMessages(dir);
+        const known = await readMediaList(target);
+        const media: { sha256: string; file: string }[] = [];
+        const sealed = new Map<string, string>();
+        const out: Message[] = [];
+        for (const m of messages) {
+          const attachments: Attachment[] = [];
+          for (const a of m.attachments ?? []) {
+            let file = known.get(a.sha256) ?? sealed.get(a.sha256);
+            if (!file) {
+              const source = join(dir, a.file);
+              if (!(await stat(source).catch(() => undefined))) continue;
+              file = await sealMedia(target, recipients, source);
+              sealed.set(a.sha256, file);
+              media.push({ sha256: a.sha256, file });
+            }
+            attachments.push({ ...a, file, name: a.name ?? a.file.split("/").at(-1) ?? "" });
+          }
+          const { attachments: _was, ...rest } = m;
+          out.push(attachments.length ? { ...rest, attachments } : rest);
+        }
+        const batch: Batch = {
+          info: {
+            title: chat.title,
+            service: chat.service,
+            ...(chat.id ? { id: chat.id } : {}),
+            ...(info.kind === "direct" || info.kind === "group" ? { kind: info.kind } : {}),
+            ...(Array.isArray(info.participants)
+              ? { participants: (info.participants as unknown[]).map(String) }
+              : {}),
+            ...(typeof info.me === "string" ? { me: info.me } : {}),
+          },
+          messages: out,
+        };
+        await writeBatch(target, recipients, batch, media);
+        await rm(dir, { recursive: true, force: true });
+        this.cache.delete(join(dir, MESSAGES_FILE));
+        renamed.set(folder, `${folder.split("/")[0]}/${target.split(/[\\/]/).at(-1)}`);
+        done++;
+        onProgress?.(done, plain.length);
+      }
+      // Conversations that named the plain folders name the encrypted ones.
+      if (renamed.size) {
+        const file = await this.readConversationFile();
+        const swap = (f: string) => renamed.get(f) ?? f;
+        await this.writeConversationFile({
+          // A conversation's own title could be a name: it goes for those encrypted.
+          groups: file.groups.map((g) =>
+            g.chats.some((c) => renamed.has(c))
+              ? { title: "", chats: g.chats.map(swap) }
+              : { ...g, chats: g.chats.map(swap) },
+          ),
+          separate: file.separate.map(swap),
+        });
+      }
+      return done;
+    });
   }
 
   private writes: Promise<unknown> = Promise.resolve();
@@ -268,6 +542,8 @@ export class MessageLibrary {
 
   private readonly deletedIds = new Set<string>();
   private readonly deletedMedia = new Set<string>();
+  /** What deleted messages were like, by chat folder (see Tombstone). */
+  private readonly tombstones = new Map<string, Tombstone[]>();
 
   private async loadDeleted(): Promise<void> {
     let text = "";
@@ -279,16 +555,21 @@ export class MessageLibrary {
     for (const line of text.split("\n")) {
       if (!line.trim()) continue;
       try {
-        const e = JSON.parse(line) as { message?: string; sha256?: string };
+        const e = JSON.parse(line) as DeletedLine;
         if (e.message) this.deletedIds.add(e.message);
         if (e.sha256) this.deletedMedia.add(e.sha256);
+        if (e.message && e.like) this.addTombstone(e.chat, { id: e.message, ...e.like });
       } catch {}
     }
   }
 
-  private async remember(
-    entries: { message?: string; sha256?: string; chat: string }[],
-  ): Promise<void> {
+  private addTombstone(chat: string, t: Tombstone): void {
+    const list = this.tombstones.get(chat) ?? [];
+    list.push(t);
+    this.tombstones.set(chat, list);
+  }
+
+  private async remember(entries: DeletedLine[]): Promise<void> {
     if (entries.length === 0) return;
     const at = DateTime.now().toISO();
     await appendFile(
@@ -298,6 +579,7 @@ export class MessageLibrary {
     for (const e of entries) {
       if (e.message) this.deletedIds.add(e.message);
       if (e.sha256) this.deletedMedia.add(e.sha256);
+      if (e.message && e.like) this.addTombstone(e.chat, { id: e.message, ...e.like });
     }
   }
 
@@ -305,19 +587,20 @@ export class MessageLibrary {
    * Deletes messages for good: they and their media (unless another message uses it) leave the
    * chat; their fingerprints stay in deleted.jsonl so no later export brings them back.
    */
-  deleteMessages(folder: string, ids: string[]): Promise<number> {
+  deleteMessages(folder: string, ids: string[], identity?: string): Promise<number> {
     return this.exclusive(async () => {
       const dir = this.resolve(folder);
+      if (await isSealedChat(dir)) return this.deleteSealed(folder, dir, ids, identity);
       const all = await this.readMessages(dir);
       const remove = new Set(ids);
       const gone = all.filter((m) => remove.has(m.id));
       if (gone.length === 0) return 0;
       const kept = all.filter((m) => !remove.has(m.id));
       const stillUsed = new Set(kept.flatMap((m) => (m.attachments ?? []).map((a) => a.sha256)));
-      const entries: { message?: string; sha256?: string; chat: string }[] = [];
+      const entries: DeletedLine[] = [];
       const removed = new Set<string>();
       for (const m of gone) {
-        entries.push({ message: m.id, chat: folder });
+        entries.push({ message: m.id, chat: folder, like: likeOf(m) });
         for (const a of m.attachments ?? []) {
           // Media another message still shows stays, and so may come in again.
           if (stillUsed.has(a.sha256) || removed.has(a.sha256)) continue;
@@ -336,14 +619,57 @@ export class MessageLibrary {
     });
   }
 
+  /** Deleting in an encrypted chat: opened with the key, written again without them. */
+  private async deleteSealed(
+    folder: string,
+    dir: string,
+    ids: string[],
+    identity: string | undefined,
+  ): Promise<number> {
+    const chat = await this.openSealed(dir, identity);
+    const remove = new Set(ids);
+    const gone = chat.messages.filter((m) => remove.has(m.id));
+    if (!gone.length) return 0;
+    const kept = chat.messages.filter((m) => !remove.has(m.id));
+    const stillUsed = new Set(kept.flatMap((m) => (m.attachments ?? []).map((a) => a.sha256)));
+    const entries: DeletedLine[] = [];
+    const removed = new Set<string>();
+    for (const m of gone) {
+      entries.push({ message: m.id, chat: folder, like: likeOf(m) });
+      for (const a of m.attachments ?? []) {
+        if (stillUsed.has(a.sha256) || removed.has(a.sha256)) continue;
+        removed.add(a.sha256);
+        entries.push({ sha256: a.sha256, chat: folder });
+        await rm(join(dir, a.file), { force: true });
+      }
+    }
+    await this.remember(entries);
+    chat.messages = kept;
+    await rewriteChat(dir, await this.recipientsOrFail(), chat);
+    this.opened.delete(dir);
+    return gone.length;
+  }
+
   /** Deletes a whole chat for good, keeping only the fingerprints of its messages and media. */
   deleteChat(folder: string): Promise<number> {
     return this.exclusive(async () => {
       const dir = this.resolve(folder);
+      if (await isSealedChat(dir)) {
+        // Its ids and media hashes are plain: no key needed.
+        const ids = await readIds(dir);
+        const media = await readMediaList(dir);
+        await this.remember([
+          ...[...ids.keys()].map((message) => ({ message, chat: folder })),
+          ...[...media.keys()].map((sha256) => ({ sha256, chat: folder })),
+        ]);
+        await rm(dir, { recursive: true, force: true });
+        this.opened.delete(dir);
+        return ids.size;
+      }
       const all = await this.readMessages(dir);
       const media = new Set(all.flatMap((m) => (m.attachments ?? []).map((a) => a.sha256)));
       await this.remember([
-        ...all.map((m) => ({ message: m.id, chat: folder })),
+        ...all.map((m) => ({ message: m.id, chat: folder, like: likeOf(m) })),
         ...[...media].map((sha256) => ({ sha256, chat: folder })),
       ]);
       await rm(dir, { recursive: true, force: true });
@@ -355,7 +681,13 @@ export class MessageLibrary {
   /** Says who the user is in a chat (written to chat.toml), so their messages show as theirs. */
   setMe(folder: string, me: string | null): Promise<void> {
     return this.exclusive(async () => {
-      const path = join(this.resolve(folder), CHAT_FILE);
+      const dir = this.resolve(folder);
+      if (await isSealedChat(dir)) {
+        // A batch of its own: needs only who to encrypt for.
+        await writeBatch(dir, await this.recipientsOrFail(), { info: { me }, messages: [] });
+        return;
+      }
+      const path = join(dir, CHAT_FILE);
       const info = parse(await readFile(path, "utf8")) as Record<string, unknown>;
       if (me) info.me = me;
       else delete info.me;
@@ -381,8 +713,11 @@ export class MessageLibrary {
     return join(this.root, ...parts);
   }
 
-  /** Every chat in the archive, the most recently active first. */
-  async chats(): Promise<ChatSummary[]> {
+  /**
+   * Every chat in the archive, the most recently active first. Encrypted ones are opened with
+   * `identity` if it is given and opens them; else they show as locked, last.
+   */
+  async chats(identity?: string): Promise<ChatSummary[]> {
     const result: ChatSummary[] = [];
     const services = await readdir(this.root, { withFileTypes: true }).catch(() => []);
     for (const service of services) {
@@ -391,6 +726,37 @@ export class MessageLibrary {
       for (const chat of chats) {
         if (!chat.isDirectory()) continue;
         const folder = `${service.name}/${chat.name}`;
+        const dir = join(this.root, folder);
+        if (await isSealedChat(dir)) {
+          let opened: OpenedChat | undefined;
+          if (identity) opened = await this.openSealed(dir, identity).catch(() => undefined);
+          if (!opened) {
+            result.push({
+              folder,
+              service: service.name,
+              title: "",
+              participants: [],
+              count: (await readIds(dir)).size,
+              encrypted: true,
+              locked: true,
+            });
+            continue;
+          }
+          const i = opened.info;
+          const summary: ChatSummary = {
+            folder,
+            service: i.service ?? service.name,
+            title: i.title ?? "",
+            participants: i.participants ?? [],
+            count: opened.messages.length,
+            encrypted: true,
+          };
+          if (i.kind) summary.kind = i.kind;
+          if (i.me) summary.me = i.me;
+          withEnds(summary, opened.messages);
+          result.push(summary);
+          continue;
+        }
         let info: Record<string, unknown>;
         try {
           info = parse(await readFile(join(this.root, folder, CHAT_FILE), "utf8")) as Record<
@@ -401,7 +767,6 @@ export class MessageLibrary {
           continue;
         }
         const messages = await this.chatMessages(folder);
-        const last = messages.at(-1);
         const summary: ChatSummary = {
           folder,
           service: typeof info.service === "string" ? info.service : service.name,
@@ -411,13 +776,7 @@ export class MessageLibrary {
         };
         if (info.kind === "direct" || info.kind === "group") summary.kind = info.kind;
         if (typeof info.me === "string") summary.me = info.me;
-        if (messages[0]) summary.first = messages[0].time;
-        if (last) {
-          summary.last = { time: last.time, media: (last.attachments?.length ?? 0) > 0 };
-          if (last.sender) summary.last.sender = last.sender;
-          if (last.text) summary.last.text = last.text.slice(0, 200);
-          if (last.kind) summary.last.kind = last.kind;
-        }
+        withEnds(summary, messages);
         result.push(summary);
       }
     }
@@ -425,8 +784,9 @@ export class MessageLibrary {
   }
 
   /** The messages of a chat, oldest first; read once and kept while the file is unchanged. */
-  async chatMessages(folder: string): Promise<Message[]> {
+  async chatMessages(folder: string, identity?: string): Promise<Message[]> {
     const dir = this.resolve(folder);
+    if (await isSealedChat(dir)) return (await this.openSealed(dir, identity)).messages;
     const path = join(dir, MESSAGES_FILE);
     let info: { mtimeMs: number; size: number };
     try {
@@ -503,9 +863,10 @@ export class MessageLibrary {
     const byTitle = new Map<string, ChatSummary[]>();
     for (const c of all) {
       if (taken.has(c.folder)) continue;
-      const key = separate.has(c.folder)
-        ? `\u0000${c.folder}`
-        : `${c.kind ?? "direct"}:${normalizeTitle(c.title) || c.title}`;
+      const key =
+        separate.has(c.folder) || c.locked
+          ? `\u0000${c.folder}`
+          : `${c.kind ?? "direct"}:${normalizeTitle(c.title) || c.title}`;
       byTitle.set(key, [...(byTitle.get(key) ?? []), c]);
     }
     for (const group of byTitle.values()) {
@@ -559,16 +920,20 @@ export class MessageLibrary {
   async blend(
     folders: string[],
     options: { before?: string; after?: string; around?: string; limit?: number } = {},
+    identity?: string,
   ): Promise<{ messages: BlendedMessage[]; older: boolean; newer: boolean }> {
     const limit = Math.max(1, Math.min(options.limit ?? 200, 1000));
     const all: { key: string; message: BlendedMessage }[] = [];
     for (const folder of [...new Set(folders)]) {
-      const info = parse(await readFile(join(this.resolve(folder), CHAT_FILE), "utf8")) as {
-        service?: string;
-      };
-      const service =
-        typeof info.service === "string" ? info.service : (folder.split("/")[0] ?? "");
-      for (const m of await this.chatMessages(folder)) {
+      const dir = this.resolve(folder);
+      let service: string;
+      if (await isSealedChat(dir))
+        service = (await this.openSealed(dir, identity)).info.service ?? folder.split("/")[0] ?? "";
+      else {
+        const info = parse(await readFile(join(dir, CHAT_FILE), "utf8")) as { service?: string };
+        service = typeof info.service === "string" ? info.service : (folder.split("/")[0] ?? "");
+      }
+      for (const m of await this.chatMessages(folder, identity)) {
         const message = { ...m, folder, service };
         all.push({ key: MessageLibrary.cursor(message), message });
       }
@@ -612,15 +977,16 @@ export class MessageLibrary {
   }
 
   /** Messages whose text or sender contains all words of the query, newest first. */
-  async search(query: string, limit = 100): Promise<SearchHit[]> {
+  async search(query: string, limit = 100, identity?: string): Promise<SearchHit[]> {
     const words = query
       .toLocaleLowerCase()
       .split(/\s+/)
       .filter((w) => w.length > 0);
     if (words.length === 0) return [];
     const hits: SearchHit[] = [];
-    for (const chat of await this.chats()) {
-      const messages = await this.chatMessages(chat.folder);
+    for (const chat of await this.chats(identity)) {
+      if (chat.locked) continue;
+      const messages = await this.chatMessages(chat.folder, identity);
       for (let i = messages.length - 1; i >= 0; i--) {
         const m = messages[i] as Message;
         const hay = `${m.sender ?? ""} ${m.text ?? ""}`.toLocaleLowerCase();
@@ -712,6 +1078,11 @@ export class MessageLibrary {
    * source need not read or stage their media again.
    */
   async complete(chat: ChatInfo): Promise<(id: string) => boolean> {
+    const sealed = this.sealedDir(chat);
+    if (sealed && (await isSealedChat(sealed))) {
+      const ids = await readIds(sealed);
+      return (id) => (ids.has(id) && !ids.get(id)) || this.deletedIds.has(id);
+    }
     const there = new Set<string>();
     for (const m of await this.readMessages(await this.chatFolder(chat)))
       if (!m.omitted) there.add(m.id);
@@ -763,6 +1134,10 @@ export class MessageLibrary {
           : m,
       );
     const deleted = incoming.length - wanted.length;
+    const sealed = this.sealedDir(chat);
+    if (sealed && (this.encrypts || (await isSealedChat(sealed))))
+      return this.mergeSealed(sealed, chat, wanted, deleted, sourceId, moved);
+    if (this.encrypts) throw new Error("no key to name encrypted chats with");
     const folder = await this.chatFolder(chat);
     if (wanted.length === 0) {
       const exists = await stat(folder).then(
@@ -778,7 +1153,12 @@ export class MessageLibrary {
     await this.writeChatInfo(folder, chat, sourceId);
 
     const byId = new Map((await this.readMessages(folder)).map((m) => [m.id, m]));
-    if (options.reconcile) wanted = options.reconcile([...byId.values()], wanted);
+    if (options.reconcile)
+      wanted = options.reconcile(
+        [...byId.values()],
+        wanted,
+        this.tombstones.get(relative(this.root, folder).split(sep).join("/")) ?? [],
+      );
     const mediaByHash = new Map<string, Attachment>();
     for (const m of byId.values())
       for (const a of m.attachments ?? []) mediaByHash.set(a.sha256, a);
@@ -827,6 +1207,83 @@ export class MessageLibrary {
     return { folder, added, deleted, existing: wanted.length - added, media, total: all.length };
   }
 
+  /**
+   * Adds to an encrypted chat: only messages it hasn't got (by id, from ids.txt), their media
+   * encrypted one by one (once per content, by media.txt), all in one new batch.
+   */
+  private async mergeSealed(
+    dir: string,
+    chat: ChatInfo,
+    wanted: IncomingMessage[],
+    deleted: number,
+    sourceId: string,
+    _moved: Set<string>,
+  ): Promise<ChatImportResult> {
+    const recipients = await this.recipientsOrFail();
+    const ids = await readIds(dir);
+    const known = await readMediaList(dir);
+    const media: { sha256: string; file: string }[] = [];
+    const out: Message[] = [];
+    let added = 0;
+    for (const message of wanted) {
+      const had = ids.has(message.id);
+      if (had && !(ids.get(message.id) && message.attachments?.length)) continue;
+      const attachments: Attachment[] = [];
+      for (const a of message.attachments ?? []) {
+        let file = known.get(a.file.sha256);
+        if (!file) {
+          file = await sealMedia(dir, recipients, a.file.path);
+          known.set(a.file.sha256, file);
+          media.push({ sha256: a.file.sha256, file });
+        }
+        if (!attachments.some((x) => x.sha256 === a.file.sha256))
+          attachments.push({
+            file,
+            sha256: a.file.sha256,
+            size: a.file.size,
+            kind: a.kind,
+            name: a.name,
+          });
+      }
+      const { attachments: _staged, ...rest } = message;
+      out.push(attachments.length ? { ...rest, attachments } : rest);
+      if (!had) added++;
+    }
+    // The staged files were read, not moved: the caller discards them.
+    const exists = await stat(dir).then(
+      () => true,
+      () => false,
+    );
+    if (out.length || !exists)
+      await writeBatch(
+        dir,
+        recipients,
+        {
+          info: {
+            title: chat.title,
+            service: chat.service,
+            ...(chat.id ? { id: chat.id } : {}),
+            ...(chat.kind ? { kind: chat.kind } : {}),
+            ...(chat.participants?.length ? { participants: chat.participants } : {}),
+            ...(chat.me ? { me: chat.me } : {}),
+            source: sourceId,
+            imported: DateTime.now().toISO() ?? "",
+          },
+          messages: sortMessages(out),
+        },
+        media,
+      );
+    this.opened.delete(dir);
+    return {
+      folder: dir,
+      added,
+      deleted,
+      existing: wanted.length - out.length,
+      media: media.length,
+      total: ids.size + added,
+    };
+  }
+
   private async writeChatInfo(folder: string, chat: ChatInfo, sourceId: string): Promise<void> {
     const path = join(folder, CHAT_FILE);
     let info: Record<string, unknown> = {};
@@ -849,6 +1306,18 @@ export class MessageLibrary {
     sources[sourceId] = source;
     info.sources = sources;
     await atomicWrite(path, `${stringify(info)}\n`);
+  }
+}
+
+/** A chat's first and last message, for the list. */
+function withEnds(summary: ChatSummary, messages: Message[]): void {
+  const last = messages.at(-1);
+  if (messages[0]) summary.first = messages[0].time;
+  if (last) {
+    summary.last = { time: last.time, media: (last.attachments?.length ?? 0) > 0 };
+    if (last.sender) summary.last.sender = last.sender;
+    if (last.text) summary.last.text = last.text.slice(0, 200);
+    if (last.kind) summary.last.kind = last.kind;
   }
 }
 

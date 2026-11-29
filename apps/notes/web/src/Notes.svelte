@@ -78,6 +78,10 @@ let body = $state("");
 let saving = $state(false);
 let saveError = $state("");
 let conflict = $state(false);
+/** Others who have the open note open now. */
+let editors: string[] = $state([]);
+/** Both changed the same lines; both versions were kept. */
+let mergedBoth = $state(false);
 let timer: ReturnType<typeof setTimeout> | undefined;
 let undo: { items: string[]; title: string } | undefined = $state();
 let makingFolder = $state(false);
@@ -189,15 +193,31 @@ async function save(extra: Record<string, unknown> = {}) {
   if (!n || conflict) return;
   clearTimeout(timer);
   saving = true;
+  const sentTitle = title;
+  const sentBody = body;
   try {
-    const r = await post<{ note: Note }>(`/api/notes/${library.id}/note`, {
-      path: n.path,
-      etag: n.etag,
-      title: title.trim() || firstLine(body),
-      body,
-      ...extra,
-    });
-    if (open?.id === r.note.id) open = r.note;
+    const r = await post<{ note: Note & { merged?: { clean: boolean } } }>(
+      `/api/notes/${library.id}/note`,
+      {
+        path: n.path,
+        etag: n.etag,
+        // What it was when read: a change made meanwhile (by someone else) is merged with it.
+        base: { title: n.title, body: n.body },
+        title: title.trim() || firstLine(body),
+        body,
+        ...extra,
+      },
+    );
+    if (open?.id === r.note.id) {
+      open = r.note;
+      // Merged with a change made meanwhile: the editor shows the result, unless more was typed
+      // since (that is merged at the next save).
+      if (r.note.merged && body === sentBody && title === sentTitle) {
+        body = r.note.body;
+        title = r.note.title === "Untitled" ? "" : r.note.title;
+      }
+      if (r.note.merged && !r.note.merged.clean) mergedBoth = true;
+    }
     saveError = "";
     await load();
   } catch (e) {
@@ -219,6 +239,32 @@ function typed() {
   clearTimeout(timer);
   timer = setTimeout(() => save(), 800);
 }
+
+// While a note is open: a change made elsewhere shows (if nothing is being typed), and who else
+// has it open.
+$effect(() => {
+  const id = open?.id;
+  if (!id) {
+    editors = [];
+    mergedBoth = false;
+    return;
+  }
+  const look = async () => {
+    const n = open;
+    if (!n || n.id !== id) return;
+    try {
+      const r = await get<{ etag: string; editors: string[] }>(
+        `/api/notes/${library.id}/watch${qs({ path: n.path })}`,
+      );
+      editors = r.editors;
+      const typing = title !== (n.title === "Untitled" ? "" : n.title) || body !== n.body || saving;
+      if (r.etag !== n.etag && !typing && open?.id === id) await openNote(n);
+    } catch {}
+  };
+  untrack(look);
+  const t = setInterval(look, 3000);
+  return () => clearInterval(t);
+});
 
 async function close() {
   if (open && (title !== (open.title === "Untitled" ? "" : open.title) || body !== open.body))
@@ -446,6 +492,12 @@ const when = (iso: string) =>
             {/if}
           {/each}
         </div>
+      {/if}
+      {#if editors.length}
+        <p class="also"><span class="live"></span>{editors.join(", ")} {editors.length === 1 ? "has" : "have"} this note open too: changes are merged as you both type.</p>
+      {/if}
+      {#if mergedBoth}
+        <p class="also warn">You and someone else changed the same lines at once: both versions are kept, one after the other. <button class="link" onclick={() => (mergedBoth = false)}>OK</button></p>
       {/if}
       {#if conflict}
         <p class="error-box">This note was changed elsewhere meanwhile; what you typed isn't saved. <button class="btn quiet small" onclick={reopen}>Open it again</button></p>
@@ -775,5 +827,31 @@ const when = (iso: string) =>
     .search .input {
       width: 120px;
     }
+  }
+  .also {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .also.warn {
+    color: var(--warn);
+  }
+  .live {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--good);
+    flex: none;
+  }
+  .link {
+    border: 0;
+    background: none;
+    color: var(--accent);
+    cursor: pointer;
+    padding: 0;
+    font: inherit;
   }
 </style>

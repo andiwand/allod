@@ -29,6 +29,7 @@ import {
 } from "@allod/photos-server";
 import { ArrivalSealer } from "@allod/seal/node";
 import type { ImapConnect } from "@allod/source-imap";
+import { Arrivals } from "./arrivals.ts";
 import { forgetDecrypted } from "./decrypt.ts";
 import { type ImportKind, importKinds, type Progress } from "./imports.ts";
 import { Keys } from "./keys.ts";
@@ -130,7 +131,12 @@ export class Context {
     this.runJobs = options.runJobs ?? true;
     this.vault = new Secrets(this.configDir, this.state);
     this.keys = new Keys(this.dataDir);
-    this.keys.onForget = forgetDecrypted;
+    this.keys.onForget = () => {
+      forgetDecrypted();
+      // Mail opened with a key: the index in memory goes (made again for a key still held).
+      for (const open of this.mails.values()) open.then((m) => m.lock()).catch(() => {});
+      for (const open of this.messages.values()) open.then((m) => m.lock()).catch(() => {});
+    };
     this.imap = options.imap;
     if (!this.runJobs) return;
     // Jobs that were running when the server stopped did not finish.
@@ -161,6 +167,7 @@ export class Context {
     for (const lib of this.photos.values()) await (await lib).close();
     for (const lib of this.mails.values()) (await lib.catch(() => undefined))?.close();
     await closeThumbnails();
+    this.arrivalsDb?.close();
     this.state.close();
   }
 
@@ -275,23 +282,11 @@ export class Context {
    * The places a user sees in Files: Files libraries (their own, and folders an admin gave them),
    * and the folders of their Photos libraries — to change when Allod reads them in place.
    */
-  /** Files encrypted on arrival over WebDAV, by place and the path they were sent to: an hour. */
-  private readonly arrivals = new Map<
-    string,
-    { size: number; modified: Date; etag: string; until: number }
-  >();
-
-  /** Notes a file encrypted on arrival, so a client checking what it sent finds it. */
-  arrived(root: string, path: string, info: { size: number; modified: Date; etag: string }) {
-    const now = Date.now();
-    for (const [k, v] of this.arrivals) if (v.until < now) this.arrivals.delete(k);
-    this.arrivals.set(`${root}\0${path}`, { ...info, until: now + 3_600_000 });
-  }
-
-  /** A file encrypted on arrival at `path` in the last hour. */
-  arrival(root: string, path: string): { size: number; modified: Date; etag: string } | undefined {
-    const hit = this.arrivals.get(`${root}\0${path}`);
-    return hit && hit.until > Date.now() ? hit : undefined;
+  /** Files encrypted on arrival over WebDAV, with the names they came under; see arrivals.ts. */
+  private arrivalsDb: Arrivals | undefined;
+  get arrivals(): Arrivals {
+    this.arrivalsDb ??= new Arrivals(this.configDir, this.vault.derive("webdav-arrivals"));
+    return this.arrivalsDb;
   }
 
   /** Encrypts what arrives in a place (its root) for the place's recipients; see seal/node. */
@@ -439,7 +434,10 @@ export class Context {
     if (!open) {
       open = (async () => {
         await mkdir(lib.path, { recursive: true });
-        return MessageLibrary.open(lib.path);
+        // Encrypted chats' folders are named with a key of the server's, per library.
+        return MessageLibrary.open(lib.path, {
+          lookupKey: this.vault.derive(`messages-chat-names:${lib.id}`),
+        });
       })();
       open.catch(() => this.messages.delete(lib.path));
       this.messages.set(lib.path, open);

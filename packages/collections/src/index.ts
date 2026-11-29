@@ -39,6 +39,18 @@ export class CollectionError extends Error {
 const SAFE = /^[^/\\\0]{1,200}$/;
 const safeId = (id: string) => SAFE.test(id) && !id.startsWith(".") && id !== "..";
 
+/** A collection's change log (hidden from listings): see syncToken. */
+export const SYNC_LOG = ".allod-sync.jsonl";
+
+interface SyncLine {
+  seq: number;
+  ctag: string;
+  name?: string;
+  deleted?: true;
+  /** Changed elsewhere: tokens before this one sync from the start. */
+  full?: true;
+}
+
 export const etagOf = (size: number, mtimeMs: number) =>
   `"${size.toString(36)}-${Math.round(mtimeMs * 1000).toString(36)}"`;
 
@@ -181,11 +193,31 @@ export class Collections {
    * Writes an item. `ifMatch`: only if it is still this version (412 otherwise); `ifNoneMatch`
    * "*": only if it isn't there yet. Answers its new etag and whether it is new.
    */
+  /** Writes to one collection, one at a time: a check and its write never interleave. */
+  private readonly queues = new Map<string, Promise<unknown>>();
+  private serial<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const run = (this.queues.get(id) ?? Promise.resolve()).then(work, work);
+    this.queues.set(
+      id,
+      run.catch(() => {}),
+    );
+    return run;
+  }
+
   async put(
     id: string,
     name: string,
     text: string,
     options: { ifMatch?: string; ifNoneMatch?: boolean } = {},
+  ): Promise<{ etag: string; created: boolean }> {
+    return this.serial(id, () => this.putNow(id, name, text, options));
+  }
+
+  private async putNow(
+    id: string,
+    name: string,
+    text: string,
+    options: { ifMatch?: string; ifNoneMatch?: boolean },
   ): Promise<{ etag: string; created: boolean }> {
     const path = this.file(id, name);
     await this.info(id);
@@ -199,16 +231,99 @@ export class Collections {
     await writeFile(tmp, text);
     await rename(tmp, path);
     const now = await stat(path);
+    await this.logChange(id, name, false);
     return { etag: etagOf(now.size, now.mtimeMs), created: !old };
   }
 
   async delete(id: string, name: string, options: { ifMatch?: string } = {}): Promise<void> {
-    const path = this.file(id, name);
-    const old = await stat(path).catch(() => undefined);
-    if (!old) throw new CollectionError("no such item", 404);
-    if (options.ifMatch !== undefined && etagOf(old.size, old.mtimeMs) !== options.ifMatch)
-      throw new CollectionError("it was changed elsewhere meanwhile", 412);
-    await rm(path, { force: true });
+    return this.serial(id, async () => {
+      const path = this.file(id, name);
+      const old = await stat(path).catch(() => undefined);
+      if (!old) throw new CollectionError("no such item", 404);
+      if (options.ifMatch !== undefined && etagOf(old.size, old.mtimeMs) !== options.ifMatch)
+        throw new CollectionError("it was changed elsewhere meanwhile", 412);
+      await rm(path, { force: true });
+      await this.logChange(id, name, true);
+    });
+  }
+
+  // ---------- what changed: sync tokens (RFC 6578) ----------
+
+  /** The change log of a collection: a line per write or delete, numbered, with the ctag after. */
+  private logPath(id: string): string {
+    return join(this.dir(id), SYNC_LOG);
+  }
+
+  private async readLog(id: string): Promise<SyncLine[]> {
+    const text = await readFile(this.logPath(id), "utf8").catch(() => "");
+    const out: SyncLine[] = [];
+    for (const line of text.split("\n")) {
+      if (!line) continue;
+      try {
+        out.push(JSON.parse(line) as SyncLine);
+      } catch {}
+    }
+    return out;
+  }
+
+  private async logChange(id: string, name: string | undefined, deleted: boolean): Promise<number> {
+    const log = await this.readLog(id);
+    const seq = (log.at(-1)?.seq ?? 0) + 1;
+    const ctag = (await this.info(id)).ctag;
+    const line: SyncLine = {
+      seq,
+      ctag,
+      ...(name ? { name } : { full: true }),
+      ...(deleted ? { deleted: true } : {}),
+    };
+    // Long logs keep their last thousand lines (older tokens then sync from the start).
+    const kept = log.length > 2000 ? log.slice(-1000) : undefined;
+    if (kept) {
+      const tmp = join(this.dir(id), `.${randomUUID()}.tmp`);
+      await writeFile(tmp, `${[...kept, line].map((l) => JSON.stringify(l)).join("\n")}\n`);
+      await rename(tmp, this.logPath(id));
+    } else await writeFile(this.logPath(id), `${JSON.stringify(line)}\n`, { flag: "a" });
+    return seq;
+  }
+
+  /**
+   * The collection's sync token now. Changes made by other programs (straight to the files)
+   * aren't in the log: they are noticed by the ctag, and tokens from before them are then
+   * invalid (clients sync from the start).
+   */
+  async syncToken(id: string): Promise<string> {
+    return this.serial(id, async () => {
+      const log = await this.readLog(id);
+      const last = log.at(-1);
+      const ctag = (await this.info(id)).ctag;
+      if (!last || last.ctag !== ctag) return String(await this.logChange(id, undefined, false));
+      return String(last.seq);
+    });
+  }
+
+  /**
+   * What changed since a token: item names written (still there) and deleted. Throws 403 for a
+   * token that can't be answered (unknown, too old, or before a change made elsewhere).
+   */
+  async changesSince(
+    id: string,
+    token: string,
+  ): Promise<{ token: string; changed: string[]; deleted: string[] }> {
+    const now = await this.syncToken(id);
+    const from = Number(token);
+    const log = await this.readLog(id);
+    const first = log[0]?.seq ?? 1;
+    if (!Number.isSafeInteger(from) || from < first - 1 || from > Number(now))
+      throw new CollectionError("that sync token isn't known", 403);
+    const after = log.filter((l) => l.seq > from);
+    if (after.some((l) => l.full)) throw new CollectionError("that sync token isn't known", 403);
+    const latest = new Map<string, boolean>();
+    for (const l of after) if (l.name) latest.set(l.name, !!l.deleted);
+    return {
+      token: now,
+      changed: [...latest].filter(([, d]) => !d).map(([n]) => n),
+      deleted: [...latest].filter(([, d]) => d).map(([n]) => n),
+    };
   }
 }
 

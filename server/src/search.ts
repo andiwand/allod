@@ -95,7 +95,16 @@ export interface SearchResults {
 }
 
 /** Each app's search, a few of its best, side by side; an app that fails is left out. */
-export async function searchAll(ctx: Context, user: User, q: string): Promise<SearchResults> {
+/**
+ * Everything a user may read that matches. `identity`: the key the server holds for the session,
+ * which opens encrypted mail.
+ */
+export async function searchAll(
+  ctx: Context,
+  user: User,
+  q: string,
+  identity?: string,
+): Promise<SearchResults> {
   const libs = ctx.state.librariesFor(user.id);
   const out: SearchResults = {
     q,
@@ -141,7 +150,8 @@ export async function searchAll(ctx: Context, user: User, q: string): Promise<Se
       tasks.push(
         (async () => {
           const mail = await ctx.mailLibrary(lib);
-          const hits = mail.search(q, { limit: 8 });
+          const view = identity ? await mail.unlock(identity) : undefined;
+          const hits = mail.search(q, { limit: 8 }, view);
           if (hits.length) out.mail.push({ library, hits });
         })(),
       );
@@ -149,7 +159,7 @@ export async function searchAll(ctx: Context, user: User, q: string): Promise<Se
       tasks.push(
         (async () => {
           const archive = await ctx.messageLibrary(lib);
-          const hits = await archive.search(q, 8);
+          const hits = await archive.search(q, 8, identity);
           if (hits.length) out.messages.push({ library, hits });
         })(),
       );
@@ -212,7 +222,12 @@ export async function searchAll(ctx: Context, user: User, q: string): Promise<Se
   return out;
 }
 
-export function searchRoutes(router: Router, ctx: Context, userOf: (req: Request) => User): void {
+export function searchRoutes(
+  router: Router,
+  ctx: Context,
+  userOf: (req: Request) => User,
+  sessionOf: (req: Request) => string | undefined = () => undefined,
+): void {
   router.get("/api/search", async (req) => {
     const q = (req.query.get("q") ?? "").trim().slice(0, 200);
     if (!q)
@@ -226,6 +241,7 @@ export function searchRoutes(router: Router, ctx: Context, userOf: (req: Request
         calendar: [],
         contacts: [],
       };
-    return searchAll(ctx, userOf(req), q);
+    const user = userOf(req);
+    return searchAll(ctx, user, q, ctx.keys.sessionIdentity(user, sessionOf(req)));
   });
 }

@@ -12,7 +12,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { DocumentError, isDocument } from "@allod/documents-server";
 import { BIN_DAYS, type Entry, FileBin, FileSpaceError, nameLine } from "@allod/files-server";
-import type { Message } from "@allod/messages-server";
+import { type Message, MessagesLocked } from "@allod/messages-server";
 import type { GalleryItem } from "@allod/photos-server";
 import { encryptBytes, type NameLine, openName, sealName } from "@allod/seal";
 import {
@@ -36,12 +36,14 @@ import {
 import { detect, detectNames, type Finding } from "./detect.ts";
 import {
   crumbsOf,
+  ensureRecipients,
   filesEncryptionRoutes,
   folderEncryption,
   sealArrival,
 } from "./files-encryption.ts";
 import { groupwareRoutes } from "./groupware.ts";
 import {
+  contentType,
   HttpError,
   intParam,
   limitParam,
@@ -57,8 +59,9 @@ import { mailRoutes } from "./mail.ts";
 import { notesRoutes } from "./notes.ts";
 import { photosEncryptionRoutes } from "./photos-encryption.ts";
 import { searchRoutes } from "./search.ts";
+import { shareRoutes } from "./shares.ts";
 import { sharingRoutes } from "./sharing.ts";
-import { type App, type Role, StateError, type User, verifyPassword } from "./state.ts";
+import { type App, type Job, type Role, StateError, type User, verifyPassword } from "./state.ts";
 import { BROWSER_IMAGE, previewTools, thumbnail } from "./thumbs.ts";
 import { diskSpace } from "./usage.ts";
 import { offerZip, uniqueNames, type ZipEntry, zipName, zipRoutes } from "./zip.ts";
@@ -260,9 +263,10 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   appPasswordRoutes(router, ctx, userOf);
   keyRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
-  mailRoutes(router, ctx, userOf);
+  mailRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
+  shareRoutes(router, ctx, userOf);
   zipRoutes(router, userOf);
-  searchRoutes(router, ctx, userOf);
+  searchRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
   notesRoutes(router, ctx, userOf);
   groupwareRoutes(router, ctx, userOf);
   sharingRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
@@ -598,6 +602,17 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   const messages = async (req: Request, write = false) =>
     ctx.messageLibrary(ctx.access(userOf(req), libraryId(req), write));
+  /** The key the server holds for the session, which opens encrypted chats. */
+  const chatKey = (req: Request) => ctx.keys.sessionIdentity(userOf(req), auth.get(req)?.session);
+  /** An encrypted chat and no key: 423, so the app can ask to unlock. */
+  const chatsOpen = async <T>(work: () => Promise<T>): Promise<T> => {
+    try {
+      return await work();
+    } catch (error) {
+      if (error instanceof MessagesLocked) throw new HttpError(423, error.message);
+      throw error;
+    }
+  };
   /** A chat's folder, checked to be one: the library's own check, then that it is there. */
   const chatDir = async (archive: Awaited<ReturnType<typeof messages>>, folder: unknown) => {
     let dir: string;
@@ -614,7 +629,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   router.get("/api/messages/:id/chats", async (req) => {
     const archive = await messages(req);
-    const chats = await archive.chats();
+    const chats = await archive.chats(chatKey(req));
     return { chats, conversations: await archive.conversations(chats) };
   });
 
@@ -632,8 +647,9 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     if (after) options.after = after;
     if (around) options.around = around;
     try {
-      return await archive.blend(folders, options);
-    } catch {
+      return await archive.blend(folders, options, chatKey(req));
+    } catch (error) {
+      if (error instanceof MessagesLocked) throw new HttpError(423, error.message);
       throw new HttpError(404, "no such chat");
     }
   });
@@ -661,8 +677,9 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const folder = req.query.get("folder") ?? "";
     let all: Message[];
     try {
-      all = await archive.chatMessages(folder);
-    } catch {
+      all = await archive.chatMessages(folder, chatKey(req));
+    } catch (error) {
+      if (error instanceof MessagesLocked) throw new HttpError(423, error.message);
       throw new HttpError(404, "no such chat");
     }
     // Pages from the end: before = index of the first message the client has.
@@ -693,7 +710,9 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const archive = await messages(req, true);
     const body = await readJson<{ folder?: string; ids?: string[] }>(req);
     await chatDir(archive, body.folder);
-    const deleted = await archive.deleteMessages(String(body.folder), strings(body.ids));
+    const deleted = await chatsOpen(() =>
+      archive.deleteMessages(String(body.folder), strings(body.ids), chatKey(req)),
+    );
     ctx.usage.invalidate();
     return { deleted };
   });
@@ -709,7 +728,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   router.get("/api/messages/:id/search", async (req) => {
     const archive = await messages(req);
-    return { hits: await archive.search(req.query.get("q") ?? "", 100) };
+    return { hits: await archive.search(req.query.get("q") ?? "", 100, chatKey(req)) };
   });
 
   router.get("/api/messages/:id/media", async (req) => {
@@ -718,8 +737,98 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     if (!file.startsWith("media/") || file.includes("..") || file.includes("\0")) {
       throw new HttpError(400, "not a media file");
     }
-    const dir = await chatDir(archive, req.query.get("folder"));
+    const folder = req.query.get("folder") ?? "";
+    const dir = await chatDir(archive, folder);
+    if (file.endsWith(".age")) {
+      // An encrypted chat's media: decrypted on the way, with the session's key.
+      const identity = serverKey(ctx, userOf(req), auth.get(req)?.session);
+      const all = await chatsOpen(() => archive.chatMessages(folder, identity));
+      const a = all.flatMap((m) => m.attachments ?? []).find((x) => x.file === file);
+      if (!a) throw new HttpError(404, "no such media");
+      const name = a.name ?? basename(file);
+      await sendDecrypted(req, join(dir, file), identity, {
+        name,
+        type: contentType(name),
+        download: req.query.get("download") === "1",
+      });
+      return;
+    }
     await sendFile(req, join(dir, file), { cache: "private, max-age=86400", untrusted: true });
+  });
+
+  /**
+   * The media of chats (a conversation) as one zip, under the names they came with, at the time
+   * of their message. Encrypted chats' media decrypted on the way (with the session's key).
+   */
+  router.post("/api/messages/:id/zip", async (req) => {
+    const user = userOf(req);
+    const archive = await messages(req);
+    const body = await readJson<{ folders?: unknown[]; name?: string }>(req);
+    const folders = strings(body.folders).slice(0, 50);
+    if (!folders.length) throw new HttpError(400, "which chats?");
+    const identity = chatKey(req);
+    const unique = uniqueNames();
+    const seen = new Set<string>();
+    const entries: ZipEntry[] = [];
+    for (const folder of folders) {
+      const dir = await chatDir(archive, folder);
+      const all = await chatsOpen(() => archive.chatMessages(folder, identity));
+      for (const m of all) {
+        for (const a of m.attachments ?? []) {
+          const file = join(dir, a.file);
+          if (seen.has(file) || !a.file.startsWith("media/") || a.file.includes("..")) continue;
+          seen.add(file);
+          const name = unique(a.name ?? basename(a.file));
+          const modified = new Date(m.time);
+          if (a.file.endsWith(".age") && identity)
+            entries.push({ name, modified, stream: () => decryptedStream(file, identity) });
+          else if (!a.file.endsWith(".age")) entries.push({ name, modified, file });
+        }
+      }
+    }
+    if (!entries.length) throw new HttpError(404, "these chats have no media");
+    return offerZip(user, zipName(String(body.name ?? "") || "Chat media"), async function* () {
+      yield* entries;
+    });
+  });
+
+  /** Whether the archive encrypts what comes in, for whom, and how many chats are encrypted. */
+  router.get("/api/messages/:id/encryption", async (req) => {
+    const lib = ctx.access(userOf(req), libraryId(req));
+    const archive = await messages(req);
+    return {
+      everything: archive.encrypts,
+      recipients: await archive.recipients(),
+      ...(await archive.sealedCount()),
+      open: !!chatKey(req),
+      writable: lib.role !== "read",
+      job:
+        ctx.state
+          .jobs({ limit: 50 })
+          .find(
+            (j) =>
+              j.kind === "encrypt-messages" &&
+              j.libraryId === lib.id &&
+              (j.status === "queued" || j.status === "running"),
+          ) ?? null,
+    };
+  });
+
+  /** Turns "encrypt what comes in" on (and encrypts the plain chats, as a job) or off. */
+  router.post("/api/messages/:id/encryption", async (req) => {
+    const user = userOf(req);
+    const lib = ctx.access(user, libraryId(req), true);
+    const archive = await messages(req, true);
+    const body = await readJson<{ everything?: boolean }>(req);
+    let job: Job | undefined;
+    if (body.everything === true) {
+      const owner = lib.ownerId === null ? undefined : ctx.state.userById(lib.ownerId);
+      await ensureRecipients(ctx, user, { root: archive.root, adopt: async () => {} }, owner);
+      await archive.setEncryption(true);
+      if ((await archive.sealedCount()).plain > 0)
+        job = ctx.queueJob("encrypt-messages", user.id, lib.id);
+    } else if (body.everything === false) await archive.setEncryption(false);
+    return { everything: archive.encrypts, job: job ?? null };
   });
 
   // ---------- files ----------

@@ -5,6 +5,7 @@ import {
   bytes,
   colorFor,
   Dialog,
+  downloadZip,
   formatDay,
   formatShortDay,
   formatTime,
@@ -375,6 +376,7 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
   {/if}
   {#snippet actions()}
     {#if canWrite}<button class="btn ghost danger-text" onclick={() => { showSources = false; confirmDelete = true; }}><Icon name="trash" size={16} /> Delete…</button>{/if}
+    <button class="btn ghost" onclick={() => downloadZip(`/api/messages/${library}/zip`, { folders: sources.map((s) => s.folder), name: title }).catch((e: Error) => (error = e.message))} title="Every picture, video and voice note of this chat, as one zip"><Icon name="download" size={16} /> Media as a zip</button>
     <button class="btn" onclick={() => (showSources = false)}>Done</button>
   {/snippet}
 </Dialog>

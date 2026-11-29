@@ -89,6 +89,51 @@ export interface AppPassword {
 
 const now = () => new Date().toISOString();
 
+/** What a share link shows: a file or folder of Files, or an album of Photos. */
+export type ShareKind = "files" | "album";
+
+export interface Share {
+  id: number;
+  userId: number;
+  libraryId: number;
+  kind: ShareKind;
+  path: string;
+  title: string;
+  /** A password must be given to open it (its hash is kept, never sent). */
+  hasPassword: boolean;
+  passwordHash: string | null;
+  createdAt: string;
+  expiresAt: string | null;
+  views: number;
+}
+
+interface ShareRow {
+  id: number;
+  user_id: number;
+  library_id: number;
+  kind: string;
+  path: string;
+  title: string;
+  password_hash: string | null;
+  created_at: string;
+  expires_at: string | null;
+  views: number;
+}
+
+const shareOf = (r: ShareRow): Share => ({
+  id: r.id,
+  userId: r.user_id,
+  libraryId: r.library_id,
+  kind: r.kind === "album" ? "album" : "files",
+  path: r.path,
+  title: r.title,
+  hasPassword: r.password_hash !== null,
+  passwordHash: r.password_hash,
+  createdAt: r.created_at,
+  expiresAt: r.expires_at,
+  views: r.views,
+});
+
 const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 
 export async function hashPassword(password: string): Promise<string> {
@@ -300,6 +345,19 @@ export class State {
         hash TEXT NOT NULL UNIQUE,
         created_at TEXT NOT NULL,
         last_used_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS share_links (
+        id INTEGER PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        path TEXT NOT NULL,
+        title TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE,
+        password_hash TEXT,
+        created_at TEXT NOT NULL,
+        expires_at TEXT,
+        views INTEGER NOT NULL DEFAULT 0
       );
     `);
   }
@@ -647,6 +705,77 @@ export class State {
         value === null || typeof value === "string" ? value : JSON.stringify(value ?? null);
       this.db.prepare(`UPDATE jobs SET ${column} = ? WHERE id = ?`).run(stored, id);
     }
+  }
+
+  // ---------- share links (see shares.ts) ----------
+
+  /** Stores a share link by its token's hash; the token is shown once (in its address). */
+  createShare(input: {
+    userId: number;
+    libraryId: number;
+    kind: ShareKind;
+    path: string;
+    title: string;
+    token: string;
+    passwordHash?: string;
+    expiresAt?: string;
+  }): Share {
+    const r = this.db
+      .prepare(
+        `INSERT INTO share_links (user_id, library_id, kind, path, title, token_hash, password_hash, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        input.userId,
+        input.libraryId,
+        input.kind,
+        input.path,
+        input.title,
+        sha256(input.token),
+        input.passwordHash ?? null,
+        now(),
+        input.expiresAt ?? null,
+      );
+    return this.shareById(Number(r.lastInsertRowid)) as Share;
+  }
+
+  private shareById(id: number): Share | undefined {
+    const r = this.db.prepare("SELECT * FROM share_links WHERE id = ?").get(id) as
+      | ShareRow
+      | undefined;
+    return r ? shareOf(r) : undefined;
+  }
+
+  /** A user's share links, newest first. */
+  shares(userId: number): Share[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM share_links WHERE user_id = ? ORDER BY id DESC")
+        .all(userId) as unknown as ShareRow[]
+    ).map(shareOf);
+  }
+
+  /** The link a token opens, if it is there and hasn't run out. */
+  shareByToken(token: string): Share | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM share_links WHERE token_hash = ?")
+      .get(sha256(token)) as ShareRow | undefined;
+    if (!r) return undefined;
+    if (r.expires_at && Date.parse(r.expires_at) <= Date.now()) return undefined;
+    return shareOf(r);
+  }
+
+  /** Counts one opening of a link. */
+  noteShareView(id: number): void {
+    this.db.prepare("UPDATE share_links SET views = views + 1 WHERE id = ?").run(id);
+  }
+
+  /** Ends a link of the user's; false if there is no such one. */
+  deleteShare(userId: number, id: number): boolean {
+    return (
+      this.db.prepare("DELETE FROM share_links WHERE id = ? AND user_id = ?").run(id, userId)
+        .changes > 0
+    );
   }
 
   // ---------- app passwords (WebDAV and other apps that keep a password on the device) ----------

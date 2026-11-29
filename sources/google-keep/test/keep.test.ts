@@ -56,7 +56,7 @@ afterEach(() => rm(work, { recursive: true, force: true }));
 
 it("imports notes, lists, colours, labels and attachments; the bin stays out", async () => {
   expect(await hasKeep([takeout])).toBe(true);
-  expect(await hasKeep([work + "/nothing"])).toBe(false);
+  expect(await hasKeep([`${work}/nothing`])).toBe(false);
   const s = await importKeep(notes, [takeout]);
   expect(s).toMatchObject({ notes: 2, attachments: 1, trashed: 1, known: 0 });
   const list = await notes.list();

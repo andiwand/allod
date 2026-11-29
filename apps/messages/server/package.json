@@ -8,6 +8,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@allod/seal": "workspace:*",
     "luxon": "^3.7.0",
     "smol-toml": "^1.4.0"
   },

@@ -1,15 +1,34 @@
 // `allod seal open`: a plain copy of a folder with encrypted things in it, without the app: an
 // encrypted file is decrypted under its own name, an encrypted folder made under its own name,
-// encrypted photos (a Photos library's encrypted/) written under the names they came with, and
-// plain files copied as they are. The original is not changed. See spec/encryption.md.
+// encrypted photos (a Photos library's encrypted/) written under the names they came with,
+// encrypted mail decrypted under its own name (a Maildir stays a Maildir), an encrypted chat
+// written as a plain chat folder again (chat.toml, messages.jsonl, media/), and plain files
+// copied as they are. The original is not changed. See spec/encryption.md.
 
 import { createReadStream, createWriteStream } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, stat, utimes } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { copyFile, mkdir, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { isSealedChat, type Message, openSealedChat } from "@allod/messages-server";
 import { decryptBytes, decryptStream, KEYS_DIR, openName } from "@allod/seal";
 import { EntryKeys, encryptedNameOf, readNames } from "@allod/seal/node";
+import { stringify } from "smol-toml";
+
+const AGE_MAGIC = Buffer.from("age-encryption.org/v1\n");
+
+/** True if a file is an age file (an encrypted mail keeps its Maildir name). */
+async function isAgeFile(path: string): Promise<boolean> {
+  const { open } = await import("node:fs/promises");
+  const h = await open(path, "r");
+  try {
+    const buf = Buffer.alloc(AGE_MAGIC.length);
+    const { bytesRead } = await h.read(buf, 0, buf.length, 0);
+    return bytesRead === buf.length && buf.equals(AGE_MAGIC);
+  } finally {
+    await h.close();
+  }
+}
 
 export interface OpenSummary {
   decrypted: number;
@@ -67,6 +86,9 @@ export async function openSealedTree(
   identity: string,
   onFile: (path: string) => void = () => {},
 ): Promise<OpenSummary> {
+  const inside = relative(resolve(from), resolve(to));
+  if (!inside || (!inside.startsWith("..") && !isAbsolute(inside)))
+    throw new Error("the new folder can't be the folder opened, or inside it");
   const summary: OpenSummary = { decrypted: 0, copied: 0, failed: [] };
   const place = await placeOf(from);
   const keys = place ? new EntryKeys(place, identity) : undefined;
@@ -124,10 +146,64 @@ export async function openSealedTree(
           }
           continue;
         }
-        if (e.isDirectory()) {
+        if (e.isDirectory() && (await isSealedChat(abs))) {
+          // An encrypted chat: a plain chat folder again, under its title.
+          const chat = await openSealedChat(abs, identity);
+          const target = unique(out, chat.info.title || e.name);
+          await mkdir(join(target, "media"), { recursive: true });
+          const media = uniqueIn();
+          const messages: Message[] = [];
+          const done = new Map<string, string>();
+          for (const m of chat.messages) {
+            const attachments = [];
+            for (const a of m.attachments ?? []) {
+              let file = done.get(a.file);
+              if (!file) {
+                const path = media(
+                  join(target, "media"),
+                  a.name || a.file.split("/").at(-1) || "file",
+                );
+                await decryptTo(join(abs, a.file), path, identity);
+                file = `media/${path.split(/[\\/]/).at(-1)}`;
+                done.set(a.file, file);
+                summary.decrypted++;
+                onFile(path);
+              }
+              const { name: _name, ...rest } = a;
+              attachments.push({ ...rest, file });
+            }
+            messages.push(attachments.length ? { ...m, attachments } : m);
+          }
+          const { me, ...info } = chat.info;
+          await writeFile(
+            join(target, "chat.toml"),
+            `${stringify({
+              ...Object.fromEntries(
+                Object.entries(info).filter(
+                  ([k, v]) => v !== undefined && k !== "source" && k !== "imported",
+                ),
+              ),
+              ...(me ? { me } : {}),
+            })}\n`,
+          );
+          await writeFile(
+            join(target, "messages.jsonl"),
+            messages.map((m) => `${JSON.stringify(m)}\n`).join(""),
+          );
+          summary.decrypted++;
+          onFile(join(target, "messages.jsonl"));
+        } else if (e.isDirectory()) {
           const target = unique(out, e.name);
           await mkdir(target, { recursive: true });
           await walk(abs, target);
+        } else if (e.isFile() && !form && (await isAgeFile(abs))) {
+          // Encrypted mail (or another age file of the user's): decrypted under its name.
+          const target = unique(out, e.name);
+          await decryptTo(abs, target, identity);
+          const info = await stat(abs);
+          await utimes(target, info.atime, info.mtime).catch(() => {});
+          summary.decrypted++;
+          onFile(target);
         } else if (e.isFile()) {
           const target = unique(out, e.name);
           await copyFile(abs, target);

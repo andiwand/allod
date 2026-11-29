@@ -1,5 +1,20 @@
 <script lang="ts">
-import { Avatar, count, del, Empty, formatWhen, get, Icon, type Library, qs } from "@allod/web-ui";
+import {
+  Avatar,
+  count,
+  Dialog,
+  del,
+  Empty,
+  formatWhen,
+  get,
+  Icon,
+  type Library,
+  post,
+  qs,
+  requireUnlock,
+  seal,
+  setSealMode,
+} from "@allod/web-ui";
 import { untrack } from "svelte";
 import ChatView from "./ChatView.svelte";
 import { type ChatSummary, type Conversation, type SearchHit, service } from "./services.ts";
@@ -56,6 +71,76 @@ $effect(() => {
   chats = undefined;
   conversations = [];
   untrack(refresh);
+});
+
+// ---------- encryption (see "Encryption" in spec/messages.md) ----------
+
+interface Encryption {
+  everything: boolean;
+  encrypted: number;
+  plain: number;
+  open: boolean;
+  writable: boolean;
+  job: { status: string; progress: { done?: number; total?: number } | null } | null;
+}
+let encryption: Encryption | undefined = $state();
+let encryptionOpen = $state(false);
+let encryptionError = $state("");
+const locked = $derived((chats ?? []).filter((c) => c.locked).length);
+
+async function loadEncryption() {
+  const id = library.id;
+  const r = await get<Encryption>(`/api/messages/${id}/encryption`);
+  if (id === library.id) encryption = r;
+}
+async function setEncrypt(on: boolean) {
+  encryptionError = "";
+  try {
+    await post(`/api/messages/${library.id}/encryption`, { everything: on });
+    await loadEncryption();
+  } catch (e) {
+    encryptionError = (e as Error).message;
+  }
+}
+/** Encrypted chats are read on the server: unlock there. */
+async function openEncrypted() {
+  try {
+    if (seal.locked) {
+      const was = seal.mode;
+      seal.mode = "server";
+      if (!(await requireUnlock())) {
+        seal.mode = was;
+        return;
+      }
+    }
+    if (seal.mode !== "server" || !seal.serverSession) await setSealMode("server");
+    await refresh();
+  } catch (e) {
+    error = (e as Error).message;
+  }
+}
+$effect(() => {
+  void seal.locked;
+  void seal.mode;
+  void seal.serverSession;
+  void library.id;
+  untrack(() => {
+    loadEncryption().catch(() => {});
+    if (chats !== undefined) refresh();
+  });
+});
+$effect(() => {
+  const j = encryption?.job;
+  if (!j || (j.status !== "queued" && j.status !== "running")) return;
+  const t = setInterval(() => {
+    loadEncryption()
+      .then(() => {
+        const now = encryption?.job;
+        if (!now || (now.status !== "queued" && now.status !== "running")) refresh();
+      })
+      .catch(() => {});
+  }, 2000);
+  return () => clearInterval(t);
 });
 
 $effect(() => {
@@ -189,6 +274,13 @@ async function deleteConversation(sources: ChatSummary[]) {
     <div class="items">
       {#if error}<p class="error-box">{error}</p>{/if}
       {#if searchError}<p class="error-box">{searchError}</p>{/if}
+      {#if locked && !hits}
+        <div class="sealed-note">
+          <Icon name="lock" size={18} />
+          <span>{count(locked)} encrypted {locked === 1 ? "chat" : "chats"}: they are read on the server, while it holds your key.</span>
+          {#if seal.setUp}<button class="btn small" onclick={openEncrypted}>Unlock</button>{/if}
+        </div>
+      {/if}
       {#if hits}
         <p class="meta" aria-live="polite">{searching ? "Searching…" : hits.length === 0 ? "No messages found" : `${count(hits.length)}${hits.length === 100 ? "+" : ""} ${hits.length === 1 ? "message" : "messages"}`}</p>
         {#each hits as h (h.folder + h.message.id)}
@@ -205,6 +297,15 @@ async function deleteConversation(sources: ChatSummary[]) {
       {:else}
         {#each entries as c (c.key)}
           {@const last = lastOf(c.sources)}
+          {#if c.sources.every((s) => s.locked)}
+            <button class="item" onclick={openEncrypted}>
+              <span class="av-wrap"><span class="lock-av"><Icon name="lock" size={18} /></span></span>
+              <span class="body">
+                <span class="top"><strong>Encrypted chat</strong></span>
+                <span class="snippet">{count(c.sources[0]?.count ?? 0)} messages · unlock to read</span>
+              </span>
+            </button>
+          {:else}
           <button class="item" class:active={c.chats.includes(openChats[0] ?? "")} onclick={() => show(c.chats)}>
             <span class="av-wrap">
               <Avatar name={c.title} size={44} />
@@ -213,10 +314,11 @@ async function deleteConversation(sources: ChatSummary[]) {
               </span>
             </span>
             <span class="body">
-              <span class="top"><strong>{c.title}</strong>{#if last?.last}<time>{formatWhen(last.last.time)}</time>{/if}</span>
+              <span class="top"><strong>{c.title}</strong>{#if c.sources.some((s) => s.encrypted)}<span class="lk" title="Kept encrypted"><Icon name="lock" size={12} /></span>{/if}{#if last?.last}<time>{formatWhen(last.last.time)}</time>{/if}</span>
               <span class="snippet">{snippet(last)}</span>
             </span>
           </button>
+          {/if}
         {/each}
       {/if}
     </div>
@@ -243,14 +345,54 @@ async function deleteConversation(sources: ChatSummary[]) {
           {#if library.role !== "read"}<button class="btn" onclick={() => navigate(`/import?app=messages&library=${library.id}`)}><Icon name="import" size={18} /> Import chats</button>{/if}
         {/snippet}
       </Empty>
+      {#if seal.setUp && library.role !== "read"}
+        <p class="center"><button class="btn quiet small" onclick={() => (encryptionOpen = true)}><Icon name="lock" size={16} /> {encryption?.everything ? "Encryption is on" : "Encryption"}</button></p>
+      {/if}
     {:else}
       <div class="pick">
         <img src="/brand/apps/messages.svg" alt="" width="64" height="64" />
         <p>{chats ? `${count(chats.length)} chats` : ""}<br />Pick one, or search them all.</p>
+        {#if (seal.setUp || encryption?.everything) && library.role !== "read"}
+          <button class="btn quiet small" onclick={() => (encryptionOpen = true)}><Icon name="lock" size={16} /> {encryption?.everything ? "Encryption is on" : "Encryption"}</button>
+        {/if}
       </div>
     {/if}
   </main>
 </div>
+
+<Dialog bind:open={encryptionOpen} title="Encryption" width={500}>
+  {#if encryption}
+    {@const e = encryption}
+    <div class="enc">
+      <p>
+        With encryption on, every chat is kept encrypted for your key: its messages, its media, its name. Imports still
+        work while you are away (encrypting needs no key); reading needs your key on the server, while you are unlocked
+        with “decrypt on the server”.
+      </p>
+      <p class="muted">
+        The server sees a chat while it imports it, as before. Without your key it knows only how many chats there are,
+        on which services, and how many messages each has. Each chat's folder is named by a code; reading it without
+        Allod needs <code>allod seal open</code>.
+      </p>
+      <p><strong>{count(e.encrypted)}</strong> encrypted{#if e.plain}, <strong>{count(e.plain)}</strong> not{/if}.</p>
+      {#if e.job && (e.job.status === "queued" || e.job.status === "running")}
+        <p class="busy">Encrypting{#if e.job.progress?.total} · {e.job.progress.done ?? 0} of {e.job.progress.total}{/if}…</p>
+      {/if}
+      {#if encryptionError}<p class="error-box">{encryptionError}</p>{/if}
+    </div>
+  {/if}
+  {#snippet actions()}
+    <span class="grow"></span>
+    <button class="btn ghost" onclick={() => (encryptionOpen = false)}>Close</button>
+    {#if encryption?.writable}
+      {#if encryption.everything}
+        <button class="btn ghost" onclick={() => setEncrypt(false)} title="What is encrypted stays encrypted">Stop encrypting new chats</button>
+      {:else}
+        <button class="btn" onclick={() => setEncrypt(true)} disabled={!seal.setUp}>Encrypt all chats</button>
+      {/if}
+    {/if}
+  {/snippet}
+</Dialog>
 
 <style>
   .messages {
@@ -453,5 +595,44 @@ async function deleteConversation(sources: ChatSummary[]) {
     .messages:not(.has-chat) .pane {
       display: none;
     }
+  }
+  .sealed-note {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 8px 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .sealed-note span {
+    flex: 1;
+  }
+  .lock-av {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: var(--hover);
+    color: var(--muted);
+  }
+  .lk {
+    color: var(--muted);
+    display: inline-flex;
+    margin-left: 4px;
+  }
+  .enc p {
+    margin: 0 0 10px;
+    line-height: 1.5;
+  }
+  .enc .busy {
+    color: var(--accent);
+  }
+  .center {
+    text-align: center;
   }
 </style>

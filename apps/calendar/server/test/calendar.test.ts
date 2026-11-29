@@ -125,3 +125,27 @@ it("makes and changes events, keeping what it doesn't know, one writer at a time
   await cal.delete(id, changed.name, changed.etag);
   expect((await cal.occurrences("2024-06-01T00:00:00Z", "2024-07-01T00:00:00Z")).length).toBe(0);
 });
+
+it("keeps tasks: made, done and undone, due dates, open ones first", async () => {
+  const [first] = await cal.calendars();
+  const id = first?.id as string;
+  const a = await cal.saveTask(id, { summary: "Pay rent", due: "2024-06-01" });
+  await cal.saveTask(id, { summary: "Call plumber" });
+  let tasks = await cal.tasks();
+  expect(tasks.map((t) => [t.summary, t.due, t.completed])).toEqual([
+    ["Pay rent", "2024-06-01", false],
+    ["Call plumber", undefined, false],
+  ]);
+  const done = await cal.saveTask(id, { summary: "Pay rent", completed: true }, a);
+  tasks = await cal.tasks();
+  expect(tasks.map((t) => [t.summary, t.completed])).toEqual([
+    ["Call plumber", false],
+    ["Pay rent", true],
+  ]);
+  const text = await readFile(join(root, "calendar", id, a.name), "utf8");
+  expect(text).toContain("STATUS:COMPLETED");
+  await cal.saveTask(id, { summary: "Pay rent", completed: false }, done);
+  expect((await cal.tasks()).every((t) => !t.completed)).toBe(true);
+  // Tasks aren't events.
+  expect(await cal.occurrences("2024-01-01T00:00:00Z", "2025-01-01T00:00:00Z")).toEqual([]);
+});

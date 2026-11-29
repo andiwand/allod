@@ -49,6 +49,7 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 - Or an existing folder read in place (`allod photos scan`): its folders are albums, imports go
   to `Imports/`, deleting only hides unless allowed.
 - No false dates: undated photos wait in `undated/`; received media goes to `received/`.
+- Changes one at a time per library (imports, a folder read, edits in the app, tagging).
 - Deleting is for good, with fingerprints in `deleted.jsonl`.
 - Better copies win over re-encodes, also in older libraries.
 - Stacks for versions of one picture (black and white edits stacked on their own).
@@ -85,17 +86,22 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 - Upload files and folders by drop, new folder, rename, move (also by drag), delete, download,
   previews; the same folders over WebDAV.
 - A bin per place: deleting moves there (Undo, restore, empty), 30 days, also for WebDAV.
-- Downloads of several things as one zip (Files, Photos, a message's attachments), streamed.
+- Downloads of several things as one zip (Files, Photos, a message's attachments, a chat's
+  media), streamed.
+- Share links to a file, a folder or an album, for anyone who has one: read only, an end date
+  and a password if wanted, taken back at once ([spec/sharing.md](spec/sharing.md)).
 
 **Notes** ([spec/notes.md](spec/notes.md))
-- Markdown with front matter, notebooks as folders, attachments next to the note; one writer
-  at a time; Google Keep import; cards, checklists, colours, labels, archive, bin.
+- Markdown with front matter, notebooks as folders, attachments next to the note; Google Keep
+  import; cards, checklists, colours, labels, archive, bin.
+- Several people on one note: changes made at once merged line by line, who else has it open,
+  changes shown as they are saved.
 
 **Calendar** ([spec/calendar.md](spec/calendar.md)) and **Contacts**
 ([spec/contacts.md](spec/contacts.md))
 - An `.ics` per event, a `.vcf` per contact, a folder per calendar or address book; CalDAV and
-  CardDAV for phones and Thunderbird; month view and agenda, contacts with cards; Takeout
-  import. Next: week and day views, tasks, invitations, sync tokens.
+  CardDAV for phones and Thunderbird, with sync tokens; month, week and day views, agenda,
+  tasks; invitations from Mail into the calendar; contacts with cards; Takeout import.
 
 **Search**
 - One search across the apps: photos by what is in them and albums by name, mail, messages,
@@ -117,7 +123,12 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
   photos, albums or everything as a job, encrypted albums, timeline merged while unlocked;
   photos added encrypted in the browser; tags and search by text while the server holds the
   key; copies found on the device.
-- Sharing with a library's people (everything encrypted again for them); `allod seal open`.
+- Mail and Messages: the archive encrypted (on arrival, and what is there as a job); read on
+  the server while it holds the key, with the full index made in its memory; outlines only
+  without it.
+- WebDAV backup apps see what they sent under its own names, for as long as it is there.
+- Sharing with a library's people (everything encrypted again for them); `allod seal open`
+  (also Mail and chats).
 
 **Server and web app**
 - Accounts with quotas, own and shared libraries with read/write members, admin pages.
@@ -133,7 +144,8 @@ Details in [README.md](README.md), [CHANGELOG.md](CHANGELOG.md) and the specs.
 - Drop-in detection of what was handed over.
 
 **Container**
-- One image (`ghcr.io/andiwand/allod`, amd64 and arm64), two volumes.
+- One image (`ghcr.io/andiwand/allod`, amd64 and arm64), two volumes; a small ffmpeg of its
+  own (video previews).
 - Runs as uid 1000, as your user (`PUID`/`PGID`), as root, or with a shared group (`UMASK`).
   See "Run the server with Docker" in the README.
 
@@ -153,10 +165,9 @@ Takeout), push sources and the browser extension (see "Sources" under Architectu
 
 ### Loose ends
 
-- A per-library write queue, so edits and scans can't race.
-- Share links.
-- A smaller ffmpeg in the image.
-- Messages deleted from a WhatsApp export can come back through a later backup.
+- Answering calendar invitations (needs sending mail).
+- Upload links (people without an account adding files to a folder).
+- Changes to a note shown letter by letter as they are typed.
 
 ## Search and AI
 
@@ -207,11 +218,8 @@ Search is part of every app; models make it better.
 
 Built; see "Encryption" under Done and [spec/encryption.md](spec/encryption.md). Open:
 
-- Mail and Messages: encrypted archives, accounts and chats; their search needs an index made
-  on the devices, or in the server's memory only while it holds the key.
+- Mail and Messages read in the browser (now on the server only); encrypting per account or chat.
 - Phone and desktop apps, which close the web app's weak spot (its code comes from the server).
-- WebDAV backup apps that compare names may upload again after the hour the server answers for
-  an encrypted arrival.
 
 ## Technology
 

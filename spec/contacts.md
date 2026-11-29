@@ -21,6 +21,11 @@ contacts/                      users/<name>/contacts, or a library an admin make
   `/dav/contacts/`; each address book is `/dav/contacts/<library>~<book>/`, with `getctag`.
 - Items: GET, PUT (`If-Match`, `If-None-Match: *`), DELETE; REPORT `addressbook-multiget` and
   `addressbook-query`; PROPFIND with depth 1 for etags.
+- Sync tokens (`sync-collection`), as for calendars (see "CalDAV" in
+  [`calendar.md`](calendar.md)): each address book keeps a change log, `.allod-sync.jsonl`.
+- A contact's picture is shown only when the card carries it (vCard 4 `data:` URI, vCard 3
+  base64); a picture at a web address isn't loaded, as it would tell its host when the card is
+  looked at.
 
 ## Web
 

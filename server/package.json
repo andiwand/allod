@@ -32,6 +32,7 @@
     "exiftool-vendored": "^39.4.0",
     "picocolors": "^1.1.0",
     "sharp": "^0.35.5",
+    "smol-toml": "^1.4.0",
     "yazl": "^3.3.0"
   },
   "devDependencies": {

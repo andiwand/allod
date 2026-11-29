@@ -8,6 +8,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@allod/seal": "workspace:*",
     "postal-mime": "^4.2.1",
     "smol-toml": "^1.4.0"
   }

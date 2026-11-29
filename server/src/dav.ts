@@ -703,11 +703,11 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
         const depth = depthOf(req);
         const just = await space.info(path).then(
           () => undefined,
-          () => ctx.arrival(space.root, path),
+          () => ctx.arrivals.get(space.root, path),
         );
         if (just) {
-          // Encrypted on arrival a moment ago (its name on disk is its id): a backup app that
-          // checks what it sent sees it.
+          // Encrypted on arrival (its name on disk is its id): a backup app that checks what it
+          // sent sees it under the name it sent.
           multistatus(req, [
             responseXml(
               {
@@ -730,21 +730,45 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
         if (self.dir) top.quota = await quotaOf(owner, space.root);
         const out = [responseXml(top, request)];
         if (self.dir && depth === "1") {
-          for (const e of await space.list(path))
+          // What backup apps sent here encrypted: under the names they sent, in place of the
+          // encrypted files those became.
+          const arrived = kind === "files" ? await ctx.arrivals.list(space.root, path) : [];
+          const shown = new Set(arrived.map((a) => a.file));
+          const listed = await space.list(path);
+          for (const e of listed) {
+            if (shown.has(path ? `${path}/${e.name}` : e.name)) continue;
             out.push(responseXml(resource(e, [...segments, e.name]), request));
+          }
+          const taken = new Set(listed.map((e) => e.name));
+          for (const a of arrived) {
+            if (taken.has(a.name)) continue;
+            out.push(
+              responseXml(
+                {
+                  href: hrefOf([...segments, a.name], false),
+                  name: a.name,
+                  dir: false,
+                  size: a.size,
+                  modified: a.modified,
+                  etag: a.etag,
+                  writable: space.writable,
+                },
+                request,
+              ),
+            );
+          }
         }
         multistatus(req, out);
         return;
       }
       case "GET":
       case "HEAD": {
-        const just =
-          method === "HEAD"
-            ? await space.info(path).then(
-                () => undefined,
-                () => ctx.arrival(space.root, path),
-              )
-            : undefined;
+        const just = await space.info(path).then(
+          () => undefined,
+          () => (kind === "files" ? ctx.arrivals.get(space.root, path) : undefined),
+        );
+        if (just && method === "GET")
+          throw new HttpError(403, "this file is kept encrypted; open it in Allod");
         if (just) {
           send(req, 200, "", {
             etag: just.etag,
@@ -772,7 +796,10 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
           throw new HttpError(400, "send the whole file; partial PUT isn't supported");
         const existing = await space.info(path).catch(notFound);
         if (existing?.dir) throw new HttpError(405, "this is a folder");
-        preconditions(req, existing ? etagOf(existing) : undefined);
+        // Sent again under a name that arrived encrypted: the new one takes its place.
+        const before =
+          existing || kind !== "files" ? undefined : await ctx.arrivals.get(space.root, path);
+        preconditions(req, existing ? etagOf(existing) : before?.etag);
         const left = await room(owner, existing?.size ?? 0);
         checkLength(req, left);
         const modified = modifiedHint(req);
@@ -795,13 +822,19 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
             content: counted(req.raw),
           });
           await space.adopt(sealed.path);
+          if (before) await space.remove(before.file).catch(() => {});
           changed();
           const etag = `"${sealed.id}"`;
-          ctx.arrived(space.root, path, {
-            size: sealed.size,
-            modified: modified ?? new Date(),
-            etag,
-          });
+          ctx.arrivals.note(
+            space.root,
+            path,
+            relative(space.root, sealed.path).split(sep).join("/"),
+            {
+              size: sealed.size,
+              modified: modified ?? new Date(),
+              etag,
+            },
+          );
           send(req, 201, "", { etag, ...(modified ? { "x-oc-mtime": "accepted" } : {}) });
           return;
         }
@@ -837,6 +870,19 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
       case "DELETE": {
         mustWrite();
         if (rel.length === 0) throw new HttpError(403, "a place itself can't be deleted");
+        const arrived = await space.info(path).then(
+          () => undefined,
+          () => (kind === "files" ? ctx.arrivals.get(space.root, path) : undefined),
+        );
+        if (arrived) {
+          // A file sent encrypted, deleted by the name it was sent under.
+          preconditions(req, arrived.etag);
+          await new FileBin(space).trash(arrived.file, user.username);
+          ctx.arrivals.forget(space.root, path);
+          changed();
+          send(req, 204);
+          return;
+        }
         const existing = await space.info(path);
         if (!existing.dir) preconditions(req, etagOf(existing));
         // Into the place's bin, as in Files.

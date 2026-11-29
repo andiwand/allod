@@ -45,6 +45,24 @@ beforeAll(async () => {
     ["\\Seen"],
   );
   imap.deliver(
+    "Invites",
+    mail({
+      id: "m4@x",
+      from: "Office <office@example.org>",
+      subject: "Invitation: Team lunch",
+      attachments: [
+        {
+          name: "invite.ics",
+          type: "text/calendar",
+          content: Buffer.from(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:lunch@example.net\r\nDTSTART:20240710T110000Z\r\nDTEND:20240710T120000Z\r\nSUMMARY:Team lunch\r\nORGANIZER:mailto:mara@example.net\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:anna@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+          ),
+        },
+      ],
+    }),
+    ["\\Seen"],
+  );
+  imap.deliver(
     "Sent",
     mail({
       id: "m3@x",
@@ -189,8 +207,12 @@ describe("mail", () => {
 
   it("lists folders, messages and threads", async () => {
     const f = await anna.call("GET", `/api/mail/${lib}/folders`);
-    expect(f.data.folders.map((x: { path: string }) => x.path)).toEqual(["INBOX", "Sent"]);
-    expect(f.data).toMatchObject({ total: 3, unread: 1 });
+    expect(f.data.folders.map((x: { path: string }) => x.path)).toEqual([
+      "INBOX",
+      "Sent",
+      "Invites",
+    ]);
+    expect(f.data).toMatchObject({ total: 4, unread: 1 }); // with the invitation in Invites
     const inbox = await anna.call(
       "GET",
       `/api/mail/${lib}/messages?account=anna%40example.org&folder=INBOX`,
@@ -299,7 +321,7 @@ describe("mail", () => {
         await anna.call("GET", `/api/mail/${lib}/search?q=${encodeURIComponent(s)}`)
       ).data.messages.map((m: { subject: string }) => m.subject);
     expect(await q("from:mara")).toEqual(["Lake photos"]);
-    expect(await q("has:attachment")).toEqual(["Lake photos"]);
+    expect((await q("has:attachment")).sort()).toEqual(["Invitation: Team lunch", "Lake photos"]);
     expect(await q("subject:lake in:sent")).toEqual(["Re: Lake photos"]);
     expect(await q("towels")).toEqual(["Lake photos"]);
   });
@@ -430,5 +452,113 @@ describe("mail", () => {
       (j: { kind: string }) => j.kind === "mail-sync",
     );
     expect(jobs.filter((j: { status: string }) => j.status === "done")).toHaveLength(2);
+  });
+});
+
+describe("invitations", () => {
+  it("adds an invitation a message carries to the calendar", async () => {
+    const found = await anna.call(
+      "GET",
+      `/api/mail/${lib}/search?q=${encodeURIComponent("Team lunch")}`,
+    );
+    const m = found.data.messages.find((x: { subject: string }) =>
+      x.subject.includes("Team lunch"),
+    );
+    expect(m).toBeDefined();
+    const notCal = await anna.call("POST", `/api/mail/${lib}/to-calendar`, { m: m.uid, part: 5 });
+    expect(notCal.status).toBe(404);
+    const added = await anna.call("POST", `/api/mail/${lib}/to-calendar`, { m: m.uid, part: 0 });
+    expect(added.status).toBe(200);
+    expect(added.data.added).toBe(1);
+    const events = await anna.call(
+      "GET",
+      `/api/calendar/${added.data.library}/events?from=2024-07-01T00:00:00Z&to=2024-08-01T00:00:00Z`,
+    );
+    expect(events.data.events.map((e: { summary: string }) => e.summary)).toEqual(["Team lunch"]);
+    // Again: updated, not doubled.
+    expect(
+      (await anna.call("POST", `/api/mail/${lib}/to-calendar`, { m: m.uid, part: 0 })).data.updated,
+    ).toBe(1);
+  });
+});
+
+describe("encrypted mail", () => {
+  it("encrypts the archive; with the key on the server it reads as before, without it shows only when", async () => {
+    const { keyPairFromWords, lockIdentity, newRecoveryWords } = await import("@allod/seal");
+    const pair = await keyPairFromWords(newRecoveryWords());
+    const locked = await lockIdentity(pair.identity, "a long passphrase", { workFactor: 10 });
+    await anna.call("PUT", "/api/keys", {
+      recipient: pair.recipient,
+      identity: Buffer.from(locked).toString("base64"),
+    });
+    const before = (await anna.call("GET", `/api/mail/${lib}/messages`)).data.messages.length;
+    expect(before).toBeGreaterThan(0);
+    // Bob may not change it.
+    expect(
+      (await bob.call("POST", `/api/mail/${lib}/encryption`, { everything: true })).status,
+    ).toBe(404);
+    const on = await anna.call("POST", `/api/mail/${lib}/encryption`, { everything: true });
+    expect(on.data.everything).toBe(true);
+    expect(on.data.job).toBeTruthy();
+    await server.context.idle();
+    const state = (await anna.call("GET", `/api/mail/${lib}/encryption`)).data;
+    expect(state).toMatchObject({ everything: true, plain: 0, encrypted: before, open: false });
+    expect(state.recipients).toEqual([pair.recipient]);
+
+    // Without the key: when, where, flags; nothing they say.
+    const shut = (await anna.call("GET", `/api/mail/${lib}/messages`)).data.messages;
+    expect(shut).toHaveLength(before);
+    expect(
+      shut.every((m: { locked?: boolean; subject: string }) => m.locked && m.subject === ""),
+    ).toBe(true);
+    expect((await anna.call("GET", `/api/mail/${lib}/search?q=towels`)).data.messages).toEqual([]);
+    expect((await anna.call("GET", `/api/mail/${lib}/message?m=${shut[0].uid}`)).status).toBe(423);
+    expect((await anna.call("GET", `/api/mail/${lib}/raw?m=${shut[0].uid}`)).status).toBe(423);
+    const root = join(work, "data", "users", "anna", "mail");
+    const { readdir } = await import("node:fs/promises");
+    for (const e of await readdir(root, { withFileTypes: true, recursive: true })) {
+      if (!e.isFile()) continue;
+      const text = (await readFile(join(e.parentPath, e.name))).toString("latin1");
+      expect(text.includes("Bring towels"), e.name).toBe(false);
+      expect(text.includes("Lake photos"), e.name).toBe(false);
+    }
+
+    // New mail is encrypted as it comes (a sync and an import add it this way).
+    const library = server.context.state.libraries().find((l) => l.id === lib);
+    const archive = await server.context.mailLibrary(library as NonNullable<typeof library>);
+    await archive.add(
+      "anna@example.org",
+      "INBOX",
+      mail({ id: "enc1@x", subject: "Encrypted lighthouse", text: "the keeper" }),
+    );
+    await archive.settle();
+    expect((await anna.call("GET", `/api/mail/${lib}/messages`)).data.messages).toHaveLength(
+      before + 1,
+    );
+
+    // The key given to the server (unlocking with "decrypt on the server"): all as before.
+    await anna.call("POST", "/api/keys/session", { identity: pair.identity });
+    const open = (await anna.call("GET", `/api/mail/${lib}/messages`)).data.messages;
+    expect(open.some((m: { subject: string }) => m.subject === "Lake photos")).toBe(true);
+    expect(
+      open.every((m: { encrypted?: boolean; locked?: boolean }) => m.encrypted && !m.locked),
+    ).toBe(true);
+    const found = (await anna.call("GET", `/api/mail/${lib}/search?q=keeper`)).data.messages;
+    expect(found.map((m: { subject: string }) => m.subject)).toEqual(["Encrypted lighthouse"]);
+    const lake = open.find((m: { subject: string }) => m.subject === "Lake photos");
+    const detail = await anna.call("GET", `/api/mail/${lib}/message?m=${lake.uid}`);
+    expect(detail.data.message.attachmentList.map((a: { name: string }) => a.name)).toContain(
+      "notes.txt",
+    );
+    const att = await anna.call("GET", `/api/mail/${lib}/attachment?m=${lake.uid}&part=1`);
+    expect(att.text).toBe("Bring towels");
+    const everywhere = await anna.call("GET", "/api/search?q=keeper");
+    expect(everywhere.data.mail[0]?.hits.map((m: { subject: string }) => m.subject)).toEqual([
+      "Encrypted lighthouse",
+    ]);
+    // Forgotten: shut again.
+    await anna.call("DELETE", "/api/keys/session");
+    expect((await anna.call("GET", `/api/mail/${lib}/search?q=keeper`)).data.messages).toEqual([]);
+    expect((await anna.call("GET", "/api/search?q=keeper")).data.mail).toEqual([]);
   });
 });

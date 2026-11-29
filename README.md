@@ -11,9 +11,9 @@ for sync and sharing.</p>
 > Allod is early. What works today: Photos (import a Google Takeout or any photos and videos
 > into a clean, open library, or read a photo folder you already have in place), the Messages
 > archive (WhatsApp, Telegram, Signal and Threema), the Mail archive (any IMAP account, Gmail,
-> Google Takeout's mbox), Files, and a server with a web app for all of them, ready for Docker.
-> Calendar, Contacts, Notes and Documents are planned. The plan is in [PLAN.md](PLAN.md). The
-> name may change.
+> Google Takeout's mbox), Files, Notes, Calendar and Contacts (with CalDAV and CardDAV),
+> Documents, and a server with a web app for all of them, ready for Docker. The plan is in
+> [PLAN.md](PLAN.md). The name may change.
 
 An *allod* (allodium) was land held outright, owned in full. Allod applies that idea to your
 data. It gives you the everyday services you rely on, but:
@@ -31,13 +31,13 @@ data. It gives you the everyday services you rely on, but:
 
 | App       | What it is                                                       | Today |
 | --------- | ---------------------------------------------------------------- | ----- |
-| Photos    | Photo and video library, albums; later backup from the phone and sharing | works |
+| Photos    | Photo and video library, albums, backup from the phone over WebDAV, share links | works |
 | Messages  | An archive of your chats (WhatsApp, Signal, Telegram, Threema). Not a messenger | works |
-| Files     | The server's folders as they are: browse, add, tidy up           | works |
-| Calendar  | Calendars and tasks (`.ics`), served over CalDAV                 | planned |
-| Contacts  | Address book (`.vcf`), served over CardDAV                       | planned |
-| Notes     | Markdown notes                                                   | planned |
-| Documents | Office documents, built on [OpenDocument.core](https://github.com/opendocument-app/OpenDocument.core) | planned |
+| Files     | The server's folders as they are: browse, add, tidy up, share links | works |
+| Calendar  | Calendars and tasks (`.ics`), month, week and day, served over CalDAV | works |
+| Contacts  | Address book (`.vcf`), served over CardDAV                       | works |
+| Notes     | Markdown notes and checklists, Google Keep import                | works |
+| Documents | Office documents shown and edited, built on [OpenDocument.core](https://github.com/opendocument-app/OpenDocument.core) | works |
 | Mail      | An archive of your mailboxes (IMAP, Gmail, Takeout), searchable. Not a mail server | works |
 
 ## Bring your photos home
@@ -228,7 +228,10 @@ never sees the passphrase or the words. The lock next to your name unlocks and l
 - **Photos:** the lock next to the search: "Encrypt what comes in" for the whole library, and
   "Encrypt" on chosen photos, an album, or everything already there (done by the server, which
   has those plain already). Encrypted photos show in the timeline, with a small lock, only
-  while you are unlocked. Search by text and automatic tags don't look at them yet.
+  while you are unlocked; search by text and tags work while the server holds your key.
+- **Mail and Messages:** Encryption in either app keeps every message and chat encrypted, what
+  is there and what comes in (syncs and imports go on while you are away). They are read on
+  the server, while it holds your key; without it only when each message came shows.
 - Encrypted files are standard [age](https://age-encryption.org) files: `age -d -i key.txt
   photo.age` opens them without Allod. See [spec/encryption.md](spec/encryption.md).
 

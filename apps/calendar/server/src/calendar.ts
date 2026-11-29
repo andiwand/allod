@@ -28,6 +28,29 @@ export interface Occurrence {
   etag: string;
 }
 
+/** A task (VTODO), as the web shows it. */
+export interface Task {
+  calendar: string;
+  name: string;
+  uid: string;
+  summary: string;
+  description?: string;
+  /** When it is due: an ISO time, or a date ("2024-05-01"). */
+  due?: string;
+  completed: boolean;
+  /** 1 (most) to 9 (least); none if not said. */
+  priority?: number;
+  etag: string;
+}
+
+export interface TaskInput {
+  summary: string;
+  description?: string;
+  /** A date ("2024-05-01") or an ISO time; "" for none. */
+  due?: string;
+  completed?: boolean;
+}
+
 /** What the web sends to make or change an event. */
 export interface EventInput {
   summary: string;
@@ -268,6 +291,109 @@ export class CalendarLibrary {
 
   delete(calendar: string, name: string, etag?: string): Promise<void> {
     return this.store.delete(calendar, name, etag ? { ifMatch: etag } : {});
+  }
+
+  /** Every task of every calendar (or one): open ones first, by when they are due. */
+  async tasks(only?: string): Promise<Task[]> {
+    const out: Task[] = [];
+    const calendars = only ? [await this.store.info(only)] : await this.store.list();
+    for (const cal of calendars) {
+      for (const item of await this.store.items(cal.id)) {
+        let root: ICAL.Component;
+        try {
+          const { text } = await this.store.item(cal.id, item.name);
+          if (!text.includes("VTODO")) continue;
+          root = new ICAL.Component(ICAL.parse(text));
+        } catch {
+          continue;
+        }
+        registerZones(root);
+        const todo = root.getAllSubcomponents("vtodo").find((c) => !c.hasProperty("recurrence-id"));
+        if (!todo) continue;
+        const due = todo.getFirstPropertyValue("due") as ICAL.Time | null;
+        const status = String(todo.getFirstPropertyValue("status") ?? "").toUpperCase();
+        const priority = Number(todo.getFirstPropertyValue("priority") ?? 0);
+        const description = todo.getFirstPropertyValue("description");
+        out.push({
+          calendar: cal.id,
+          name: item.name,
+          uid: String(todo.getFirstPropertyValue("uid") ?? item.name),
+          summary: String(todo.getFirstPropertyValue("summary") ?? ""),
+          ...(description ? { description: String(description) } : {}),
+          ...(due ? { due: isoOf(due) } : {}),
+          completed: status === "COMPLETED" || todo.hasProperty("completed"),
+          ...(priority ? { priority } : {}),
+          etag: item.etag,
+        });
+      }
+    }
+    return out.sort(
+      (a, b) =>
+        Number(a.completed) - Number(b.completed) ||
+        (a.due ?? "9999").localeCompare(b.due ?? "9999") ||
+        a.summary.localeCompare(b.summary),
+    );
+  }
+
+  /** Makes a task, or changes one (what the web doesn't know stays). */
+  async saveTask(
+    calendar: string,
+    input: TaskInput,
+    existing?: { name: string; etag: string },
+  ): Promise<{ name: string; etag: string }> {
+    let root: ICAL.Component;
+    let todo: ICAL.Component;
+    let name: string;
+    if (existing) {
+      const item = await this.store.item(calendar, existing.name);
+      if (item.etag !== existing.etag)
+        throw new CollectionError("this task was changed elsewhere meanwhile; open it again", 412);
+      root = new ICAL.Component(ICAL.parse(item.text));
+      const found = root.getAllSubcomponents("vtodo").find((c) => !c.hasProperty("recurrence-id"));
+      if (!found) throw new CollectionError("not a task", 415);
+      todo = found;
+      name = existing.name;
+    } else {
+      root = new ICAL.Component(["vcalendar", [], []]);
+      root.updatePropertyWithValue("version", "2.0");
+      root.updatePropertyWithValue("prodid", PRODID);
+      todo = new ICAL.Component("vtodo");
+      const uid = `${randomUUID()}@allod`;
+      todo.updatePropertyWithValue("uid", uid);
+      todo.updatePropertyWithValue("created", ICAL.Time.now());
+      root.addSubcomponent(todo);
+      name = itemName(uid, ".ics");
+    }
+    todo.updatePropertyWithValue("summary", input.summary.trim() || "(no title)");
+    if (input.description !== undefined) {
+      todo.removeAllProperties("description");
+      if (input.description.trim())
+        todo.addPropertyWithValue("description", input.description.trim());
+    }
+    if (input.due !== undefined) {
+      todo.removeAllProperties("due");
+      if (input.due)
+        todo.addPropertyWithValue(
+          "due",
+          /^\d{4}-\d{2}-\d{2}$/.test(input.due)
+            ? ICAL.Time.fromDateString(input.due)
+            : ICAL.Time.fromJSDate(new Date(input.due), true),
+        );
+    }
+    if (input.completed !== undefined) {
+      for (const p of ["status", "completed", "percent-complete"]) todo.removeAllProperties(p);
+      if (input.completed) {
+        todo.addPropertyWithValue("status", "COMPLETED");
+        todo.addPropertyWithValue("completed", ICAL.Time.now());
+        todo.addPropertyWithValue("percent-complete", 100);
+      } else todo.addPropertyWithValue("status", "NEEDS-ACTION");
+    }
+    todo.updatePropertyWithValue("dtstamp", ICAL.Time.now());
+    todo.updatePropertyWithValue("last-modified", ICAL.Time.now());
+    const r = await this.store.put(calendar, name, root.toString(), {
+      ...(existing ? { ifMatch: existing.etag } : { ifNoneMatch: true }),
+    });
+    return { name, etag: r.etag };
   }
 
   /** An .ics file (one calendar of Google's, an export) into a calendar: an item per event. */

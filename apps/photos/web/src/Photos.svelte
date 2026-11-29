@@ -13,6 +13,7 @@ import {
   post,
   put,
   requireUnlock,
+  ShareLink,
   Sharing,
   saveBlob,
   seal,
@@ -362,6 +363,9 @@ async function rename() {
     error = (e as Error).message;
   }
 }
+
+/** A link to the album shown, being made. */
+let linkingAlbum = $state(false);
 </script>
 
 <div class="page">
@@ -385,6 +389,7 @@ async function rename() {
             {#if album.startsWith("#")}<span class="locked" title="An encrypted album: its name and photos open only with your key"><Icon name="lock" size={18} /></span>
             {:else if canWrite}
               <button class="icon-btn" aria-label="Rename the album" title="Rename" onclick={() => { draftName = albumTitle(album); renaming = true; }}><Icon name="edit" size={18} /></button>
+              <button class="icon-btn" aria-label="Share the album by link" title="Share by link (its photos that aren't encrypted)" onclick={() => (linkingAlbum = true)}><Icon name="link" size={18} /></button>
               {#if seal.setUp && !inPlace}<button class="icon-btn" aria-label="Encrypt the album" title="Encrypt the album" onclick={() => (confirmAlbum = true)}><Icon name="lock" size={18} /></button>{/if}
             {/if}
           </h1>
@@ -653,6 +658,10 @@ async function rename() {
     <button class="btn" type="submit" form="date-form" disabled={!day}>Set the date</button>
   {/snippet}
 </Dialog>
+
+{#if view === "album" && album && !album.startsWith("#")}
+  <ShareLink library={library.id} album={album} title={albumTitle(album)} bind:open={linkingAlbum} />
+{/if}
 
 <style>
   .choose {

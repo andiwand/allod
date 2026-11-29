@@ -14,18 +14,13 @@ import {
   type ListQuery,
   MailError,
   type MailLibrary,
+  MailLocked,
+  type MailView,
 } from "@allod/mail-server";
 import { checkLogin, ImapError, imapflowConnect, readSyncState } from "@allod/source-imap";
 import type { Context } from "./context.ts";
-import {
-  HttpError,
-  intParam,
-  limitParam,
-  type Request,
-  type Router,
-  readJson,
-  sendFile,
-} from "./http.ts";
+import { ensureRecipients } from "./files-encryption.ts";
+import { HttpError, intParam, limitParam, type Request, type Router, readJson } from "./http.ts";
 import type { Job, LibraryAccess, User } from "./state.ts";
 import { offerZip, uniqueNames, zipName } from "./zip.ts";
 
@@ -60,11 +55,27 @@ const jobView = (job: Job | undefined) =>
       }
     : null;
 
-export function mailRoutes(router: Router, ctx: Context, userOf: (req: Request) => User): void {
+export function mailRoutes(
+  router: Router,
+  ctx: Context,
+  userOf: (req: Request) => User,
+  sessionOf: (req: Request) => string | undefined,
+): void {
+  /**
+   * The archive, and the view of it the session's key opens (if the server holds one and the
+   * archive has encrypted mail): what encrypted messages say is read through it.
+   */
   const archive = async (req: Request, write = false) => {
-    const lib = ctx.access(userOf(req), intParam(req.params.id, "library"), write);
+    const user = userOf(req);
+    const lib = ctx.access(user, intParam(req.params.id, "library"), write);
     if (lib.app !== "mail") throw new HttpError(404, "no such mail archive");
-    return { lib, mail: await ctx.mailLibrary(lib) };
+    const mail = await ctx.mailLibrary(lib);
+    let view: MailView | undefined;
+    if (mail.encrypts || mail.sealedCount().encrypted > 0) {
+      const identity = ctx.keys.sessionIdentity(user, sessionOf(req));
+      if (identity) view = await mail.unlock(identity);
+    }
+    return { lib, mail, view };
   };
   const uidParam = (req: Request) => {
     const m = req.query.get("m") ?? "";
@@ -79,6 +90,7 @@ export function mailRoutes(router: Router, ctx: Context, userOf: (req: Request) 
     try {
       return await work();
     } catch (error) {
+      if (error instanceof MailLocked) throw new HttpError(423, error.message);
       if (error instanceof MailError) throw new HttpError(404, error.message);
       if (error instanceof ImapError) throw new HttpError(400, error.message);
       throw error;
@@ -207,6 +219,48 @@ export function mailRoutes(router: Router, ctx: Context, userOf: (req: Request) 
     return { job: jobView(ctx.queueMailSync(user.id, lib.id, config.name)) };
   });
 
+  /** Whether the archive encrypts what comes in, for whom, and how much is encrypted. */
+  router.get("/api/mail/:id/encryption", async (req) => {
+    const { lib, mail, view } = await archive(req);
+    return {
+      everything: mail.encrypts,
+      recipients: await mail.recipients(),
+      ...mail.sealedCount(),
+      // The server holds a key that opens it (else encrypted mail shows only when it came).
+      open: !!view,
+      writable: lib.role !== "read",
+      job: jobView(
+        ctx.state
+          .jobs({ limit: 50 })
+          .find(
+            (j) =>
+              j.kind === "encrypt-mail" &&
+              j.libraryId === lib.id &&
+              (j.status === "queued" || j.status === "running"),
+          ),
+      ),
+    };
+  });
+
+  /**
+   * Turns "encrypt what comes in" on or off. On: the archive's recipients are made if there are
+   * none (its owner's key), and what is there plain is encrypted, as a job (the server has it
+   * plain already). Off: what is encrypted stays encrypted.
+   */
+  router.post("/api/mail/:id/encryption", async (req) => {
+    const user = userOf(req);
+    const { lib, mail } = await archive(req, true);
+    const body = await readJson<{ everything?: boolean }>(req);
+    let job: Job | undefined;
+    if (body.everything === true) {
+      const owner = lib.ownerId === null ? undefined : ctx.state.userById(lib.ownerId);
+      await ensureRecipients(ctx, user, { root: mail.root, adopt: async () => {} }, owner);
+      await mail.setEncryption(true);
+      if (mail.sealedCount().plain > 0) job = ctx.queueJob("encrypt-mail", user.id, lib.id);
+    } else if (body.everything === false) await mail.setEncryption(false);
+    return { everything: mail.encrypts, job: jobView(job) };
+  });
+
   /** Reads the account folders again (mail put there by other programs). */
   router.post("/api/mail/:id/reindex", async (req) => {
     const user = userOf(req);
@@ -234,7 +288,7 @@ export function mailRoutes(router: Router, ctx: Context, userOf: (req: Request) 
   };
 
   router.get("/api/mail/:id/messages", async (req) => {
-    const { mail } = await archive(req);
+    const { mail, view } = await archive(req);
     const q: ListQuery = { limit: limitParam(req.query.get("limit"), 100, 500) };
     const account = req.query.get("account");
     const folder = req.query.get("folder");
@@ -248,37 +302,41 @@ export function mailRoutes(router: Router, ctx: Context, userOf: (req: Request) 
     if (filter === "attachments") q.attachments = true;
     const after = afterParam(req);
     if (after) q.after = after;
-    return { messages: mail.messages(q) };
+    return { messages: mail.messages(q, view) };
   });
 
   router.get("/api/mail/:id/search", async (req) => {
-    const { mail } = await archive(req);
+    const { mail, view } = await archive(req);
     const q = (req.query.get("q") ?? "").slice(0, 500);
     const after = afterParam(req);
     return {
-      messages: mail.search(q, {
-        limit: limitParam(req.query.get("limit"), 100, 500),
-        ...(after ? { after } : {}),
-      }),
+      messages: mail.search(
+        q,
+        {
+          limit: limitParam(req.query.get("limit"), 100, 500),
+          ...(after ? { after } : {}),
+        },
+        view,
+      ),
     };
   });
 
   router.get("/api/mail/:id/thread", async (req) => {
-    const { mail } = await archive(req);
-    const messages = mail.thread(uidParam(req));
+    const { mail, view } = await archive(req);
+    const messages = mail.thread(uidParam(req), view);
     if (messages.length === 0) throw new HttpError(404, "no such message");
     return { messages };
   });
 
   router.get("/api/mail/:id/message", async (req) => {
-    const { mail } = await archive(req);
-    return { message: known(await mail.message(uidParam(req))) };
+    const { mail, view } = await archive(req);
+    return { message: known(await wrap(() => mail.message(uidParam(req), view))) };
   });
 
   /** The message as a page, for a frame: no scripts ever; remote images only when asked. */
   router.get("/api/mail/:id/page", async (req) => {
-    const { mail } = await archive(req);
-    const html = known(await mail.page(uidParam(req)));
+    const { mail, view } = await archive(req);
+    const html = known(await wrap(() => mail.page(uidParam(req), view)));
     req.res.writeHead(200, {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "private, no-store",
@@ -294,26 +352,29 @@ export function mailRoutes(router: Router, ctx: Context, userOf: (req: Request) 
 
   /** The message as it is, an .eml file. */
   router.get("/api/mail/:id/raw", async (req) => {
-    const { mail } = await archive(req);
-    const file = known(mail.file(uidParam(req)));
-    await sendFile(req, file, {
-      cache: "private, no-cache",
-      untrusted: true,
-      type: "message/rfc822",
-      download: `${uidParam(req).slice(0, 60)}.eml`,
+    const { mail, view } = await archive(req);
+    const bytes = known(await wrap(() => mail.raw(uidParam(req), view)));
+    req.res.writeHead(200, {
+      "content-type": "application/octet-stream",
+      "cache-control": "private, no-store",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "sandbox; default-src 'none'",
+      "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(`${uidParam(req).slice(0, 60)}.eml`)}`,
+      "content-length": bytes.length,
     });
+    req.res.end(bytes);
   });
 
   const partParam = (req: Request) => intParam(req.query.get("part"), "part");
 
   /** A message's attachments as one zip. */
   router.post("/api/mail/:id/zip", async (req) => {
-    const { mail } = await archive(req);
+    const { mail, view } = await archive(req);
     const body = await readJson<{ m?: string }>(req);
     const uid = String(body.m ?? "");
     if (!uid || uid.length > 300 || /[/\\\0]/.test(uid)) throw new HttpError(400, "m: a message");
-    const detail = known(await mail.message(uid));
-    const files = await mail.attachments(uid);
+    const detail = known(await wrap(() => mail.message(uid, view)));
+    const files = await wrap(() => mail.attachments(uid, view));
     if (!files.length) throw new HttpError(404, "this message has no attachments");
     const unique = uniqueNames();
     const modified = new Date(detail.date ?? Date.now());
@@ -327,9 +388,42 @@ export function mailRoutes(router: Router, ctx: Context, userOf: (req: Request) 
     });
   });
 
+  /**
+   * An invitation (or any .ics) a message carries, into the user's own calendar: each event in
+   * it becomes or updates an event there. Replies to the organiser aren't sent (Allod sends no
+   * mail).
+   */
+  router.post("/api/mail/:id/to-calendar", async (req) => {
+    const user = userOf(req);
+    const { mail, view } = await archive(req);
+    const body = await readJson<{ m?: string; part?: number }>(req);
+    const a = known(
+      await wrap(() => mail.attachment(String(body.m ?? ""), Number(body.part), view)),
+      "no such attachment",
+    );
+    if (!/calendar/.test(a.type) && !/\.ics$/i.test(a.name))
+      throw new HttpError(415, "not a calendar file");
+    const lib =
+      ctx.state.librariesFor(user.id).find((l) => l.app === "calendar" && l.ownerId === user.id) ??
+      ctx.state.librariesFor(user.id).find((l) => l.app === "calendar" && l.role !== "read");
+    if (!lib) throw new HttpError(404, "you have no calendar to add it to");
+    await ctx.checkLibraryQuota(lib, a.bytes.length);
+    const cal = ctx.calendarLibrary(lib);
+    const [first] = await cal.calendars();
+    try {
+      const r = await cal.importIcs(first?.id as string, new TextDecoder().decode(a.bytes));
+      return { ...r, library: lib.id, calendar: first?.id };
+    } catch {
+      throw new HttpError(400, "this calendar file can't be read");
+    }
+  });
+
   router.get("/api/mail/:id/attachment", async (req) => {
-    const { mail } = await archive(req);
-    const a = known(await mail.attachment(uidParam(req), partParam(req)), "no such attachment");
+    const { mail, view } = await archive(req);
+    const a = known(
+      await wrap(() => mail.attachment(uidParam(req), partParam(req), view)),
+      "no such attachment",
+    );
     // Pictures show inline; everything else is a download, and never runs as a page here.
     const inline =
       /^(image\/(?!svg)|video\/|audio\/)[\w.+-]+$/.test(a.type) &&
@@ -359,10 +453,10 @@ export function mailRoutes(router: Router, ctx: Context, userOf: (req: Request) 
   /** An attachment that is a document, as a page: the same renderer and sandbox as in Files. */
   router.get("/api/mail/:id/doc", async (req) => {
     const user = userOf(req);
-    const { lib, mail } = await archive(req);
+    const { lib, mail, view } = await archive(req);
     const uid = uidParam(req);
     const part = partParam(req);
-    const a = known(await mail.attachment(uid, part), "no such attachment");
+    const a = known(await wrap(() => mail.attachment(uid, part, view)), "no such attachment");
     if (!isDocument(a.name)) throw new HttpError(415, "not a document");
     const key = req.query.get("key");
     const lock = key ? unlocked.get(key) : undefined;
@@ -415,14 +509,14 @@ export function mailRoutes(router: Router, ctx: Context, userOf: (req: Request) 
 
   /** Read or unread, flagged or not: kept in the files' names (Maildir flags). */
   router.post("/api/mail/:id/flags", async (req) => {
-    const { mail } = await archive(req, true);
+    const { mail, view } = await archive(req, true);
     const body = await readJson<{ uids?: string[]; seen?: boolean; flagged?: boolean }>(req);
     const uids = Array.isArray(body.uids) ? body.uids.map(String).slice(0, 1000) : [];
     const change: { seen?: boolean; flagged?: boolean } = {};
     if (typeof body.seen === "boolean") change.seen = body.seen;
     if (typeof body.flagged === "boolean") change.flagged = body.flagged;
     const messages = [];
-    for (const uid of uids) messages.push(await wrap(() => mail.setFlags(uid, change)));
+    for (const uid of uids) messages.push(await wrap(() => mail.setFlags(uid, change, view)));
     return { messages };
   });
 

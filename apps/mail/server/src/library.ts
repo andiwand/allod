@@ -1,11 +1,29 @@
 // The Mail archive on disk: one folder per account, in it one Maildir per mail folder, the
 // messages as they came (raw RFC 822, never changed). The index in .allod/ is rebuilt from the
 // files. See spec/mail.md.
+//
+// An archive that encrypts (see "Encryption" in spec/mail.md) keeps its messages as age files,
+// and its index on disk knows only when each came, its flags, folder and size. What they say is
+// in encrypted summaries (.allod/sealed/); while the server holds a key that opens them, a full
+// index is made from them in memory (a MailView), and dropped when the key is forgotten.
 
-import { createHash } from "node:crypto";
-import { appendFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  appendFile,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { decryptBytes, encryptBytes, recipientOf } from "@allod/seal";
+import { readRecipients, writeAtomic } from "@allod/seal/node";
 import { parse as parseToml, stringify } from "smol-toml";
 import {
   deliver,
@@ -25,6 +43,7 @@ import {
   fingerprint,
   fromEmail,
   looksLikeMail,
+  type Parsed,
   type Person,
   parse,
   parseMessage,
@@ -40,7 +59,43 @@ export const LABELS_FILE = "labels.jsonl";
 /** Fingerprints of deleted mail, one JSON object per line. Part of the data. */
 export const DELETED_FILE = "deleted.jsonl";
 const CACHE_DIR = ".allod";
-const INDEX_VERSION = 1;
+const INDEX_VERSION = 2;
+
+/** Fingerprints of encrypted messages, per account (so the same mail isn't stored twice). */
+export const SEALED_FILE = "sealed.jsonl";
+/** Encrypted summaries of encrypted messages: what the index needs of each (a cache). */
+const SEALED_DIR = "sealed";
+/** How an age file begins. */
+const AGE_MAGIC = Buffer.from("age-encryption.org/v1\n");
+/** Of a message's text, this much is kept for search in an encrypted summary. */
+const SEALED_TEXT = 16 * 1024;
+
+/** What the index needs of an encrypted message, kept encrypted (`.allod/sealed/*.age`). */
+interface SealedSummary {
+  /** The message's unique name. */
+  u: string;
+  account: string;
+  fingerprint: string;
+  p: Omit<Parsed, "html">;
+}
+
+/**
+ * The archive opened with a key the server holds: the full index, in memory. Reading through it
+ * shows what encrypted messages say; it is made for one key and checked for every other.
+ */
+export interface MailView {
+  readonly identity: string;
+}
+interface OpenView {
+  db: DatabaseSync;
+  /** Hashes of identities known to open it. */
+  allowed: Set<string>;
+  stale: boolean;
+}
+
+export const isSealedBytes = (bytes: Uint8Array) =>
+  bytes.length >= AGE_MAGIC.length &&
+  Buffer.from(bytes.subarray(0, AGE_MAGIC.length)).equals(AGE_MAGIC);
 
 export interface ImapSettings {
   host: string;
@@ -85,6 +140,10 @@ export interface MessageSummary {
   thread: string;
   /** Messages in its thread (with this one). */
   threadSize?: number;
+  /** Kept encrypted; without the key, only when it came, its folder and flags are known. */
+  encrypted?: true;
+  /** Encrypted, and not opened here (no key): who and what aren't known. */
+  locked?: true;
 }
 
 export interface MessageDetail extends MessageSummary {
@@ -153,6 +212,7 @@ interface Row {
   attachments: number;
   labels: string;
   thread: string;
+  sealed: number;
   thread_size?: number;
 }
 
@@ -173,6 +233,12 @@ export class MailLibrary {
   /** Deleted mail, by account and fingerprint ("account\0fingerprint"). */
   private readonly deleted = new Set<string>();
   private writes: Promise<unknown> = Promise.resolve();
+  /** The full index in memory, while a key that opens it is held. */
+  private view: OpenView | undefined;
+  /** Summaries of encrypted messages not written yet (written together, on settle). */
+  private pending: SealedSummary[] = [];
+  /** Whether what comes in is encrypted (`[encryption] everything` in allod.toml). */
+  encrypts = false;
 
   private constructor(root: string, db: DatabaseSync) {
     this.root = root;
@@ -190,28 +256,35 @@ export class MailLibrary {
     ).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "EEXIST") throw error;
     });
-    const db = new DatabaseSync(join(root, CACHE_DIR, "index.sqlite"));
+    const db = new DatabaseSync(join(root, CACHE_DIR, "index.sqlite"), { allowExtension: false });
     const library = new MailLibrary(root, db);
-    library.schema();
+    library.schema(db);
+    await library.readEncryption();
     await library.loadDeleted();
     if (options.refresh !== false) await library.refresh();
     return library;
   }
 
   close(): void {
+    this.lock();
     this.db.close();
   }
 
-  private schema(): void {
-    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
-    const version = (this.db.prepare("PRAGMA user_version").get() as { user_version: number })
+  private schema(db: DatabaseSync, memory = false): void {
+    // What is deleted is overwritten (an encrypted message's text must not stay in free pages).
+    db.exec(
+      memory
+        ? "PRAGMA secure_delete = ON;"
+        : "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON;",
+    );
+    const version = (db.prepare("PRAGMA user_version").get() as { user_version: number })
       .user_version;
     if (version !== INDEX_VERSION) {
-      this.db.exec(
+      db.exec(
         "DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS attachments; DROP TABLE IF EXISTS fts;",
       );
     }
-    this.db.exec(`
+    db.exec(`
       CREATE TABLE IF NOT EXISTS messages (
         id INTEGER PRIMARY KEY,
         uid TEXT NOT NULL UNIQUE,
@@ -233,7 +306,8 @@ export class MailLibrary {
         snippet TEXT NOT NULL,
         attachments INTEGER NOT NULL,
         labels TEXT NOT NULL DEFAULT '[]',
-        thread TEXT NOT NULL
+        thread TEXT NOT NULL,
+        sealed INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS messages_date ON messages (date_ms DESC, uid);
       CREATE INDEX IF NOT EXISTS messages_folder ON messages (account, folder, date_ms DESC);
@@ -535,12 +609,25 @@ export class MailLibrary {
         return { status: known };
       }
       const dir = this.folderDir(account, folder);
-      const { unique, name } = await deliver(dir, bytes, {
+      // Encrypted as it comes in: only the age file is written.
+      const recipients = this.encrypts ? await this.recipients() : [];
+      if (this.encrypts && !recipients.length)
+        throw new MailError("this archive encrypts, but nobody to encrypt for is set up");
+      const stored = this.encrypts ? await encryptBytes(recipients, bytes) : bytes;
+      const { unique, name } = await deliver(dir, stored, {
         flags: options.flags ?? "",
         ...(options.received ? { received: options.received } : {}),
       });
+      if (this.encrypts)
+        await appendFile(
+          join(this.accountDir(account), SEALED_FILE),
+          `${JSON.stringify({ message: unique, fingerprint: print })}\n`,
+        );
       if (options.labels?.length) await this.appendLabels(account, unique, options.labels);
-      await this.indexFile(account, folder, `cur/${name}`, unique, bytes, options.labels ?? []);
+      await this.indexFile(account, folder, `cur/${name}`, unique, bytes, options.labels ?? [], {
+        sealed: this.encrypts,
+        size: stored.length,
+      });
       return { status: "added", uid: unique };
     });
   }
@@ -555,9 +642,8 @@ export class MailLibrary {
   /** Sets a message's labels (written to labels.jsonl, the last line counts). */
   private async writeLabels(account: string, uid: string, labels: string[]): Promise<void> {
     await this.appendLabels(account, uid, labels);
-    this.db
-      .prepare("UPDATE messages SET labels = ? WHERE uid = ?")
-      .run(JSON.stringify(labels), uid);
+    for (const db of this.dbs())
+      db.prepare("UPDATE messages SET labels = ? WHERE uid = ?").run(JSON.stringify(labels), uid);
   }
 
   setLabels(uid: string, labels: string[]): Promise<void> {
@@ -585,6 +671,11 @@ export class MailLibrary {
 
   // ---------- the index ----------
 
+  /**
+   * Indexes a message. An encrypted one (`sealed`) gets an outline on disk (when it came, its
+   * flags, folder and size) and its summary goes encrypted to .allod/sealed/; the full row goes
+   * only to the index in memory, if one is open.
+   */
   private async indexFile(
     account: string,
     folder: string,
@@ -592,75 +683,350 @@ export class MailLibrary {
     uid: string,
     bytes: Uint8Array,
     labels: string[],
-    mtime?: number,
+    options: { mtime?: number; sealed?: boolean; size?: number } = {},
   ): Promise<void> {
     const parsed = await parse(bytes);
     const path = `${account}/${folder}/${file}`;
-    const { flags } = parseName(file.split("/")[1] as string);
-    const fileTime = mtime ?? (await stat(join(this.root, path))).mtimeMs;
-    const dateMs = parsed.dateMs ?? Math.round(fileTime);
-    const recipients = [...parsed.to, ...parsed.cc];
-    const files = parsed.attachments.filter((a) => !a.inline).length;
+    const fileTime = options.mtime ?? (await stat(join(this.root, path))).mtimeMs;
+    const base = {
+      uid,
+      path,
+      account,
+      folder,
+      size: options.size ?? bytes.length,
+      mtime: Math.round(fileTime),
+      flags: parseName(file.split("/")[1] as string).flags,
+      fingerprint: fingerprint(bytes),
+      labels,
+    };
+    if (!options.sealed) {
+      for (const db of this.dbs()) this.insertRow(db, base, parsed);
+      return;
+    }
+    this.insertRow(this.db, { ...base, sealed: true });
+    if (this.view) this.insertRow(this.view.db, { ...base, sealed: true }, parsed);
+    this.pending.push(summaryOf(uniqueOf(path), account, base.fingerprint, parsed));
+    if (this.pending.length >= 500) await this.flushSealed();
+  }
+
+  /** One message's rows; without `parsed`, an outline (an encrypted message, not opened). */
+  private insertRow(
+    db: DatabaseSync,
+    m: {
+      uid: string;
+      path: string;
+      account: string;
+      folder: string;
+      size: number;
+      mtime: number;
+      flags: string;
+      fingerprint: string;
+      labels: string[];
+      sealed?: boolean;
+    },
+    parsed?: Omit<Parsed, "html">,
+  ): void {
+    const dateMs = parsed?.dateMs ?? m.mtime;
+    const recipients = parsed ? [...parsed.to, ...parsed.cc] : [];
+    const files = parsed ? parsed.attachments.filter((a) => !a.inline).length : 0;
     // A quick thread until the next full pass: the parent's, if it is here.
-    let thread = parsed.messageId ? `m:${parsed.messageId}` : `u:${uid}`;
-    const links = [...parsed.references, ...(parsed.inReplyTo ? [parsed.inReplyTo] : [])];
+    let thread = parsed?.messageId ? `m:${parsed.messageId}` : `u:${m.uid}`;
+    const links = parsed
+      ? [...parsed.references, ...(parsed.inReplyTo ? [parsed.inReplyTo] : [])]
+      : [];
     for (const link of links) {
-      const t = this.db
-        .prepare("SELECT thread FROM messages WHERE message_id = ? LIMIT 1")
-        .get(link) as { thread: string } | undefined;
+      const t = db.prepare("SELECT thread FROM messages WHERE message_id = ? LIMIT 1").get(link) as
+        | { thread: string }
+        | undefined;
       if (t) {
         thread = t.thread;
         break;
       }
     }
-    if (thread === `m:${parsed.messageId}` && links[0]) thread = `m:${links[0]}`;
-    const result = this.db
+    if (parsed && thread === `m:${parsed.messageId}` && links[0]) thread = `m:${links[0]}`;
+    const result = db
       .prepare(
         `INSERT INTO messages (uid, path, account, folder, size, mtime, flags, fingerprint, message_id,
-          in_reply_to, refs, from_name, from_addr, recipients, subject, date_ms, snippet, attachments, labels, thread)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          in_reply_to, refs, from_name, from_addr, recipients, subject, date_ms, snippet, attachments, labels, thread, sealed)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
-        uid,
-        path,
-        account,
-        folder,
-        bytes.length,
-        Math.round(fileTime),
-        flags,
-        fingerprint(bytes),
-        parsed.messageId ?? null,
-        parsed.inReplyTo ?? null,
-        parsed.references.length ? parsed.references.join(" ") : null,
-        parsed.from?.name ?? null,
-        parsed.from?.address ?? null,
+        m.uid,
+        m.path,
+        m.account,
+        m.folder,
+        m.size,
+        m.mtime,
+        m.flags,
+        m.fingerprint,
+        parsed?.messageId ?? null,
+        parsed?.inReplyTo ?? null,
+        parsed?.references.length ? parsed.references.join(" ") : null,
+        parsed?.from?.name ?? null,
+        parsed?.from?.address ?? null,
         JSON.stringify(recipients),
-        parsed.subject,
+        parsed?.subject ?? "",
         dateMs,
-        snippetOf(parsed.text),
+        parsed ? snippetOf(parsed.text) : "",
         files,
-        JSON.stringify(labels),
+        JSON.stringify(m.labels),
         thread,
+        m.sealed ? 1 : 0,
       );
+    if (!parsed) return;
     const id = Number(result.lastInsertRowid);
-    const insert = this.db.prepare(
+    const insert = db.prepare(
       "INSERT INTO attachments (message, part, name, type, size, inline) VALUES (?, ?, ?, ?, ?, ?)",
     );
     for (const a of parsed.attachments)
       insert.run(id, a.part, a.name, a.type, a.size, a.inline ? 1 : 0);
-    this.db
-      .prepare("INSERT INTO fts (rowid, subject, sender, recipients, body) VALUES (?, ?, ?, ?, ?)")
-      .run(
-        id,
-        parsed.subject,
-        parsed.from ? `${parsed.from.name} ${parsed.from.address}` : "",
-        recipients.map((p) => `${p.name} ${p.address}`).join(" "),
-        [
-          parsed.text,
-          ...parsed.attachments.filter((a) => !a.inline).map((a) => a.name),
-          parsed.attachmentText,
-        ].join("\n"),
+    db.prepare(
+      "INSERT INTO fts (rowid, subject, sender, recipients, body) VALUES (?, ?, ?, ?, ?)",
+    ).run(
+      id,
+      parsed.subject,
+      parsed.from ? `${parsed.from.name} ${parsed.from.address}` : "",
+      recipients.map((p) => `${p.name} ${p.address}`).join(" "),
+      [
+        parsed.text,
+        ...parsed.attachments.filter((a) => !a.inline).map((a) => a.name),
+        parsed.attachmentText,
+      ].join("\n"),
+    );
+  }
+
+  /** The index on disk, and the one in memory if it is open: changes go to both. */
+  private dbs(): DatabaseSync[] {
+    return this.view ? [this.db, this.view.db] : [this.db];
+  }
+
+  // ---------- encryption ----------
+
+  private async readEncryption(): Promise<void> {
+    const raw = parseToml(await readFile(join(this.root, CONFIG_FILE), "utf8").catch(() => "")) as {
+      encryption?: { everything?: unknown };
+    };
+    this.encrypts = raw.encryption?.everything === true;
+  }
+
+  /** Turns "encrypt what comes in" on or off (`[encryption] everything` in allod.toml). */
+  async setEncryption(on: boolean): Promise<void> {
+    const path = join(this.root, CONFIG_FILE);
+    const raw = parseToml(await readFile(path, "utf8").catch(() => "")) as Record<string, unknown>;
+    const section =
+      typeof raw.encryption === "object" && raw.encryption !== null
+        ? (raw.encryption as Record<string, unknown>)
+        : {};
+    section.everything = on;
+    raw.encryption = section;
+    await writeAtomic(path, `# Allod Mail archive. See spec/mail.md.\n\n${stringify(raw)}\n`);
+    this.encrypts = on;
+  }
+
+  /** Who the archive's messages are encrypted for. */
+  async recipients(): Promise<string[]> {
+    return (await readRecipients(this.root)).map((r) => r.recipient);
+  }
+
+  /** How many messages are encrypted, and how many not. */
+  sealedCount(): { encrypted: number; plain: number } {
+    const r = this.db
+      .prepare("SELECT SUM(sealed = 1) AS e, SUM(sealed = 0) AS p FROM messages")
+      .get() as { e: number | null; p: number | null };
+    return { encrypted: r.e ?? 0, plain: r.p ?? 0 };
+  }
+
+  /** Writes the summaries of encrypted messages that came in, as one encrypted file. */
+  private async flushSealed(): Promise<void> {
+    if (!this.pending.length) return;
+    const lines = this.pending;
+    this.pending = [];
+    const recipients = await this.recipients();
+    if (!recipients.length) return;
+    const dir = join(this.root, CACHE_DIR, SEALED_DIR);
+    await mkdir(dir, { recursive: true });
+    const text = `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`;
+    await writeAtomic(
+      join(dir, `${Date.now()}-${randomBytes(4).toString("hex")}.age`),
+      await encryptBytes(recipients, text),
+    );
+  }
+
+  /**
+   * The archive opened with a key: the full index in memory, made from the encrypted summaries
+   * (a message without one is read itself). Undefined if the key doesn't open the archive.
+   */
+  async unlock(identity: string): Promise<MailView | undefined> {
+    const who = createHash("sha256").update(identity).digest("hex");
+    if (this.view?.allowed.has(who) && !this.view.stale) return { identity };
+    const recipients = await this.recipients();
+    const mine = await recipientOf(identity).catch(() => undefined);
+    if (!mine || !recipients.includes(mine)) return undefined;
+    if (this.view && !this.view.stale) {
+      this.view.allowed.add(who);
+      return { identity };
+    }
+    await this.exclusive(async () => {
+      await this.flushSealed();
+      this.view?.db.close();
+      this.view = undefined;
+      this.view = { db: await this.openIndex(identity), allowed: new Set([who]), stale: false };
+    });
+    return { identity };
+  }
+
+  /** Forgets what was opened: the index in memory goes (when a key is forgotten). */
+  lock(): void {
+    this.view?.db.close();
+    this.view = undefined;
+  }
+
+  /** Makes the full index in memory: the one on disk, with what the encrypted ones say. */
+  private async openIndex(identity: string): Promise<DatabaseSync> {
+    const mem = new DatabaseSync(":memory:", { allowExtension: false });
+    this.schema(mem, true);
+    this.db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+    mem.prepare("ATTACH DATABASE ? AS disk").run(join(this.root, CACHE_DIR, "index.sqlite"));
+    mem.exec(`
+      INSERT INTO messages SELECT * FROM disk.messages;
+      INSERT INTO attachments SELECT * FROM disk.attachments;
+      INSERT INTO fts (rowid, subject, sender, recipients, body)
+        SELECT rowid, subject, sender, recipients, body FROM disk.fts;
+      DETACH DATABASE disk;
+    `);
+    // The summaries, by message.
+    const dir = join(this.root, CACHE_DIR, SEALED_DIR);
+    const files = (await readdir(dir).catch(() => [] as string[])).filter((f) =>
+      f.endsWith(".age"),
+    );
+    const summaries = new Map<string, SealedSummary>();
+    for (const f of files) {
+      let text: string;
+      try {
+        text = new TextDecoder().decode(await decryptBytes(identity, await readFile(join(dir, f))));
+      } catch {
+        continue;
+      }
+      for (const line of text.split("\n")) {
+        if (!line) continue;
+        try {
+          const l = JSON.parse(line) as SealedSummary;
+          if (l.u && l.p) summaries.set(l.u, l);
+        } catch {}
+      }
+    }
+    const outlines = mem
+      .prepare("SELECT * FROM messages WHERE sealed = 1")
+      .all() as unknown as Row[];
+    const kept: SealedSummary[] = [];
+    let fresh = 0;
+    const del = mem.prepare("DELETE FROM messages WHERE id = ?");
+    for (const row of outlines) {
+      const unique = uniqueOf(row.path);
+      let sum = summaries.get(unique);
+      if (!sum) {
+        // No summary (it was cut short, or the cache is new): the message is read itself.
+        try {
+          const plain = await decryptBytes(identity, await readFile(join(this.root, row.path)));
+          sum = summaryOf(unique, row.account, row.fingerprint, await parse(plain));
+          fresh++;
+        } catch {
+          continue;
+        }
+      }
+      kept.push(sum);
+      del.run(row.id);
+      this.insertRow(
+        mem,
+        { ...row, labels: JSON.parse(row.labels) as string[], sealed: true },
+        sum.p,
       );
+    }
+    this.rethreadIn(mem);
+    // Many small files (or summaries made just now): written again as one.
+    if (fresh || files.length > 1) {
+      const recipients = await this.recipients();
+      if (recipients.length) {
+        await mkdir(dir, { recursive: true });
+        const one = `${Date.now()}-${randomBytes(4).toString("hex")}.age`;
+        await writeAtomic(
+          join(dir, one),
+          await encryptBytes(recipients, `${kept.map((l) => JSON.stringify(l)).join("\n")}\n`),
+        );
+        for (const f of files) await rm(join(dir, f), { force: true });
+      }
+    }
+    return mem;
+  }
+
+  /**
+   * Encrypts the messages that are plain (when the archive starts to encrypt): each file is
+   * replaced by its age file, the index forgets what they say. Returns how many.
+   */
+  encryptExisting(onProgress?: (done: number, total: number) => void): Promise<number> {
+    return this.exclusive(async () => {
+      const recipients = await this.recipients();
+      if (!recipients.length) throw new MailError("nobody to encrypt for is set up");
+      const rows = this.db
+        .prepare("SELECT * FROM messages WHERE sealed = 0")
+        .all() as unknown as Row[];
+      let done = 0;
+      for (const row of rows) {
+        const abs = join(this.root, row.path);
+        const plain = await readFile(abs).catch(() => undefined);
+        if (!plain || isSealedBytes(plain)) continue;
+        const sealed = await encryptBytes(recipients, plain);
+        const info = await stat(abs);
+        const tmp = join(
+          abs,
+          "..",
+          "..",
+          "tmp",
+          `${uniqueOf(row.path)}.${randomBytes(4).toString("hex")}`,
+        );
+        await mkdir(join(tmp, ".."), { recursive: true });
+        const handle = await open(tmp, "wx");
+        try {
+          await handle.writeFile(sealed);
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
+        await utimes(tmp, info.atime, info.mtime);
+        await rename(tmp, abs);
+        await appendFile(
+          join(this.accountDir(row.account), SEALED_FILE),
+          `${JSON.stringify({ message: uniqueOf(row.path), fingerprint: row.fingerprint })}\n`,
+        );
+        const parsed = await parse(plain);
+        this.pending.push(summaryOf(uniqueOf(row.path), row.account, row.fingerprint, parsed));
+        // The index on disk forgets what it says.
+        this.db.prepare("DELETE FROM fts WHERE rowid = ?").run(row.id);
+        this.db.prepare("DELETE FROM attachments WHERE message = ?").run(row.id);
+        this.db
+          .prepare(
+            `UPDATE messages SET sealed = 1, size = ?, message_id = NULL, in_reply_to = NULL, refs = NULL,
+             from_name = NULL, from_addr = NULL, recipients = '[]', subject = '', snippet = '',
+             attachments = 0, date_ms = ?, thread = ? WHERE id = ?`,
+          )
+          .run(sealed.length, row.mtime, `u:${row.uid}`, row.id);
+        if (this.view)
+          this.view.db
+            .prepare("UPDATE messages SET sealed = 1, size = ? WHERE uid = ?")
+            .run(sealed.length, row.uid);
+        if (this.pending.length >= 500) await this.flushSealed();
+        done++;
+        onProgress?.(done, rows.length);
+      }
+      await this.flushSealed();
+      // Nothing of what they said stays in the database's files: the search index keeps deleted
+      // words in its segments until they are merged, and free pages until a vacuum.
+      this.db.exec("INSERT INTO fts (fts) VALUES ('optimize')");
+      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      this.db.exec("VACUUM");
+      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      return done;
+    });
   }
 
   /**
@@ -724,6 +1090,7 @@ export class MailLibrary {
       }
       const missing = [...onDisk].filter(([uid]) => !known.has(uid));
       const labels = new Map<string, Map<string, string[]>>();
+      const prints = new Map<string, Map<string, string>>();
       let done = 0;
       const BATCH = 200;
       for (let i = 0; i < missing.length; i += BATCH) {
@@ -737,9 +1104,25 @@ export class MailLibrary {
             if (info && bytes) {
               const unique = parseName(f.file.split("/")[1] as string).unique;
               const l = labels.get(f.account)?.get(unique) ?? [];
-              await this.indexFile(f.account, f.folder, f.file, uid, bytes, l, info.mtimeMs).catch(
-                () => {},
-              );
+              if (isSealedBytes(bytes)) {
+                // Encrypted: an outline; what it says comes when the archive is opened.
+                if (!prints.has(f.account)) prints.set(f.account, await this.readSealed(f.account));
+                this.insertRow(this.db, {
+                  uid,
+                  path: `${f.account}/${f.folder}/${f.file}`,
+                  account: f.account,
+                  folder: f.folder,
+                  size: bytes.length,
+                  mtime: Math.round(info.mtimeMs),
+                  flags: parseName(f.file.split("/")[1] as string).flags,
+                  fingerprint: prints.get(f.account)?.get(unique) ?? `sealed:${unique}`,
+                  labels: l,
+                  sealed: true,
+                });
+              } else
+                await this.indexFile(f.account, f.folder, f.file, uid, bytes, l, {
+                  mtime: info.mtimeMs,
+                }).catch(() => {});
             }
             onProgress?.(++done, missing.length);
           }
@@ -749,22 +1132,45 @@ export class MailLibrary {
           throw error;
         }
       }
-      if (missing.length > 0 || known.size !== onDisk.size) this.rethread();
+      if (missing.length > 0 || known.size !== onDisk.size) {
+        this.rethreadIn(this.db);
+        // The index in memory is made again when it is next used.
+        if (this.view) this.view.stale = true;
+      }
       return onDisk.size;
     });
+  }
+
+  private async readSealed(account: string): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    const text = await readFile(join(this.accountDir(account), SEALED_FILE), "utf8").catch(
+      () => "",
+    );
+    for (const line of text.split("\n")) {
+      try {
+        const e = JSON.parse(line) as { message?: string; fingerprint?: string };
+        if (e.message && e.fingerprint) map.set(e.message, e.fingerprint);
+      } catch {}
+    }
+    return map;
   }
 
   /** Reads every file again: the index starts over. */
   async rebuild(onProgress?: (done: number, total: number) => void): Promise<number> {
     await this.exclusive(async () => {
       this.db.exec("DELETE FROM fts; DELETE FROM attachments; DELETE FROM messages;");
+      if (this.view) this.view.stale = true;
     });
     return this.refresh(onProgress);
   }
 
   /** Threads, worked out again for the whole archive (fast: ids only). */
   rethread(): void {
-    const rows = this.db
+    for (const db of this.dbs()) this.rethreadIn(db);
+  }
+
+  private rethreadIn(db: DatabaseSync): void {
+    const rows = db
       .prepare("SELECT id, account, message_id, in_reply_to, refs, subject, thread FROM messages")
       .all() as {
       id: number;
@@ -785,24 +1191,48 @@ export class MailLibrary {
         subject: r.subject,
       })),
     );
-    const update = this.db.prepare("UPDATE messages SET thread = ? WHERE id = ?");
-    this.db.exec("BEGIN");
+    const update = db.prepare("UPDATE messages SET thread = ? WHERE id = ?");
+    db.exec("BEGIN");
     for (const r of rows) {
       const key = keys.get(r.id) as string;
       if (key !== r.thread) update.run(key, r.id);
     }
-    this.db.exec("COMMIT");
+    db.exec("COMMIT");
   }
 
   /** Sync and imports call this after a batch: threads follow what came in. */
   settle(): Promise<void> {
-    return this.exclusive(async () => this.rethread());
+    return this.exclusive(async () => {
+      await this.flushSealed();
+      this.rethread();
+    });
   }
 
   // ---------- reading ----------
 
-  private row(uid: string): Row | undefined {
-    return this.db.prepare("SELECT * FROM messages WHERE uid = ?").get(uid) as Row | undefined;
+  /** The index to read: the one in memory for a view that opened it, else the one on disk. */
+  private reader(view?: MailView): DatabaseSync {
+    if (!view || !this.view || this.view.stale) return this.db;
+    const who = createHash("sha256").update(view.identity).digest("hex");
+    return this.view.allowed.has(who) ? this.view.db : this.db;
+  }
+
+  private row(uid: string, view?: MailView): Row | undefined {
+    return this.reader(view).prepare("SELECT * FROM messages WHERE uid = ?").get(uid) as
+      | Row
+      | undefined;
+  }
+
+  /** A message file's bytes: an encrypted one decrypted with the view's key. */
+  private async bytesOf(row: Row, view?: MailView): Promise<Uint8Array | undefined> {
+    const bytes = await readFile(join(this.root, row.path)).catch(() => undefined);
+    if (!bytes || !isSealedBytes(bytes)) return bytes;
+    if (!view) throw new MailLocked();
+    try {
+      return await decryptBytes(view.identity, bytes);
+    } catch {
+      throw new MailLocked();
+    }
   }
 
   private summary(r: Row): MessageSummary {
@@ -828,6 +1258,12 @@ export class MailLibrary {
       thread: r.thread,
     };
     if (r.thread_size !== undefined) s.threadSize = r.thread_size;
+    if (r.sealed) {
+      s.encrypted = true;
+      // Read from the index on disk: what it says isn't known there.
+      if (!r.subject && r.from_addr === null && r.snippet === "" && r.message_id === null)
+        s.locked = true;
+    }
     return s;
   }
 
@@ -836,7 +1272,7 @@ export class MailLibrary {
   }
 
   /** Messages, newest first, by folder or all, with filters; pages by the last one seen. */
-  messages(query: ListQuery = {}): MessageSummary[] {
+  messages(query: ListQuery = {}, view?: MailView): MessageSummary[] {
     const where: string[] = [];
     const params: (string | number)[] = [];
     if (query.account) {
@@ -851,7 +1287,7 @@ export class MailLibrary {
       where.push("EXISTS (SELECT 1 FROM json_each(messages.labels) WHERE value = ?)");
       params.push(query.label);
     }
-    return this.list(where, params, query);
+    return this.list(where, params, query, undefined, view);
   }
 
   private list(
@@ -859,6 +1295,7 @@ export class MailLibrary {
     params: (string | number)[],
     query: Pick<ListQuery, "unread" | "flagged" | "attachments" | "after" | "limit">,
     match?: string,
+    view?: MailView,
   ): MessageSummary[] {
     const w = [...where];
     const p: (string | number | null)[] = [...params];
@@ -874,7 +1311,7 @@ export class MailLibrary {
       p.push(match);
     }
     const limit = Math.min(Math.max(query.limit ?? 100, 1), 1000);
-    const rows = this.db
+    const rows = this.reader(view)
       .prepare(
         `SELECT messages.*, (SELECT COUNT(*) FROM messages t WHERE t.thread = messages.thread) AS thread_size
          FROM messages ${w.length ? `WHERE ${w.join(" AND ")}` : ""}
@@ -885,7 +1322,11 @@ export class MailLibrary {
   }
 
   /** Search with operators (see search.ts), newest first. */
-  search(q: string, query: Pick<ListQuery, "after" | "limit" | "account"> = {}): MessageSummary[] {
+  search(
+    q: string,
+    query: Pick<ListQuery, "after" | "limit" | "account"> = {},
+    view?: MailView,
+  ): MessageSummary[] {
     const s = parseSearch(q);
     if (!s.match && s.where.length === 0) return [];
     const where = [...s.where];
@@ -895,7 +1336,7 @@ export class MailLibrary {
       params.push(query.account);
     }
     try {
-      return this.list(where, params, query, s.match || undefined);
+      return this.list(where, params, query, s.match || undefined, view);
     } catch {
       // A query FTS5 can't read: no hits rather than an error.
       return [];
@@ -903,11 +1344,11 @@ export class MailLibrary {
   }
 
   /** The messages of a message's thread, oldest first. */
-  thread(uid: string): MessageSummary[] {
-    const row = this.row(uid);
+  thread(uid: string, view?: MailView): MessageSummary[] {
+    const row = this.row(uid, view);
     if (!row) return [];
     return (
-      this.db
+      this.reader(view)
         .prepare("SELECT * FROM messages WHERE thread = ? ORDER BY date_ms, uid")
         .all(row.thread) as unknown as Row[]
     ).map((r) => this.summary(r));
@@ -919,11 +1360,17 @@ export class MailLibrary {
     return row ? join(this.root, row.path) : undefined;
   }
 
-  /** One message: who, what, its text, its attachments (read from the file). */
-  async message(uid: string): Promise<MessageDetail | undefined> {
+  /** A message as it is (RFC 822): an encrypted one decrypted with the view's key. */
+  async raw(uid: string, view?: MailView): Promise<Uint8Array | undefined> {
     const row = this.row(uid);
+    return row ? this.bytesOf(row, view) : undefined;
+  }
+
+  /** One message: who, what, its text, its attachments (read from the file). */
+  async message(uid: string, view?: MailView): Promise<MessageDetail | undefined> {
+    const row = this.row(uid, view);
     if (!row) return undefined;
-    const bytes = await readFile(join(this.root, row.path)).catch(() => undefined);
+    const bytes = await this.bytesOf(row, view);
     if (!bytes) return undefined;
     const email = await parseMessage(bytes);
     const parsed = fromEmail(email);
@@ -932,7 +1379,7 @@ export class MailLibrary {
       if (a.address !== undefined) replyTo.push({ name: a.name ?? "", address: a.address });
     }
     return {
-      ...this.summary({ ...row, thread_size: this.threadSize(row.thread) }),
+      ...this.summary({ ...row, thread_size: this.threadSize(row.thread, view) }),
       to: parsed.to,
       messageId: row.message_id,
       cc: parsed.cc,
@@ -945,9 +1392,11 @@ export class MailLibrary {
     };
   }
 
-  private threadSize(thread: string): number {
+  private threadSize(thread: string, view?: MailView): number {
     return (
-      this.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE thread = ?").get(thread) as {
+      this.reader(view)
+        .prepare("SELECT COUNT(*) AS n FROM messages WHERE thread = ?")
+        .get(thread) as {
         n: number;
       }
     ).n;
@@ -957,10 +1406,11 @@ export class MailLibrary {
   async attachment(
     uid: string,
     part: number,
+    view?: MailView,
   ): Promise<{ name: string; type: string; bytes: Uint8Array } | undefined> {
-    const file = this.file(uid);
-    if (!file) return undefined;
-    const email = await parseMessage(await readFile(file));
+    const raw = await this.raw(uid, view);
+    if (!raw) return undefined;
+    const email = await parseMessage(raw);
     const info = attachmentsOf(email)[part];
     const bytes = attachmentBytes(email, part);
     if (!info || !bytes) return undefined;
@@ -968,10 +1418,13 @@ export class MailLibrary {
   }
 
   /** Every attachment a message carries (not the pictures shown in its text), with its bytes. */
-  async attachments(uid: string): Promise<{ name: string; type: string; bytes: Uint8Array }[]> {
-    const file = this.file(uid);
-    if (!file) return [];
-    const email = await parseMessage(await readFile(file));
+  async attachments(
+    uid: string,
+    view?: MailView,
+  ): Promise<{ name: string; type: string; bytes: Uint8Array }[]> {
+    const raw = await this.raw(uid, view);
+    if (!raw) return [];
+    const email = await parseMessage(raw);
     const out: { name: string; type: string; bytes: Uint8Array }[] = [];
     for (const info of attachmentsOf(email)) {
       if (info.inline) continue;
@@ -986,10 +1439,10 @@ export class MailLibrary {
    * carries put in place (cid:), nothing that refreshes or sends a referrer. Whether remote
    * images load is up to the page's Content-Security-Policy, not this.
    */
-  async page(uid: string): Promise<string | undefined> {
-    const file = this.file(uid);
-    if (!file) return undefined;
-    const email = await parseMessage(await readFile(file));
+  async page(uid: string, view?: MailView): Promise<string | undefined> {
+    const raw = await this.raw(uid, view);
+    if (!raw) return undefined;
+    const email = await parseMessage(raw);
     const head =
       '<meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="x-dns-prefetch-control" content="off"><base target="_blank">' +
       "<style>html{color-scheme:light}body{margin:0;padding:16px 20px;font:15px/1.55 system-ui,sans-serif;color:#1e1a15;background:#fff;overflow-wrap:anywhere}img{max-width:100%;height:auto}pre{white-space:pre-wrap;font:inherit}blockquote{margin-left:0;padding-left:12px;border-left:3px solid #ddd;color:#555}</style>";
@@ -1017,7 +1470,11 @@ export class MailLibrary {
   // ---------- changing ----------
 
   /** Marks a message read or unread, flagged or not: in its file's name, as Maildir does. */
-  setFlags(uid: string, change: { seen?: boolean; flagged?: boolean }): Promise<MessageSummary> {
+  setFlags(
+    uid: string,
+    change: { seen?: boolean; flagged?: boolean },
+    view?: MailView,
+  ): Promise<MessageSummary> {
     return this.exclusive(async () => {
       const row = this.row(uid);
       if (!row) throw new MailError("no such message");
@@ -1034,10 +1491,13 @@ export class MailLibrary {
       const dir = join(this.root, ...parts.slice(0, -2));
       const next = await renameFlags(dir, file, flags);
       const path = [...parts.slice(0, -2), ...next.split("/")].join("/");
-      this.db
-        .prepare("UPDATE messages SET flags = ?, path = ? WHERE id = ?")
-        .run(flags, path, row.id);
-      return this.summary({ ...row, flags, path });
+      for (const db of this.dbs())
+        db.prepare("UPDATE messages SET flags = ?, path = ? WHERE uid = ?").run(
+          flags,
+          path,
+          row.uid,
+        );
+      return this.summary(this.row(uid, view) ?? { ...row, flags, path });
     });
   }
 
@@ -1055,9 +1515,12 @@ export class MailLibrary {
       const dir = join(this.root, ...parts.slice(0, -2));
       const next = await renameFlags(dir, parts.slice(-2).join("/"), sorted);
       const path = [...parts.slice(0, -2), ...next.split("/")].join("/");
-      this.db
-        .prepare("UPDATE messages SET flags = ?, path = ? WHERE id = ?")
-        .run(sorted, path, row.id);
+      for (const db of this.dbs())
+        db.prepare("UPDATE messages SET flags = ?, path = ? WHERE uid = ?").run(
+          sorted,
+          path,
+          row.uid,
+        );
       return true;
     });
   }
@@ -1088,8 +1551,14 @@ export class MailLibrary {
         this.deleted.add(`${row.account}\0${row.fingerprint}`);
         const parts = row.path.split("/");
         await removeMessage(join(this.root, ...parts.slice(0, -2)), parts.slice(-2).join("/"));
-        this.db.prepare("DELETE FROM fts WHERE rowid = ?").run(row.id);
-        this.db.prepare("DELETE FROM messages WHERE id = ?").run(row.id);
+        for (const db of this.dbs()) {
+          const r = db.prepare("SELECT id FROM messages WHERE uid = ?").get(row.uid) as
+            | { id: number }
+            | undefined;
+          if (!r) continue;
+          db.prepare("DELETE FROM fts WHERE rowid = ?").run(r.id);
+          db.prepare("DELETE FROM messages WHERE id = ?").run(r.id);
+        }
       }
       return rows.length;
     });
@@ -1135,6 +1604,33 @@ export function escapeHtml(text: string): string {
 }
 
 export class MailError extends Error {}
+
+/** An encrypted message, and no key that opens it. */
+export class MailLocked extends MailError {
+  constructor() {
+    super("this message is encrypted; unlock (decrypting on the server) to read it");
+  }
+}
+
+/** A message's unique name, from its path in the archive. */
+function uniqueOf(path: string): string {
+  return parseName(path.split("/").at(-1) as string).unique;
+}
+
+/** What an encrypted summary keeps of a parsed message (its text shortened). */
+function summaryOf(u: string, account: string, print: string, parsed: Parsed): SealedSummary {
+  const { html: _html, ...rest } = parsed;
+  return {
+    u,
+    account,
+    fingerprint: print,
+    p: {
+      ...rest,
+      text: rest.text.slice(0, SEALED_TEXT),
+      attachmentText: rest.attachmentText.slice(0, SEALED_TEXT / 4),
+    },
+  };
+}
 
 async function atomicWrite(path: string, text: string): Promise<void> {
   const tmp = `${path}.${process.pid}.tmp`;

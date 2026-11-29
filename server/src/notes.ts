@@ -1,6 +1,6 @@
 // Notes on the web: the notes and notebooks of a library, one note, saving (checked against what
-// was read: one writer at a time), moving, attachments, and deleting into the library's bin.
-// See spec/notes.md.
+// was read; a change made meanwhile is merged), who else has a note open, moving, attachments,
+// and deleting into the library's bin. See spec/notes.md.
 
 import { BIN_DAYS, FileBin, FileSpace, FileSpaceError } from "@allod/files-server";
 import { NotesError } from "@allod/notes-server";
@@ -24,6 +24,9 @@ export function notesRoutes(router: Router, ctx: Context, userOf: (req: Request)
     }
   };
   const pathOf = (req: Request) => req.query.get("path") ?? "";
+  /** Who has which note open: by library and note id, each user's name and when last seen. */
+  const watching = new Map<string, Map<number, { name: string; at: number }>>();
+  const SEEN_MS = 15_000;
   const bin = (root: string) => new FileBin(new FileSpace(root, { writable: true }));
 
   /** Every note (without its text), the notebooks, and the labels with how many use each. */
@@ -53,6 +56,7 @@ export function notesRoutes(router: Router, ctx: Context, userOf: (req: Request)
     const b = await readJson<{
       path?: string;
       etag?: string;
+      base?: { title?: unknown; body?: unknown };
       folder?: string;
       title?: string;
       body?: string;
@@ -66,6 +70,9 @@ export function notesRoutes(router: Router, ctx: Context, userOf: (req: Request)
       notes.save({
         ...(b.path ? { path: String(b.path) } : {}),
         ...(b.etag !== undefined ? { etag: String(b.etag) } : {}),
+        ...(b.base && typeof b.base === "object"
+          ? { base: { title: String(b.base.title ?? ""), body: String(b.base.body ?? "") } }
+          : {}),
         ...(b.folder !== undefined ? { folder: String(b.folder) } : {}),
         title: String(b.title ?? ""),
         body: String(b.body ?? ""),
@@ -78,6 +85,28 @@ export function notesRoutes(router: Router, ctx: Context, userOf: (req: Request)
       }),
     );
     return { note };
+  });
+
+  /**
+   * A note open in the app, every few seconds: its version now (to show a change made
+   * elsewhere), and who else has it open.
+   */
+  router.get("/api/notes/:id/watch", async (req) => {
+    const user = userOf(req);
+    const { lib, notes } = open(req);
+    const note = await wrap(() => notes.note(pathOf(req)));
+    const key = `${lib.id}\0${note.id}`;
+    const now = Date.now();
+    const here = watching.get(key) ?? new Map();
+    here.set(user.id, { name: user.displayName || user.username, at: now });
+    for (const [id, w] of here) if (now - w.at > SEEN_MS) here.delete(id);
+    watching.set(key, here);
+    for (const [k, m] of watching)
+      if (![...m.values()].some((w) => now - w.at <= SEEN_MS)) watching.delete(k);
+    return {
+      etag: note.etag,
+      editors: [...here].filter(([id]) => id !== user.id).map(([, w]) => w.name),
+    };
   });
 
   router.post("/api/notes/:id/move", async (req) => {

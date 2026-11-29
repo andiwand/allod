@@ -22,6 +22,7 @@ import {
   post,
   qs,
   requireUnlock,
+  ShareLink,
   Sharing,
   saveBlob,
   seal,
@@ -160,6 +161,8 @@ let sharing = $state(false);
 
 /** On a phone: the row whose other actions are shown. */
 let acting: Entry | undefined = $state();
+/** The entry a link is being made for. */
+let linking: Entry | undefined = $state();
 /** Turning a folder's rule on: whether to encrypt what is there already too. */
 let ruling: { also: boolean } | undefined = $state();
 let error = $state("");
@@ -1016,6 +1019,9 @@ const daysLeft = (i: BinItem, days: number) =>
                     <button class="icon-btn wide" aria-label="Encrypt {e.name}" title="Encrypt it here" onclick={() => encryptItem(e)} disabled={!!working}><Icon name="lock" size={17} /></button>
                   {/if}
                 {/if}
+                {#if place?.kind === "files" && !e.encrypted}
+                  <button class="icon-btn wide" aria-label="Share {e.name} by link" title="Share by link" onclick={() => (linking = e)}><Icon name="link" size={17} /></button>
+                {/if}
                 <button class="icon-btn" aria-label="Rename {label(e)}" title="Rename" onclick={async () => { if (e.encrypted && !(await unlocked(e))) return; renaming = e; newName = label(e); }}><Icon name="edit" size={17} /></button>
                 <button class="icon-btn wide" aria-label="Move {label(e)}" title="Move to…" onclick={() => startMove(e)}><Icon name="move" size={17} /></button>
                 <button class="icon-btn wide" aria-label="Delete {label(e)}" title="Delete (to the bin)" onclick={() => remove(e)}><Icon name="trash" size={17} /></button>
@@ -1104,6 +1110,9 @@ const daysLeft = (i: BinItem, days: number) =>
     {@const e = acting}
     <div class="sheet">
       <button class="dir" onclick={() => { acting = undefined; startMove(e); }}><Icon name="move" size={18} /><span>Move to…</span></button>
+      {#if place?.kind === "files" && !e.encrypted}
+        <button class="dir" onclick={() => { acting = undefined; linking = e; }}><Icon name="link" size={18} /><span>Share by link</span></button>
+      {/if}
       {#if encryption?.available && seal.setUp}
         {#if e.encrypted}
           <button class="dir" disabled={!!working} onclick={() => { acting = undefined; decryptItem(e); }}><Icon name="unlock" size={18} /><span>Decrypt: keep it plain here</span></button>
@@ -1117,6 +1126,9 @@ const daysLeft = (i: BinItem, days: number) =>
 </Dialog>
 
 {#if place}<Sharing library={place.id} bind:open={sharing} />{/if}
+{#if place && linking}
+  <ShareLink library={place.id} path={linking.path} title={linking.name} bind:open={() => !!linking, (v) => !v && (linking = undefined)} />
+{/if}
 
 <Dialog bind:open={making} title="New folder" width={400}>
   <form id="mk" onsubmit={(e) => { e.preventDefault(); makeFolder(); }}>

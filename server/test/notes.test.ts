@@ -181,3 +181,89 @@ it("imports Google Keep from a Takeout .zip", async () => {
   expect(note).toMatchObject({ title: "Trip ideas", color: "blue" });
   expect(note.body).toContain("Trieste in May");
 });
+
+it("merges two people's changes to one note, and tells who else has it open", async () => {
+  // Ben may write in Anna's notes.
+  await call("POST", "/api/admin/users", { username: "ben", password: "ben password" });
+  const users = (await call("GET", "/api/admin/users")).data.users as {
+    id: number;
+    username: string;
+  }[];
+  const benId = users.find((u) => u.username === "ben")?.id;
+  expect(
+    (await call("PUT", `/api/admin/libraries/${lib}/members`, { userId: benId, role: "write" }))
+      .status,
+  ).toBe(200);
+  let benCookie = "";
+  const ben = async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(base + path, {
+      method,
+      headers: {
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        ...(method !== "GET" ? { "x-allod": "1" } : {}),
+        ...(benCookie ? { cookie: benCookie } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    const set = res.headers.get("set-cookie");
+    if (set) benCookie = set.split(";")[0] ?? "";
+    // biome-ignore lint/suspicious/noExplicitAny: test data
+    return { status: res.status, data: (await res.json().catch(() => ({}))) as any };
+  };
+  await ben("POST", "/api/login", { username: "ben", password: "ben password" });
+
+  const made = (
+    await call("POST", `/api/notes/${lib}/note`, {
+      title: "Trip",
+      body: "Train at 9\nHotel: ?\nBring: map",
+    })
+  ).data.note;
+  const read = { title: made.title, body: made.body };
+  // Both have it open.
+  expect(
+    (await call("GET", `/api/notes/${lib}/watch?path=${encodeURIComponent(made.path)}`)).data
+      .editors,
+  ).toEqual([]);
+  expect(
+    (await ben("GET", `/api/notes/${lib}/watch?path=${encodeURIComponent(made.path)}`)).data
+      .editors,
+  ).toEqual(["Anna"]);
+  expect(
+    (await call("GET", `/api/notes/${lib}/watch?path=${encodeURIComponent(made.path)}`)).data
+      .editors,
+  ).toEqual(["ben"]);
+  // Anna changes the hotel, Ben what to bring, both from the same version.
+  const a = await call("POST", `/api/notes/${lib}/note`, {
+    path: made.path,
+    etag: made.etag,
+    base: read,
+    title: "Trip",
+    body: "Train at 9\nHotel: Seeblick\nBring: map",
+  });
+  expect(a.data.note.merged).toBeUndefined();
+  const b = await ben("POST", `/api/notes/${lib}/note`, {
+    path: made.path,
+    etag: made.etag,
+    base: read,
+    title: "Trip",
+    body: "Train at 9\nHotel: ?\nBring: map, boots",
+  });
+  expect(b.status).toBe(200);
+  expect(b.data.note.merged).toEqual({ clean: true });
+  expect(b.data.note.body).toBe("Train at 9\nHotel: Seeblick\nBring: map, boots");
+  // The watch shows the new version to Anna.
+  expect(
+    (await call("GET", `/api/notes/${lib}/watch?path=${encodeURIComponent(made.path)}`)).data.etag,
+  ).toBe(b.data.note.etag);
+  // Without a base, a stale save is still refused.
+  expect(
+    (
+      await call("POST", `/api/notes/${lib}/note`, {
+        path: made.path,
+        etag: made.etag,
+        title: "Trip",
+        body: "x",
+      })
+    ).status,
+  ).toBe(409);
+});

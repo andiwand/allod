@@ -5,6 +5,50 @@
 
 ARG NODE_VERSION=24
 
+# A small ffmpeg: Allod uses it only to take one frame of a video as a JPEG (server/src/thumbs.ts),
+# so it is built with just the demuxers and decoders of the videos phones and cameras make, and
+# the JPEG encoder; static, a few megabytes in place of Debian's ffmpeg with its codecs and
+# libraries (some 385 MB). Built on the build machine for the target (no emulation, so the arm64
+# image doesn't take an hour). The release is pinned by its hash (checked against the signature
+# of FFmpeg's release key, FCF986EA15E6E293A5644F10B4322F04D67658D8, when it was chosen).
+FROM --platform=$BUILDPLATFORM debian:trixie-slim AS ffmpeg
+ARG TARGETARCH
+ARG BUILDARCH
+ARG FFMPEG_VERSION=9.1
+ARG FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl xz-utils make pkg-config \
+      gcc libc6-dev \
+      $( [ "$TARGETARCH" = "$BUILDARCH" ] || { [ "$TARGETARCH" = arm64 ] \
+           && echo gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+           || echo gcc-x86-64-linux-gnu libc6-dev-amd64-cross; } ) \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+RUN curl -fsSLo ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" \
+ && echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | sha256sum -c - \
+ && tar -xJf ffmpeg.tar.xz --strip-components=1 \
+ && rm ffmpeg.tar.xz
+RUN set -e; \
+    case "$TARGETARCH" in arm64) arch=aarch64 ;; amd64) arch=x86_64 ;; *) echo "no ffmpeg for $TARGETARCH" >&2; exit 1 ;; esac; \
+    cross=""; \
+    if [ "$TARGETARCH" != "$BUILDARCH" ]; then \
+      cross="--enable-cross-compile --cross-prefix=${arch}-linux-gnu- --target-os=linux"; \
+    fi; \
+    ./configure --prefix=/opt/ffmpeg --arch="$arch" $cross \
+      --disable-everything --disable-autodetect --disable-network --disable-doc --disable-debug \
+      --enable-small --disable-ffplay --disable-ffprobe --disable-x86asm \
+      --enable-protocol=file,pipe \
+      --enable-demuxer=mov,matroska,avi,mpegts,mpegps,flv,asf,m4v,h264,hevc \
+      --enable-parser=h264,hevc,vp8,vp9,mpeg4video,mpegvideo,mjpeg,h263,vc1 \
+      --enable-decoder=h264,hevc,vp8,vp9,mpeg4,mpeg1video,mpeg2video,mjpeg,prores,h263,msmpeg4v3,wmv3,vc1,dvvideo \
+      --enable-encoder=mjpeg --enable-muxer=image2 \
+      --enable-filter=scale,format,null,setparams --enable-swscale \
+      --pkg-config-flags=--static --extra-ldflags=-static \
+ && make -j"$(nproc)" \
+ && make install
+# Built for this machine: it must run (a cross build is tried in the final stage's check).
+RUN if [ "$TARGETARCH" = "$BUILDARCH" ]; then /opt/ffmpeg/bin/ffmpeg -hide_banner -version; fi
+
 FROM node:${NODE_VERSION}-slim AS base
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 WORKDIR /app
@@ -94,13 +138,15 @@ COPY sources/google-keep/src sources/google-keep/src
 COPY server/src server/src
 
 FROM node:${NODE_VERSION}-slim
-# perl runs exiftool (bundled by exiftool-vendored); ffmpeg makes video previews; heif-convert
-# reads iPhone photos (HEIC); tini forwards signals and reaps processes.
+# perl runs exiftool (bundled by exiftool-vendored); heif-convert reads iPhone photos (HEIC);
+# tini forwards signals and reaps processes. ffmpeg (video previews) comes from its own stage.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends perl tini ffmpeg libheif-examples \
+ && apt-get install -y --no-install-recommends perl tini libheif-examples \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /data /config /import \
  && chown node:node /data /config
+COPY --from=ffmpeg /opt/ffmpeg/bin/ffmpeg /usr/local/bin/ffmpeg
+RUN ffmpeg -hide_banner -version >/dev/null
 COPY --from=deps /app /app
 COPY --from=web /app/server/web/dist /app/server/web/dist
 COPY --chmod=755 server/docker-entrypoint.sh /usr/local/bin/allod-entrypoint

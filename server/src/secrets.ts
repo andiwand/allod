@@ -4,7 +4,7 @@
 // the state database, bound to what they are for. Never in the data folder, never sent back to
 // a browser. An admin of the server can still read them: the web app says so.
 
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -51,6 +51,11 @@ export class Secrets {
     if (key.length !== 32) throw new Error(`${this.keyPath} is not a key of 32 bytes`);
     this.key = key;
     return key;
+  }
+
+  /** A key for one use, made from the server's key (the same for the same `label`). */
+  derive(label: string): Uint8Array {
+    return new Uint8Array(createHmac("sha256", this.keyOf()).update(`allod:${label}`).digest());
   }
 
   set(scope: string, value: string): void {

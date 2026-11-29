@@ -154,7 +154,8 @@ open, new, renamed and gone files are picked up):
 
 - `messages`: unique name, path, account, folder, size, flags, fingerprint, Message-ID,
   In-Reply-To, References, from, to and cc, subject, date, a snippet, the number of
-  attachments, labels, thread.
+  attachments, labels, thread, and whether it is encrypted (then only an outline; see
+  "Encryption").
 - `attachments`: per message its parts (name, type, size, whether shown inline by `cid:`); their
   bytes stay in the message.
 - `fts`: FTS5 over subject, sender, recipients and text (the plain text, or the HTML's text),
@@ -172,6 +173,36 @@ other mail of that subject in the same account.
 `cc:`), `subject:`, `has:attachment`, `is:unread`, `is:read`, `is:flagged`, `in:<folder>`,
 `label:<label>`, `before:`, `after:` and `on:` (with `2019`, `2019-05` or `2019-05-01`; dates in
 UTC). `"Quoted phrases"` stay together, also after an operator.
+
+## Encryption
+
+An archive can keep its mail encrypted (see [`encryption.md`](encryption.md)): `[encryption]
+everything = true` in `allod.toml`, turned on in the web app (Encryption, under the accounts),
+which also encrypts what is there, as a job.
+
+- **Who for:** the archive's recipients, `.allod-keys/recipients.txt` (its owner's key).
+- **The server encrypts.** It fetches mail and reads imports, so it sees each message as it
+  comes, as before. It keeps only the encrypted file. Encrypting needs no key, so syncs go on
+  while nobody is there.
+- **A message** stays in its Maildir under its usual name (flags, folder, deleting all work as
+  before), but the file is an age file of the raw message. Other mail programs can't read it.
+- **What the server knows without a key:** when each message came (the name's seconds, the
+  file's time), its folder, its flags, its size, Gmail's labels, and a fingerprint (in the
+  account's `sealed.jsonl`, `{"message", "fingerprint"}` per line) so the same mail isn't
+  stored twice. Whoever has a copy of a message can tell whether it is in the archive.
+- **The index on disk** keeps only that outline for an encrypted message (no subject, people,
+  text or attachment names; not in the search index). What the index needs of each (who, what,
+  the first 16 KB of its text, its attachments) is in encrypted summaries,
+  `.allod/sealed/*.age`, JSON Lines written as mail comes in, joined into one file when opened.
+- **Opened with a key:** while the server holds a session's key (unlocking with "decrypt on
+  the server") and it is one of the recipients, the full index is made **in memory** from the
+  summaries (a message without one is read itself), and reading, threads and search work as
+  before. It is dropped when a key is forgotten (locking, or 30 minutes unused). Decrypting in
+  the browser doesn't open mail: the archive and its search live on the server.
+- **Turning it on** encrypts each plain message in place, takes what they said out of the index,
+  merges the search index and vacuums the database, so it doesn't stay in free pages. The disk
+  may still hold the old blocks until they are written over.
+- **Turning it off** encrypts no new mail; what is encrypted stays so.
 
 ## In the web app
 
@@ -196,4 +227,4 @@ UTC). `"Quoted phrases"` stay together, also after an operator.
 - Gmail over OAuth (today: an app password), Gmail's labels pushed back.
 - Restore: copying an account, or a folder, back to a server with IMAP `APPEND`.
 - `.eml` files and Outlook's `.pst` as imports; exporting a folder as mbox.
-- Search across apps; questions over mail with a local model.
+- Questions over mail with a local model.

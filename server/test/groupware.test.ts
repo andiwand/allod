@@ -341,3 +341,38 @@ it("keeps writes within the owner's quota, and shows no pictures from the web", 
   expect(all.find((c) => c.fullName === "Inline")?.photo).toBe("data:image/jpeg;base64,/9j/4AAQ");
   expect(books.length).toBeGreaterThan(0);
 });
+
+it("tells phones what changed since their last sync (sync tokens)", async () => {
+  const list = await dav(
+    "PROPFIND",
+    "/dav/calendars/",
+    '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:sync-token/></d:prop></d:propfind>',
+    { depth: "1" },
+  );
+  const calHref = /<D:href>(\/dav\/calendars\/\d+~Calendar\/)<\/D:href>/.exec(
+    list.text,
+  )?.[1] as string;
+  const sync = (token: string) =>
+    dav(
+      "REPORT",
+      calHref,
+      `<?xml version="1.0"?><d:sync-collection xmlns:d="DAV:"><d:sync-token>${token}</d:sync-token><d:sync-level>1</d:sync-level><d:prop><d:getetag/></d:prop></d:sync-collection>`,
+    );
+  const first = await sync("");
+  expect(first.status).toBe(207);
+  const token1 = /<D:sync-token>([^<]+)</.exec(first.text)?.[1] as string;
+  expect(token1).toMatch(/^urn:allod:sync:\d+$/);
+  await dav("PUT", `${calHref}s1.ics`, EVENT("One").replace("phone-1", "s1"));
+  await dav("PUT", `${calHref}s2.ics`, EVENT("Two").replace("phone-1", "s2"));
+  const second = await sync(token1);
+  expect(second.text).toContain("s1.ics");
+  expect(second.text).toContain("s2.ics");
+  const token2 = /<D:sync-token>([^<]+)</.exec(second.text)?.[1] as string;
+  await dav("DELETE", `${calHref}s1.ics`);
+  const third = await sync(token2);
+  expect(third.text).toMatch(/s1\.ics<\/D:href><D:status>HTTP\/1\.1 404/);
+  expect(third.text).not.toContain("s2.ics");
+  const bad = await sync("urn:allod:sync:999999");
+  expect(bad.status).toBe(403);
+  expect(bad.text).toContain("valid-sync-token");
+});

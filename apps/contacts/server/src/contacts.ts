@@ -209,7 +209,7 @@ export class ContactsLibrary {
     many("adr", input.addresses);
     card.updatePropertyWithValue(
       "rev",
-      ICAL.Time.now().toString().replace(/[-:]/g, "").slice(0, 15) + "Z",
+      `${ICAL.Time.now().toString().replace(/[-:]/g, "").slice(0, 15)}Z`,
     );
     const r = await this.store.put(book, name, card.toString(), {
       ...(existing ? { ifMatch: existing.etag } : { ifNoneMatch: true }),

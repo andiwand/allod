@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- **Calendar: week and day views, and tasks.** Besides the month, a week and a day with the
+  hours (events at the same time side by side, the time now; double-click an hour for a new
+  event). Tasks (open ones first, by when they are due) made, ticked done and back, with a
+  due date; they are kept in the calendars, so task apps that sync over CalDAV see them.
+- **Invitations:** an invitation in Mail has "Add to calendar".
+- **Faster sync for phones:** calendars and address books answer "what changed since last
+  time" (sync tokens), so a phone no longer compares everything.
+- **Encrypted Mail and Messages.** Turn on Encryption in Mail or Messages: every message (and
+  every chat, with its media and its name) is kept encrypted for your key, what is there as a
+  job, what comes in as it arrives. Mail syncs and imports go on while you are away. Reading
+  and search need your key on the server (unlock with "decrypt on the server"); without it the
+  app shows only when each message came. Nothing of what they say stays on disk readable: not
+  the files, not the search index. `allod seal open` writes plain copies of both.
+- **Share links.** A file, a folder or an album, for anyone you give the link to: they look and
+  download (also everything as a zip), nobody can change anything. A link can end after a
+  day, a week, a month or a year, and ask for a password. Your links are under your name →
+  Shared links, where you take one back. Encrypted things aren't shared this way.
+- **Notes, together:** two people (or two devices) changing a note at once no longer lose
+  anything: the changes are merged line by line, and where both changed the same line both
+  versions are kept. The note shows who else has it open, and changes made elsewhere.
+- **Backup apps over WebDAV** see what they sent into an encrypting folder under the names they
+  sent, for as long as it is there, so they don't upload it again (it was an hour).
+- **A chat's media as a zip** (the chat's ⋯ → Media as a zip).
+- A message deleted from a chat that came from a WhatsApp export stays deleted when a phone
+  backup of the same chat comes in later.
+- Photos: changes to a library run one at a time (an import, a folder being read, edits in the
+  app), so none of them sees another half done.
+- The Docker image brings an ffmpeg of its own, built for taking a frame of a video: 5 MB in
+  place of some 385 MB.
 - **Review and fixes:**
   - Notes, Calendar and Contacts (also over CalDAV and CardDAV) keep within the owner's quota.
   - A contact's picture at a web address isn't loaded (it would tell its host when you look);

@@ -5,16 +5,22 @@
 // already there standing for at most one incoming message: first by the same sender, then by
 // anyone on that side. System lines match any system line of the same minute. Used both ways: a
 // backup into a chat from exports, and an export into a chat from a backup. See "Exports and
-// backups" in spec/messages.md.
+// backups" in spec/messages.md. Messages deleted from the chat take part as tombstones (what they
+// were like, with hashes for text and sender): an incoming message matching one stays out.
 
-import type { IncomingMessage, Message } from "@allod/messages-server";
+import {
+  type IncomingMessage,
+  type Message,
+  normalizeText,
+  type Tombstone,
+  textHash,
+} from "@allod/messages-server";
+
+export { normalizeText };
 
 type Side = "me" | "other" | undefined;
 
 const minute = (time: string) => Math.floor(Date.parse(time) / 60_000);
-
-export const normalizeText = (text: string | undefined) =>
-  (text ?? "").normalize("NFC").replace(/[‎‏‪-‮]/g, "").replace(/\s+/g, " ").trim();
 
 const normalizeName = (name: string | undefined) => normalizeText(name).toLowerCase();
 const digits = (name: string | undefined) => (name ?? "").replace(/\D/g, "");
@@ -27,20 +33,42 @@ export function sameSender(a: string | undefined, b: string | undefined): boolea
   return da.length >= 6 && da === digits(b) && !/\p{L}/u.test(a) && !/\p{L}/u.test(b);
 }
 
-// Media messages are bucketed without their text: exports often drop the caption of media they
-// leave out, so a caption only has to match when the export has one.
-function key(m: { time: string; kind?: string; text?: string }, media: boolean): string {
-  if (m.kind === "system") return `${minute(m.time)}|system`;
-  return media ? `${minute(m.time)}|media` : `${minute(m.time)}|text|${normalizeText(m.text)}`;
-}
-
 const hasMedia = (m: { attachments?: unknown[]; omitted?: boolean }) =>
   Boolean(m.attachments?.length || m.omitted);
+
+/** A message there, or a deleted one's tombstone: what matching needs of it. */
+interface Candidate {
+  id: string;
+  minute: number;
+  system: boolean;
+  media: boolean;
+  /** Hash of the normalized text; undefined when it has none. */
+  text: string | undefined;
+  fromMe: boolean;
+  /** Same person as `name`? */
+  sender: (name: string | undefined) => boolean;
+  /** The message there; none for a tombstone. */
+  message?: Message;
+}
+
+const hashOf = (text: string | undefined) => {
+  const t = normalizeText(text);
+  return t ? textHash(t) : undefined;
+};
+
+// Media messages are bucketed without their text: exports often drop the caption of media they
+// leave out, so a caption only has to match when the export has one.
+function key(c: { minute: number; system: boolean; media: boolean; text: string | undefined }) {
+  if (c.system) return `${c.minute}|system`;
+  return c.media ? `${c.minute}|media` : `${c.minute}|text|${c.text ?? ""}`;
+}
 
 export interface FoldResult {
   messages: IncomingMessage[];
   /** Incoming messages found among the chat's messages under another id. */
   matched: number;
+  /** Incoming messages that are ones deleted from the chat: left out. */
+  deleted?: number;
 }
 
 export interface FoldOptions {
@@ -51,56 +79,85 @@ export interface FoldOptions {
    * only when the user said who they are. Default true.
    */
   knowsMe?: boolean;
+  /** Messages deleted from the chat (see Tombstone in the Messages library). */
+  gone?: Tombstone[];
 }
 
 /**
- * Drops incoming messages the chat already has under another id. A message there whose media
- * was left out takes the incoming media, and one without a reply the incoming reply. Replies to
- * a dropped message point to the one already there.
+ * Drops incoming messages the chat already has under another id, or had and deleted. A message
+ * there whose media was left out takes the incoming media, and one without a reply the incoming
+ * reply. Replies to a dropped message point to the one already there.
  */
 export function foldIntoExisting(
   existing: Message[],
   incoming: IncomingMessage[],
   options: FoldOptions = {},
 ): FoldResult {
-  const { me, knowsMe: incomingKnowsMe = true } = options;
+  const { me, knowsMe: incomingKnowsMe = true, gone = [] } = options;
   const incomingIds = new Set(incoming.map((m) => m.id));
   const existingIds = new Set(existing.map((m) => m.id));
-  const candidates = existing.filter((m) => !incomingIds.has(m.id));
+  const there = existing.filter((m) => !incomingIds.has(m.id));
+  const candidates: Candidate[] = [
+    ...there.map((m) => ({
+      id: m.id,
+      minute: minute(m.time),
+      system: m.kind === "system",
+      media: hasMedia(m),
+      text: hashOf(m.text),
+      fromMe: !!m.fromMe || (!!me && sameSender(m.sender, me)),
+      sender: (name: string | undefined) => sameSender(m.sender, name),
+      message: m,
+    })),
+    ...gone
+      .filter((t) => !incomingIds.has(t.id))
+      .map((t) => ({
+        id: t.id,
+        minute: t.minute,
+        system: !!t.system,
+        media: !!t.media,
+        text: t.text,
+        fromMe: !!t.fromMe,
+        sender: (name: string | undefined) =>
+          !!t.sender && !!name && t.sender === textHash(normalizeName(name)),
+      })),
+  ];
   if (candidates.length === 0) return { messages: incoming, matched: 0 };
   // The export says who the user is; the backup's own messages take that name.
   const exportMe =
-    me || !incomingKnowsMe ? undefined : candidates.find((c) => c.fromMe && c.sender)?.sender;
+    me || !incomingKnowsMe ? undefined : there.find((c) => c.fromMe && c.sender)?.sender;
 
   const knowsMe = Boolean(me) || candidates.some((c) => c.fromMe);
-  const sideOf = (c: Message): Side =>
-    c.fromMe || (me && sameSender(c.sender, me)) ? "me" : knowsMe ? "other" : undefined;
-  const buckets = new Map<string, Message[]>();
+  const sideOf = (c: Candidate): Side => (c.fromMe ? "me" : knowsMe ? "other" : undefined);
+  const buckets = new Map<string, Candidate[]>();
   for (const c of candidates) {
-    const k = key(c, hasMedia(c));
+    const k = key(c);
     const list = buckets.get(k);
     if (list) list.push(c);
     else buckets.set(k, [c]);
   }
 
-  const match = new Map<IncomingMessage, Message>();
-  const used = new Set<Message>();
+  const match = new Map<IncomingMessage, Candidate>();
+  const used = new Set<Candidate>();
   // Pass 1: the same sender (or the user on both sides); pass 2: anyone on the same side.
   for (const strict of [true, false]) {
     for (const m of incoming) {
       if (match.has(m) || existingIds.has(m.id)) continue;
-      const list = buckets.get(key(m, hasMedia(m)));
+      const mine = {
+        minute: minute(m.time),
+        system: m.kind === "system",
+        media: hasMedia(m),
+        text: hashOf(m.text),
+      };
+      const list = buckets.get(key(mine));
       if (!list) continue;
       const side: Side = m.fromMe ? "me" : incomingKnowsMe ? "other" : undefined;
       const found = list.find((c) => {
         if (used.has(c)) return false;
-        if (m.kind === "system") return true;
-        const caption = normalizeText(c.text);
-        if (hasMedia(m) && caption && normalizeText(m.text) && caption !== normalizeText(m.text))
-          return false;
+        if (mine.system) return true;
+        if (mine.media && c.text && mine.text && c.text !== mine.text) return false;
         const cs = sideOf(c);
         if (cs !== undefined && side !== undefined && cs !== side) return false;
-        return !strict || (cs === "me" && side === "me") || sameSender(c.sender, m.sender);
+        return !strict || (cs === "me" && side === "me") || c.sender(m.sender);
       });
       if (found) {
         used.add(found);
@@ -112,6 +169,8 @@ export function foldIntoExisting(
 
   const renamed = new Map([...match].map(([m, c]) => [m.id, c.id]));
   const messages: IncomingMessage[] = [];
+  let matched = 0;
+  let deleted = 0;
   for (const m of incoming) {
     const c = match.get(m);
     const replyTo = m.replyTo ? (renamed.get(m.replyTo) ?? m.replyTo) : undefined;
@@ -124,15 +183,22 @@ export function foldIntoExisting(
       );
       continue;
     }
+    const had = c.message;
+    // Deleted from the chat: it stays out.
+    if (!had) {
+      deleted++;
+      continue;
+    }
+    matched++;
     // The message there stays; it gains the incoming media when it lacked it, and the reply an
     // export can't show.
-    const reply = replyTo && !c.replyTo && replyTo !== c.id ? { replyTo } : {};
-    if (c.omitted && m.attachments?.length) {
-      const { attachments: _old, omitted: _omitted, ...kept } = c;
+    const reply = replyTo && !had.replyTo && replyTo !== had.id ? { replyTo } : {};
+    if (had.omitted && m.attachments?.length) {
+      const { attachments: _old, omitted: _omitted, ...kept } = had;
       messages.push({ ...kept, ...reply, attachments: m.attachments });
     } else if (reply.replyTo) {
-      messages.push({ id: c.id, time: c.time, ...reply });
+      messages.push({ id: had.id, time: had.time, ...reply });
     }
   }
-  return { messages, matched: match.size };
+  return { messages, matched, ...(deleted ? { deleted } : {}) };
 }

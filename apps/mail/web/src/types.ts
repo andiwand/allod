@@ -22,6 +22,10 @@ export interface MessageSummary {
   labels: string[];
   thread: string;
   threadSize?: number;
+  /** Kept encrypted on the server. */
+  encrypted?: true;
+  /** Encrypted and not opened (the server holds no key for this session): only when it came. */
+  locked?: true;
 }
 
 export interface AttachmentInfo {

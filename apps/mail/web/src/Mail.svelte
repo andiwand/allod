@@ -12,6 +12,9 @@ import {
   type Library,
   post,
   qs,
+  requireUnlock,
+  seal,
+  setSealMode,
 } from "@allod/web-ui";
 import { untrack } from "svelte";
 import AccountDialog from "./AccountDialog.svelte";
@@ -95,6 +98,88 @@ async function loadFolders() {
   labels = r.labels;
   totals = { total: r.total, unread: r.unread };
 }
+
+// ---------- encryption (see "Encryption" in spec/mail.md) ----------
+
+interface Encryption {
+  everything: boolean;
+  recipients: string[];
+  encrypted: number;
+  plain: number;
+  open: boolean;
+  writable: boolean;
+  job: Account["job"] | null;
+}
+let encryption: Encryption | undefined = $state();
+let encryptionOpen = $state(false);
+let encryptionError = $state("");
+
+async function loadEncryption() {
+  const id = library.id;
+  const r = await get<Encryption>(`/api/mail/${id}/encryption`);
+  if (id === library.id) encryption = r;
+}
+
+async function setEncrypt(on: boolean) {
+  encryptionError = "";
+  try {
+    await post(`/api/mail/${library.id}/encryption`, { everything: on });
+    await loadEncryption();
+  } catch (e) {
+    encryptionError = (e as Error).message;
+  }
+}
+
+/** Encrypted mail is read on the server: unlock there (the key stays there 30 minutes unused). */
+async function openEncrypted() {
+  try {
+    if (seal.locked) {
+      // The unlock dialog offers decrypting on the server first.
+      const was = seal.mode;
+      seal.mode = "server";
+      if (!(await requireUnlock())) {
+        seal.mode = was;
+        return;
+      }
+    }
+    if (seal.mode !== "server" || !seal.serverSession) await setSealMode("server");
+    await loadEncryption();
+    loadFolders().catch(() => {});
+    loadList().catch(() => {});
+  } catch (e) {
+    error = (e as Error).message;
+  }
+}
+
+// Unlocked or locked (here, or the server forgot the key): the list shows what it may.
+$effect(() => {
+  void seal.locked;
+  void seal.mode;
+  void seal.serverSession;
+  void library.id;
+  untrack(() => {
+    loadEncryption().catch(() => {});
+    if (messages !== undefined) loadList().catch(() => {});
+  });
+});
+
+// While encrypting what is there, its progress.
+$effect(() => {
+  const j = encryption?.job;
+  if (!j || (j.status !== "queued" && j.status !== "running")) return;
+  const t = setInterval(() => {
+    loadEncryption()
+      .then(() => {
+        const now = encryption?.job;
+        if (!now || (now.status !== "queued" && now.status !== "running")) {
+          loadFolders().catch(() => {});
+          loadList().catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }, 2000);
+  return () => clearInterval(t);
+});
 
 async function loadAccounts() {
   const id = library.id;
@@ -336,6 +421,9 @@ function pick(change: Record<string, string | undefined>) {
       <div class="side-foot">
         <button class="btn ghost small" onclick={() => (adding = true)}><Icon name="plus" size={16} /> Add an account</button>
         <button class="btn quiet small" onclick={() => navigate(`/import?app=mail&library=${library.id}`)}><Icon name="import" size={16} /> Import .mbox</button>
+        {#if seal.setUp || encryption?.everything}
+          <button class="btn quiet small" onclick={() => (encryptionOpen = true)}><Icon name="lock" size={16} /> {encryption?.everything ? "Encryption is on" : "Encryption"}</button>
+        {/if}
       </div>
     {/if}
   </aside>
@@ -363,17 +451,28 @@ function pick(change: Record<string, string | undefined>) {
     </div>
     <div class="items">
       {#if error}<p class="error-box">{error}</p>{/if}
+      {#if encryption && encryption.encrypted > 0 && !encryption.open}
+        <div class="sealed-note">
+          <Icon name="lock" size={18} />
+          <span>{count(encryption.encrypted)} {encryption.encrypted === 1 ? "message is" : "messages are"} encrypted: only when {encryption.encrypted === 1 ? "it" : "they"} came shows. They are read on the server, while it holds your key.</span>
+          {#if seal.setUp}<button class="btn small" onclick={openEncrypted}>Unlock</button>{/if}
+        </div>
+      {/if}
       {#if messages === undefined}
         {#each Array(9) as _, i (i)}<div class="item"><span class="skeleton av"></span><span class="skeleton ln"></span></div>{/each}
       {:else if messages.length === 0 && !empty}
         <p class="none">{searched ? "Nothing found." : filter ? "Nothing here with this filter." : "No mail here."}</p>
       {:else}
         {#each messages as m (m.uid)}
-          <button class="item" class:unread={!m.seen} class:active={opened === m.uid} onclick={() => go({ m: m.uid })}>
-            <Avatar name={who(m.from)} size={36} />
+          <button class="item" class:unread={!m.seen} class:active={opened === m.uid} onclick={() => (m.locked ? openEncrypted() : go({ m: m.uid }))}>
+            {#if m.locked}
+              <span class="lock-av"><Icon name="lock" size={18} /></span>
+            {:else}
+              <Avatar name={who(m.from)} size={36} />
+            {/if}
             <span class="body">
-              <span class="top"><strong>{who(m.from)}</strong>{#if (m.threadSize ?? 1) > 1}<span class="n">{m.threadSize}</span>{/if}<time>{shortDate(m.date)}</time></span>
-              <span class="subj">{#if m.flagged}<span class="flag"><Icon name="flag" size={13} /></span>{/if}{m.subject || "(no subject)"}</span>
+              <span class="top"><strong>{m.locked ? "Encrypted" : who(m.from)}</strong>{#if (m.threadSize ?? 1) > 1}<span class="n">{m.threadSize}</span>{/if}{#if m.encrypted && !m.locked}<span class="lk" title="Kept encrypted"><Icon name="lock" size={12} /></span>{/if}<time>{shortDate(m.date)}</time></span>
+              <span class="subj">{#if m.flagged}<span class="flag"><Icon name="flag" size={13} /></span>{/if}{m.locked ? "Unlock to read" : m.subject || "(no subject)"}</span>
               <span class="snippet">{#if m.attachments}<span class="clip"><Icon name="clip" size={13} /></span>{/if}{m.snippet}</span>
               {#if !account && accounts && accounts.length > 1}<span class="from-acc">{m.account}</span>{/if}
             </span>
@@ -406,6 +505,39 @@ function pick(change: Record<string, string | undefined>) {
     {/if}
   </main>
 </div>
+
+<Dialog bind:open={encryptionOpen} title="Encryption" width={500}>
+  {#if encryption}
+    {@const e = encryption}
+    <div class="enc">
+      <p>
+        With encryption on, every message is kept encrypted for {e.recipients.length > 1 ? "the archive's keys" : "your key"}:
+        the files and what the search knows of them. Mail still comes in on its own (encrypting needs no key); reading it
+        needs your key on the server, while you are unlocked with “decrypt on the server”.
+      </p>
+      <p class="muted">
+        The server sees mail as it comes in, as before (it fetches it). Without your key it knows only when each message came,
+        its folder, whether it is read or flagged, and its size. Other mail programs can't read the encrypted files.
+      </p>
+      <p><strong>{count(e.encrypted)}</strong> encrypted{#if e.plain}, <strong>{count(e.plain)}</strong> not{/if}.</p>
+      {#if e.job && (e.job.status === "queued" || e.job.status === "running")}
+        <p class="busy">Encrypting{#if e.job.progress?.total} · {e.job.progress.done ?? 0} of {e.job.progress.total}{/if}…</p>
+      {/if}
+      {#if encryptionError}<p class="error-box">{encryptionError}</p>{/if}
+    </div>
+  {/if}
+  {#snippet actions()}
+    <span class="grow"></span>
+    <button class="btn ghost" onclick={() => (encryptionOpen = false)}>Close</button>
+    {#if encryption?.writable}
+      {#if encryption.everything}
+        <button class="btn ghost" onclick={() => setEncrypt(false)} title="What is encrypted stays encrypted">Stop encrypting new mail</button>
+      {:else}
+        <button class="btn" onclick={() => setEncrypt(true)} disabled={!seal.setUp}>Encrypt all mail</button>
+      {/if}
+    {/if}
+  {/snippet}
+</Dialog>
 
 <AccountDialog bind:open={adding} library={library.id} onSaved={(name) => { loadAccounts(); go({ a: name, f: "INBOX", l: undefined }); }} />
 <AccountDialog bind:open={editOpen} library={library.id} account={editing} onSaved={() => loadAccounts()} onRemove={() => { removing = editing; editOpen = false; }} />
@@ -838,5 +970,41 @@ function pick(change: Record<string, string | undefined>) {
     .show-folders .folders {
       width: 100%;
     }
+  }
+  .sealed-note {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 8px 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .sealed-note span {
+    flex: 1;
+  }
+  .lock-av {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--hover);
+    color: var(--muted);
+  }
+  .lk {
+    color: var(--muted);
+    display: inline-flex;
+  }
+  .enc p {
+    margin: 0 0 10px;
+    line-height: 1.5;
+  }
+  .enc .busy {
+    color: var(--accent);
   }
 </style>

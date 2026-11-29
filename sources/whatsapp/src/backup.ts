@@ -331,8 +331,11 @@ async function importChats(
       incoming,
       sourceId,
       {
-        reconcile: (existing, wanted) => {
-          const folded = foldIntoExisting(existing, wanted, options.me ? { me: options.me } : {});
+        reconcile: (existing, wanted, gone) => {
+          const folded = foldIntoExisting(existing, wanted, {
+            ...(options.me ? { me: options.me } : {}),
+            gone,
+          });
           matched = folded.matched;
           return folded.messages;
         },

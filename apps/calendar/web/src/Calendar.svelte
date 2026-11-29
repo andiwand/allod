@@ -1,7 +1,8 @@
 <script lang="ts">
-// Calendar: a month at a time (on a phone, what comes next), every calendar in its colour, and a
-// dialog to make or change an event: all day or with times, where, notes, repeating. The files
-// are the ones phones and Thunderbird sync over CalDAV. See spec/calendar.md.
+// Calendar: a month, a week or a day (on a phone, what comes next), every calendar in its colour,
+// a dialog to make or change an event (all day or with times, where, notes, repeating), and the
+// tasks of every calendar. The files are the ones phones and Thunderbird sync over CalDAV. See
+// spec/calendar.md.
 import { ApiError, Dialog, del, Empty, get, Icon, type Library, post, qs } from "@allod/web-ui";
 import { untrack } from "svelte";
 
@@ -35,10 +36,44 @@ let writable = $state(false);
 let events: Occurrence[] = $state([]);
 let error = $state("");
 let hidden: string[] = $state(load("allod.calendar.hidden"));
-/** The first day of the month shown. */
-let month = $state(firstOfMonth(new Date()));
+type View = "month" | "week" | "day" | "tasks" | "agenda";
 let width = $state(1000);
 const phone = $derived(width < 700);
+let chosen: View = $state(loadView());
+/** On a phone: what comes next, or the tasks. */
+const view: View = $derived(
+  phone ? (chosen === "tasks" ? "tasks" : "agenda") : chosen === "agenda" ? "month" : chosen,
+);
+/** A day in what is shown. */
+let cursor = $state(new Date(new Date().setHours(0, 0, 0, 0)));
+const month = $derived(firstOfMonth(cursor));
+
+function loadView(): View {
+  try {
+    const v = localStorage.getItem("allod.calendar.view");
+    if (v === "month" || v === "week" || v === "day" || v === "tasks") return v;
+  } catch {}
+  return "month";
+}
+function choose(v: View) {
+  chosen = v;
+  try {
+    localStorage.setItem("allod.calendar.view", v);
+  } catch {}
+}
+/** Monday of the week of a day. */
+function weekStart(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() + 6) % 7));
+}
+const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+/** The days of the week or the day shown. */
+const columns = $derived(
+  view === "day" ? [cursor] : Array.from({ length: 7 }, (_, i) => addDays(weekStart(cursor), i)),
+);
+function step(n: number) {
+  if (view === "month") cursor = new Date(cursor.getFullYear(), cursor.getMonth() + n, 1);
+  else cursor = addDays(cursor, view === "week" ? 7 * n : n);
+}
 
 function load(k: string): string[] {
   try {
@@ -77,10 +112,19 @@ async function loadCalendars() {
 }
 
 async function loadEvents() {
-  const from = phone ? new Date(new Date().setHours(0, 0, 0, 0)) : (days[0] as Date);
-  const to = phone
-    ? new Date(from.getFullYear(), from.getMonth() + 3, from.getDate())
-    : new Date((days[41] as Date).getTime() + 86_400_000);
+  if (view === "tasks") return loadTasks();
+  let from: Date;
+  let to: Date;
+  if (view === "agenda") {
+    from = new Date(new Date().setHours(0, 0, 0, 0));
+    to = new Date(from.getFullYear(), from.getMonth() + 3, from.getDate());
+  } else if (view === "month") {
+    from = days[0] as Date;
+    to = addDays(days[41] as Date, 1);
+  } else {
+    from = columns[0] as Date;
+    to = addDays(columns.at(-1) as Date, 1);
+  }
   try {
     const r = await get<{ events: Occurrence[] }>(
       `/api/calendar/${library.id}/events${qs({ from: from.toISOString(), to: to.toISOString() })}`,
@@ -97,8 +141,8 @@ $effect(() => {
   untrack(loadCalendars);
 });
 $effect(() => {
-  void month;
-  void phone;
+  void cursor;
+  void view;
   void library.id;
   untrack(loadEvents);
 });
@@ -159,9 +203,10 @@ const REPEATS: Record<string, string> = {
   "FREQ=YEARLY": "Every year",
 };
 
-function newEvent(day?: Date) {
+function newEvent(day?: Date, at?: Date) {
   if (!writable || !calendars.length) return;
-  const start = day ? new Date(day.getFullYear(), day.getMonth(), day.getDate(), 9) : new Date();
+  const start =
+    at ?? (day ? new Date(day.getFullYear(), day.getMonth(), day.getDate(), 9) : new Date());
   if (!day) start.setMinutes(0, 0, 0);
   const end = new Date(start.getTime() + 3_600_000);
   draft = {
@@ -270,9 +315,199 @@ async function makeCalendar() {
   }
 }
 
-const monthTitle = $derived(
-  month.toLocaleDateString(undefined, { month: "long", year: "numeric" }),
+// ---------- week and day: the hours ----------
+
+const HOUR = 44;
+interface Placed {
+  e: Occurrence;
+  top: number;
+  height: number;
+  col: number;
+  cols: number;
+}
+/** A day's timed events, placed in the hours; ones at the same time side by side. */
+function placed(d: Date): Placed[] {
+  const dayStart = d.getTime();
+  const dayEnd = addDays(d, 1).getTime();
+  const list = on(d)
+    .filter((e) => !e.allDay)
+    .map((e) => {
+      const s = Math.max(new Date(e.start).getTime(), dayStart);
+      const en = Math.min(Math.max(new Date(e.end).getTime(), s + 15 * 60_000), dayEnd);
+      return { e, s, en };
+    })
+    .sort((a, b) => a.s - b.s || b.en - a.en);
+  const out: Placed[] = [];
+  let cluster: { p: Placed; en: number }[] = [];
+  let clusterEnd = 0;
+  const close = () => {
+    const cols = Math.max(1, ...cluster.map((c) => c.p.col + 1));
+    for (const c of cluster) c.p.cols = cols;
+    cluster = [];
+  };
+  for (const x of list) {
+    if (x.s >= clusterEnd) close();
+    const used = new Set(cluster.filter((c) => c.en > x.s).map((c) => c.p.col));
+    let col = 0;
+    while (used.has(col)) col++;
+    const p: Placed = {
+      e: x.e,
+      top: ((x.s - dayStart) / 3_600_000) * HOUR,
+      height: Math.max(((x.en - x.s) / 3_600_000) * HOUR, 18),
+      col,
+      cols: 1,
+    };
+    cluster.push({ p, en: x.en });
+    out.push(p);
+    clusterEnd = Math.max(clusterEnd, x.en);
+  }
+  close();
+  return out;
+}
+const hours = Array.from({ length: 24 }, (_, h) =>
+  new Date(2024, 0, 1, h).toLocaleTimeString(undefined, { hour: "numeric" }),
 );
+let now = $state(new Date());
+$effect(() => {
+  const t = setInterval(() => (now = new Date()), 60_000);
+  return () => clearInterval(t);
+});
+let hoursEl: HTMLElement | undefined = $state();
+// Opened at the morning (or now, later in the day).
+$effect(() => {
+  if (!hoursEl || (view !== "week" && view !== "day")) return;
+  hoursEl.scrollTop = Math.max(0, Math.min(new Date().getHours() - 1, 7)) * HOUR;
+});
+function newAt(d: Date, ev: MouseEvent) {
+  const y = ev.offsetY;
+  const minutes = Math.floor(y / HOUR / 0.5) * 30;
+  const start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, minutes);
+  newEvent(d, start);
+}
+
+// ---------- tasks ----------
+
+interface Task {
+  calendar: string;
+  name: string;
+  summary: string;
+  description?: string;
+  due?: string;
+  completed: boolean;
+  etag: string;
+}
+let tasks: Task[] = $state([]);
+let newTask = $state("");
+let newDue = $state("");
+let showDone = $state(false);
+let taskDraft: (Task & { isNew?: false }) | undefined = $state();
+
+async function loadTasks() {
+  try {
+    tasks = (await get<{ tasks: Task[] }>(`/api/calendar/${library.id}/tasks`)).tasks;
+    error = "";
+  } catch (e) {
+    error = (e as Error).message;
+  }
+}
+const shownTasks = $derived(
+  tasks.filter((t) => !hidden.includes(t.calendar) && (showDone || !t.completed)),
+);
+const doneCount = $derived(tasks.filter((t) => t.completed && !hidden.includes(t.calendar)).length);
+async function addTask() {
+  if (!newTask.trim() || !calendars.length) return;
+  try {
+    await post(`/api/calendar/${library.id}/task`, {
+      calendar: calendars.find((c) => !hidden.includes(c.id))?.id ?? (calendars[0] as Cal).id,
+      summary: newTask.trim(),
+      ...(newDue ? { due: newDue } : {}),
+    });
+    newTask = "";
+    newDue = "";
+    await loadTasks();
+  } catch (e) {
+    error = (e as Error).message;
+  }
+}
+async function tick(t: Task) {
+  try {
+    await post(`/api/calendar/${library.id}/task`, {
+      calendar: t.calendar,
+      name: t.name,
+      etag: t.etag,
+      summary: t.summary,
+      completed: !t.completed,
+    });
+    await loadTasks();
+  } catch (e) {
+    error =
+      e instanceof ApiError && e.status === 409
+        ? "This task was changed elsewhere meanwhile; it is shown as it is now."
+        : (e as Error).message;
+    await loadTasks();
+  }
+}
+async function saveTaskDraft() {
+  const t = taskDraft;
+  if (!t) return;
+  try {
+    await post(`/api/calendar/${library.id}/task`, {
+      calendar: t.calendar,
+      name: t.name,
+      etag: t.etag,
+      summary: t.summary,
+      description: t.description ?? "",
+      due: t.due ?? "",
+    });
+    taskDraft = undefined;
+    await loadTasks();
+  } catch (e) {
+    draftError = (e as Error).message;
+  }
+}
+async function removeTask() {
+  const t = taskDraft;
+  if (!t) return;
+  try {
+    await del(
+      `/api/calendar/${library.id}/event${qs({ calendar: t.calendar, name: t.name, etag: t.etag })}`,
+    );
+    taskDraft = undefined;
+    await loadTasks();
+  } catch (e) {
+    draftError = (e as Error).message;
+  }
+}
+const dueLabel = (due: string) => {
+  const day = due.length === 10 ? new Date(`${due}T12:00`) : new Date(due);
+  const key = due.length === 10 ? due : dayKey(day);
+  const label =
+    key === today
+      ? "Today"
+      : key === dayKey(addDays(new Date(), 1))
+        ? "Tomorrow"
+        : day.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  return due.length === 10 ? label : `${label}, ${timeOf(due)}`;
+};
+const overdue = (t: Task) =>
+  !t.completed && !!t.due && (t.due.length === 10 ? t.due < today : new Date(t.due) < now);
+
+const monthTitle = $derived.by(() => {
+  if (view === "tasks") return "Tasks";
+  if (view === "day")
+    return cursor.toLocaleDateString(undefined, {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    });
+  if (view === "week") {
+    const a = columns[0] as Date;
+    const b = columns[6] as Date;
+    return `${a.toLocaleDateString(undefined, { day: "numeric", month: "short" })} – ${b.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}`;
+  }
+  return month.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+});
 const weekdays = $derived(
   Array.from({ length: 7 }, (_, i) =>
     new Date(2024, 0, 1 + i).toLocaleDateString(undefined, { weekday: "short" }),
@@ -305,16 +540,23 @@ const agenda = $derived.by(() => {
 <div class="page" bind:clientWidth={width}>
   <header class="head">
     <div>
-      <h1 class="title">{phone ? "Calendar" : monthTitle}</h1>
-      <p class="subtitle">{phone ? "What comes next" : `${visible.length} events`}</p>
+      <h1 class="title">{phone ? (view === "tasks" ? "Tasks" : "Calendar") : monthTitle}</h1>
+      <p class="subtitle">
+        {#if view === "tasks"}{shownTasks.filter((t) => !t.completed).length} to do{:else if phone}What comes next{:else}{visible.length} events{/if}
+      </p>
     </div>
     <div class="controls">
-      {#if !phone}
-        <button class="icon-btn" aria-label="Previous month" onclick={() => (month = new Date(month.getFullYear(), month.getMonth() - 1, 1))}><Icon name="left" /></button>
-        <button class="btn ghost small" onclick={() => (month = firstOfMonth(new Date()))}>Today</button>
-        <button class="icon-btn" aria-label="Next month" onclick={() => (month = new Date(month.getFullYear(), month.getMonth() + 1, 1))}><Icon name="right" /></button>
+      <div class="views" role="tablist" aria-label="Show">
+        {#each (phone ? [["agenda", "Next"], ["tasks", "Tasks"]] : [["month", "Month"], ["week", "Week"], ["day", "Day"], ["tasks", "Tasks"]]) as [v, label] (v)}
+          <button role="tab" aria-selected={view === v} class:on={view === v} onclick={() => choose(v as View)}>{label}</button>
+        {/each}
+      </div>
+      {#if !phone && view !== "tasks"}
+        <button class="icon-btn" aria-label="Earlier" onclick={() => step(-1)}><Icon name="left" /></button>
+        <button class="btn ghost small" onclick={() => (cursor = new Date(new Date().setHours(0, 0, 0, 0)))}>Today</button>
+        <button class="icon-btn" aria-label="Later" onclick={() => step(1)}><Icon name="right" /></button>
       {/if}
-      {#if writable}<button class="btn small" onclick={() => newEvent()}><Icon name="plus" size={16} /> Event</button>{/if}
+      {#if writable && view !== "tasks"}<button class="btn small" onclick={() => newEvent(view === "day" ? cursor : undefined)}><Icon name="plus" size={16} /> Event</button>{/if}
     </div>
   </header>
 
@@ -329,7 +571,85 @@ const agenda = $derived.by(() => {
 
   {#if error}<p class="error-box">{error}</p>{/if}
 
-  {#if phone}
+  {#if view === "tasks"}
+    {#if writable}
+      <form class="add-task" onsubmit={(e) => { e.preventDefault(); addTask(); }}>
+        <input class="input" bind:value={newTask} placeholder="A new task" aria-label="A new task" />
+        <input class="input due" type="date" bind:value={newDue} aria-label="Due" title="Due" />
+        <button class="btn" type="submit" disabled={!newTask.trim()}>Add</button>
+      </form>
+    {/if}
+    {#if shownTasks.length === 0}
+      <Empty mark="/brand/apps/calendar.svg" title={doneCount ? "All done" : "No tasks"}>
+        Tasks are kept in your calendars, so phones' task apps (like Tasks.org with DAVx⁵) and Thunderbird see them too.
+      </Empty>
+    {/if}
+    <ul class="tasks">
+      {#each shownTasks as t (t.calendar + t.name)}
+        <li class:done={t.completed}>
+          <input type="checkbox" checked={t.completed} disabled={!writable} onchange={() => tick(t)} aria-label={t.completed ? "Not done" : "Done"} style:accent-color={colorOf(t.calendar)} />
+          <button class="task" onclick={() => { taskDraft = { ...t }; draftError = ""; }}>
+            <span>{t.summary}</span>
+            {#if t.due}<small class:late={overdue(t)}>{dueLabel(t.due)}</small>{/if}
+          </button>
+          <span class="dot" style:background={colorOf(t.calendar)}></span>
+        </li>
+      {/each}
+    </ul>
+    {#if doneCount}
+      <button class="btn ghost small" onclick={() => (showDone = !showDone)}>{showDone ? "Hide" : "Show"} {doneCount} done</button>
+    {/if}
+  {:else if view === "week" || view === "day"}
+    <div class="tgrid" style:--n={columns.length}>
+      <div class="thead">
+        <span></span>
+        {#each columns as d (d.getTime())}
+          <button class="colhead" class:today={dayKey(d) === today} onclick={() => { cursor = d; choose("day"); }}>
+            <small>{d.toLocaleDateString(undefined, { weekday: "short" })}</small><strong>{d.getDate()}</strong>
+          </button>
+        {/each}
+      </div>
+      <div class="allday">
+        <small class="muted">All day</small>
+        {#each columns as d (d.getTime())}
+          <div class="allcell">
+            {#each on(d).filter((e) => e.allDay) as e (e.name + e.start)}
+              <button class="ev all" style:--c={colorOf(e.calendar)} onclick={() => openEvent(e)} title={e.summary}>{e.summary}</button>
+            {/each}
+          </div>
+        {/each}
+      </div>
+      <div class="hours" bind:this={hoursEl}>
+        <div class="hourlabels">
+          {#each hours as h, i (i)}<span style:top="{i * HOUR}px">{i ? h : ""}</span>{/each}
+        </div>
+        {#each columns as d (d.getTime())}
+          <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
+          <div class="daycol" style:height="{24 * HOUR}px" ondblclick={(ev) => ev.target === ev.currentTarget && newAt(d, ev)}>
+            {#each placed(d) as p (p.e.name + p.e.start)}
+              <button
+                class="tev"
+                style:--c={colorOf(p.e.calendar)}
+                style:top="{p.top}px"
+                style:height="{p.height}px"
+                style:left="calc({(p.col / p.cols) * 100}% + 2px)"
+                style:width="calc({100 / p.cols}% - 4px)"
+                onclick={() => openEvent(p.e)}
+                title={p.e.summary}
+              >
+                <strong>{p.e.summary}</strong>
+                {#if p.height > 30}<small>{timeOf(p.e.start)}{#if p.e.location} · {p.e.location}{/if}</small>{/if}
+              </button>
+            {/each}
+            {#if dayKey(d) === dayKey(now)}
+              <span class="now" style:top="{((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR}px"></span>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    </div>
+    <p class="muted hint">Double-click an hour for a new event then.</p>
+  {:else if phone}
     {#if agenda.length === 0}
       <Empty mark="/brand/apps/calendar.svg" title="Nothing coming up">
         New events show here; phones and Thunderbird sync with this calendar (see Devices and apps under your name).
@@ -354,7 +674,7 @@ const agenda = $derived.by(() => {
       {#each days as d (d.getTime())}
         {@const list = on(d)}
         <div class="cell" class:other={d.getMonth() !== month.getMonth()} class:today={dayKey(d) === today} role="button" tabindex="0" ondblclick={() => newEvent(d)} onkeydown={(e) => e.key === "Enter" && newEvent(d)}>
-          <span class="num">{d.getDate()}</span>
+          <button class="num" onclick={(ev) => { ev.stopPropagation(); cursor = d; choose("day"); }} aria-label="Show this day">{d.getDate()}</button>
           {#each list.slice(0, 4) as e (e.name + e.start)}
             <button class="ev" class:all={e.allDay} style:--c={colorOf(e.calendar)} onclick={(ev) => { ev.stopPropagation(); openEvent(e); }} title={e.summary}>
               {#if !e.allDay}<span class="t">{timeOf(e.start)}</span>{/if}{e.summary}
@@ -401,6 +721,26 @@ const agenda = $derived.by(() => {
       <span class="grow"></span>
       <button class="btn ghost" onclick={() => (draft = undefined)}>Cancel</button>
       {#if writable}<button class="btn" type="submit" form="ev" disabled={saving}>{saving ? "Saving…" : "Save"}</button>{/if}
+    {/snippet}
+  </Dialog>
+{/if}
+
+{#if taskDraft}
+  {@const t = taskDraft}
+  <Dialog bind:open={() => true, (v) => !v && (taskDraft = undefined)} title="Task" width={480}>
+    <form id="tk" class="form" onsubmit={(e) => { e.preventDefault(); saveTaskDraft(); }}>
+      <input class="input big" bind:value={t.summary} placeholder="Title" aria-label="Title" data-autofocus disabled={!writable} />
+      <label>Due
+        <input class="input" type="date" value={t.due?.slice(0, 10) ?? ""} oninput={(e) => (t.due = e.currentTarget.value || undefined)} disabled={!writable} />
+      </label>
+      <textarea class="input" bind:value={t.description} placeholder="Notes" aria-label="Notes" rows="3" disabled={!writable}></textarea>
+      {#if draftError}<p class="error-box">{draftError}</p>{/if}
+    </form>
+    {#snippet actions()}
+      {#if writable}<button class="btn danger" onclick={removeTask}>Delete</button>{/if}
+      <span class="grow"></span>
+      <button class="btn ghost" onclick={() => (taskDraft = undefined)}>Cancel</button>
+      {#if writable}<button class="btn" type="submit" form="tk">Save</button>{/if}
     {/snippet}
   </Dialog>
 {/if}
@@ -493,6 +833,10 @@ const agenda = $derived.by(() => {
     color: var(--muted);
   }
   .num {
+    border: 0;
+    background: none;
+    color: inherit;
+    cursor: pointer;
     font-size: 13px;
     padding: 2px 4px;
     align-self: flex-start;
@@ -606,5 +950,208 @@ const agenda = $derived.by(() => {
     .row {
       grid-template-columns: 1fr;
     }
+  }
+  .views {
+    display: inline-flex;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 2px;
+    margin-right: 6px;
+  }
+  .views button {
+    border: 0;
+    background: none;
+    color: var(--muted);
+    padding: 4px 12px;
+    border-radius: 999px;
+    font: 500 13px inherit;
+    cursor: pointer;
+  }
+  .views button.on {
+    background: var(--hover);
+    color: var(--ink);
+  }
+
+  /* week and day */
+  .tgrid {
+    --cols: 52px repeat(var(--n), minmax(0, 1fr));
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .thead,
+  .allday {
+    display: grid;
+    grid-template-columns: var(--cols);
+    border-bottom: 1px solid var(--line);
+  }
+  .colhead {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 6px 0;
+    border: 0;
+    border-left: 1px solid var(--line);
+    background: none;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .colhead small {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .colhead strong {
+    font-size: 18px;
+    font-weight: 500;
+    min-width: 32px;
+    border-radius: 999px;
+    text-align: center;
+  }
+  .colhead.today strong {
+    background: var(--accent);
+    color: var(--accent-ink);
+  }
+  .allday small {
+    font-size: 11px;
+    padding: 6px 4px;
+    text-align: right;
+  }
+  .allcell {
+    border-left: 1px solid var(--line);
+    padding: 3px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-height: 26px;
+  }
+  .hours {
+    display: grid;
+    grid-template-columns: var(--cols);
+    height: min(64vh, 640px);
+    overflow-y: auto;
+    position: relative;
+  }
+  .hourlabels {
+    position: relative;
+  }
+  .hourlabels span {
+    position: absolute;
+    right: 6px;
+    transform: translateY(-50%);
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .daycol {
+    position: relative;
+    border-left: 1px solid var(--line);
+    background-image: linear-gradient(to bottom, var(--line) 1px, transparent 1px);
+    background-size: 100% 44px;
+  }
+  .tev {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    overflow: hidden;
+    border: 0;
+    border-left: 3px solid var(--c);
+    border-radius: 5px;
+    padding: 2px 5px;
+    background: color-mix(in srgb, var(--c) 18%, var(--paper));
+    color: var(--ink);
+    font: 12px inherit;
+    line-height: 1.3;
+    text-align: left;
+    cursor: pointer;
+  }
+  .tev strong {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .tev small {
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .now {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: var(--bad);
+    pointer-events: none;
+  }
+
+  /* tasks */
+  .add-task {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 12px;
+    max-width: 640px;
+  }
+  .add-task .input:first-child {
+    flex: 1;
+  }
+  .add-task .due {
+    width: 150px;
+  }
+  @media (max-width: 700px) {
+    .add-task {
+      flex-wrap: wrap;
+    }
+    .add-task .input:first-child {
+      flex-basis: 100%;
+    }
+    .add-task .due {
+      flex: 1;
+    }
+  }
+  .tasks {
+    list-style: none;
+    margin: 0 0 12px;
+    padding: 0;
+    max-width: 640px;
+  }
+  .tasks li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 4px;
+    border-bottom: 1px solid var(--line);
+  }
+  .tasks input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+  }
+  .task {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    text-align: left;
+    font: inherit;
+    cursor: pointer;
+    padding: 2px 0;
+  }
+  .task small {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .task small.late {
+    color: var(--bad);
+  }
+  .tasks li.done .task span {
+    text-decoration: line-through;
+    color: var(--muted);
+  }
+  .tasks .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
   }
 </style>

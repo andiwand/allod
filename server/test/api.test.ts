@@ -1264,3 +1264,134 @@ describe("hardening", () => {
     expect(users.map((u) => u.username)).not.toContain("temp");
   });
 });
+
+describe("encrypted chats", () => {
+  it("encrypts the Messages archive; the server reads it only while it holds the key", async () => {
+    // Anna's archive (signing in someone new would meet the guessing limit of an earlier test).
+    const cara = anna;
+    await admin.call("PATCH", "/api/admin/users/2", { quotaBytes: null });
+    const { keyPairFromWords, lockIdentity, newRecoveryWords } = await import("@allod/seal");
+    const pair = await keyPairFromWords(newRecoveryWords());
+    const locked = await lockIdentity(pair.identity, "a long passphrase", { workFactor: 10 });
+    await cara.call("PUT", "/api/keys", {
+      recipient: pair.recipient,
+      identity: Buffer.from(locked).toString("base64"),
+    });
+    const { messages } = await libraries(cara);
+    const root = join(work, "data", "users", "anna", "messages");
+    const dir = join(root, "whatsapp", "Dora");
+    await mkdir(join(dir, "media"), { recursive: true });
+    await writeFile(
+      join(dir, "chat.toml"),
+      'title = "Dora"\nservice = "whatsapp"\nkind = "direct"\n',
+    );
+    await writeFile(join(dir, "media", "IMG-7.jpg"), "picture of the harbour");
+    await writeFile(
+      join(dir, "messages.jsonl"),
+      `${JSON.stringify({
+        id: "d1",
+        time: "2024-05-01T10:00:00Z",
+        sender: "Dora",
+        text: "the harbour at dawn",
+        attachments: [{ file: "media/IMG-7.jpg", sha256: "ab", size: 22, kind: "image" }],
+      })}\n`,
+    );
+    const on = await cara.call("POST", `/api/messages/${messages}/encryption`, {
+      everything: true,
+    });
+    expect(on.data).toMatchObject({ everything: true });
+    await server.context.idle();
+    expect((await cara.call("GET", `/api/messages/${messages}/encryption`)).data).toMatchObject({
+      plain: 0,
+      open: false,
+    });
+    const shut = (await cara.call("GET", `/api/messages/${messages}/chats`)).data.chats as {
+      folder: string;
+      locked?: boolean;
+      title: string;
+    }[];
+    expect(shut.every((c) => c.locked && c.title === "")).toBe(true);
+    expect(shut.some((c) => c.folder.includes("Dora"))).toBe(false);
+    const first = encodeURIComponent(shut[0]?.folder as string);
+    expect((await cara.call("GET", `/api/messages/${messages}/chat?folder=${first}`)).status).toBe(
+      423,
+    );
+    expect(
+      (await cara.call("GET", `/api/messages/${messages}/search?q=harbour`)).data.hits,
+    ).toEqual([]);
+
+    await cara.call("POST", "/api/keys/session", { identity: pair.identity });
+    const open = (await cara.call("GET", `/api/messages/${messages}/chats`)).data.chats as {
+      folder: string;
+      title: string;
+    }[];
+    const dora = open.find((c) => c.title === "Dora");
+    expect(dora).toMatchObject({ encrypted: true, count: 1 });
+    const folder = encodeURIComponent(dora?.folder as string);
+    const chat = await cara.call("GET", `/api/messages/${messages}/chat?folder=${folder}`);
+    const media = (chat.data.messages as { attachments: { file: string; name: string }[] }[])[0]
+      ?.attachments[0] as { file: string; name: string };
+    expect(media.name).toBe("IMG-7.jpg");
+    const got = await cara.call(
+      "GET",
+      `/api/messages/${messages}/media?folder=${folder}&file=${encodeURIComponent(media.file)}`,
+    );
+    expect(got.status).toBe(200);
+    expect(got.headers.get("content-type")).toBe("image/jpeg");
+    expect(Buffer.from(got.data).toString()).toBe("picture of the harbour");
+    expect(
+      (await cara.call("GET", `/api/messages/${messages}/search?q=harbour`)).data.hits,
+    ).toHaveLength(1);
+    expect((await cara.call("GET", "/api/search?q=harbour")).data.messages).toHaveLength(1);
+    // The chat's media as a zip, decrypted on the way.
+    const offer = await cara.call("POST", `/api/messages/${messages}/zip`, {
+      folders: [dora?.folder],
+      name: "Dora",
+    });
+    const zip = await cara.call("GET", String(offer.data.url));
+    expect(zip.headers.get("content-disposition")).toContain("Dora.zip");
+    const zipped = Buffer.from(zip.data);
+    expect(zipped.includes(Buffer.from("IMG-7.jpg"))).toBe(true);
+    expect(zipped.includes(Buffer.from("picture of the harbour"))).toBe(true);
+    await cara.call("DELETE", "/api/keys/session");
+    expect((await cara.call("GET", `/api/messages/${messages}/chat?folder=${folder}`)).status).toBe(
+      423,
+    );
+  });
+});
+
+describe("share links to albums", () => {
+  it("shares an album's photos by link, and nothing else of the library", async () => {
+    const { photos } = await libraries(admin);
+    const made = await admin.call("POST", "/api/shares", {
+      libraryId: photos,
+      album: "Garden",
+    });
+    expect(made.status).toBe(200);
+    const token = String(made.data.url).slice(3);
+    const guest = new Client();
+    const page = await guest.call("GET", `/api/public/${token}`);
+    expect(page.data).toMatchObject({ kind: "album", title: "Garden" });
+    const items = page.data.items as { path: string }[];
+    expect(items).toHaveLength(1);
+    const file = await guest.call(
+      "GET",
+      `/api/public/${token}/file?path=${encodeURIComponent(items[0]?.path as string)}`,
+    );
+    expect(file.status).toBe(200);
+    // A photo of the library that isn't in the album isn't opened.
+    const all = (await admin.call("GET", `/api/photos/${photos}/items?area=library`)).data
+      .items as { path: string }[];
+    const outside = all.find((i) => i.path !== items[0]?.path);
+    expect(
+      (
+        await guest.call(
+          "GET",
+          `/api/public/${token}/file?path=${encodeURIComponent(outside?.path as string)}`,
+        )
+      ).status,
+    ).toBe(404);
+    const zip = await guest.call("GET", `/api/public/${token}/zip`);
+    expect(zip.headers.get("content-type")).toBe("application/zip");
+  });
+});

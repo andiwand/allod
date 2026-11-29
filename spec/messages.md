@@ -104,7 +104,7 @@ into a chat that came from a backup, or from another export:
 
 What can't match stays twice: messages from a different time zone than the archive's
 `default_timezone`, edited messages, locations, and system lines worded differently. A message
-deleted from a chat imported from an export can come back with a backup (under WhatsApp's id).
+deleted from the chat matches as well (see "Deleting"), so it stays out of a later backup.
 
 Media of messages the archive already has in full is not read again from a later backup.
 
@@ -135,6 +135,55 @@ chat still shows stays). Fingerprints stay in `deleted.jsonl` at the archive roo
 hash>"` in place of `message`), so a later export doesn't bring them back. Media fingerprints
 count for the whole archive: a deleted photo stays out of every chat, also when it was
 forwarded to another.
+
+A deleted message's line also says what it was like, without what it said (`"like"`: its
+minute, whether it was the user's, a system line or had media, and hashes of its text and
+sender). An import that matches messages by those (a WhatsApp backup after an export, see
+"Exports and backups") treats it as a message still there, and leaves its copy out, so it
+doesn't come back under another id.
+
+## Encryption
+
+An archive can keep its chats encrypted (see [`encryption.md`](encryption.md)): `[encryption]
+everything = true` in `allod.toml`, turned on in the web app (Encryption), which also encrypts
+the chats that are there, as a job.
+
+```
+messages/
+  .allod-keys/recipients.txt   who the chats are encrypted for (the owner's key)
+  whatsapp/
+    k3x7…q2a/                  an encrypted chat: named by a code, not its title
+      batches/<time>-<random>.age  what each import brought: the chat's info, its new messages
+      media/<id>.age           each picture, video, voice note
+      ids.txt                  its messages' ids, one per line ("<id>" or "<id> omitted")
+      media.txt                "<sha256> media/<id>.age" per media file
+```
+
+- **The server encrypts**, as it imports: it sees a chat while it reads the export, as before,
+  and keeps only the encrypted files. Encrypting needs no key, so imports work while nobody is
+  there.
+- **The folder's name** is 26 characters of an HMAC of the chat's service and id (or title),
+  with a key the server makes from its own secret (`config/secret.key`, per library). A later
+  import finds the chat by it without reading anything; a copy of the data folder alone tells
+  no names. Whoever runs the server can test whether a chat with a name they guess is there.
+- **A batch** is an age file of `{"info": {title, id, service, kind, participants, me, source,
+  imported}, "messages": [...]}`; reading a chat merges every batch, oldest first (a later copy of
+  a message counts only if the earlier one lacked its media). Media keep their names inside
+  (`"name"` of an attachment).
+- **Without a key** the server knows how many chats there are, on which service, how many
+  messages each has, the ids of the messages and the hashes of the media (so an import adds only
+  what is new; they tell only whether a message or picture someone already has is there).
+- **Reading** needs the key on the server (unlocking with "decrypt on the server"): chats are
+  opened in memory and kept there while they don't change; the media is decrypted as it is sent.
+  The memory is cleared when a key is forgotten. Search reads the opened chats.
+- **Deleting** a message opens the chat, writes it again as one batch without it, and keeps its
+  id in `deleted.jsonl`; deleting a whole chat needs no key.
+- **Turning it on** writes each plain chat as an encrypted one and removes the plain folder. A
+  conversation's own title in `conversations.toml` is dropped for conversations with encrypted
+  chats (it could be a name). The disk may still hold the old blocks until written over.
+- Merging a WhatsApp export with a phone backup by matching messages (see "Exports and backups")
+  needs the messages there, so it isn't done for encrypted chats: both are kept.
+- `allod seal open` writes encrypted chats out as plain chat folders again.
 
 ## Open points
 

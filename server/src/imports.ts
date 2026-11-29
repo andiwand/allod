@@ -462,6 +462,34 @@ export const importKinds: ImportKind[] = [
     },
   },
   {
+    id: "encrypt-messages",
+    app: "messages",
+    hidden: true,
+    label: "Encrypt chats",
+    hint: "Encrypts the archive's plain chats for its recipients; the plain folders go.",
+    accept: "",
+    async run({ library, onProgress }) {
+      const count = await (library as MessageLibrary).encryptExisting((done, total) =>
+        onProgress({ phase: "Encrypting chats", done, total }),
+      );
+      return { chats: count };
+    },
+  },
+  {
+    id: "encrypt-mail",
+    app: "mail",
+    hidden: true,
+    label: "Encrypt mail",
+    hint: "Encrypts the archive's plain messages for its recipients; the index forgets what they say.",
+    accept: "",
+    async run({ library, onProgress }) {
+      const count = await (library as MailLibrary).encryptExisting((done, total) =>
+        onProgress({ phase: "Encrypting mail", done, total }),
+      );
+      return { messages: count };
+    },
+  },
+  {
     id: "mail-reindex",
     app: "mail",
     hidden: true,

@@ -74,40 +74,49 @@ export function zipRoutes(router: Router, userOf: (req: Request) => User): void 
     if (!offer || offer.user !== user.id || offer.until < Date.now())
       throw new HttpError(404, "this download is gone; start it again");
     pending.delete(token);
-    const zip = new yazl.ZipFile();
-    req.res.writeHead(200, {
-      "content-type": "application/zip",
-      "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(offer.name)}`,
-      "cache-control": "private, no-store",
-      "x-content-type-options": "nosniff",
-    });
-    zip.outputStream.pipe(req.res);
-    const done = new Promise<void>((resolve, reject) => {
-      zip.outputStream.on("end", () => resolve());
-      zip.outputStream.on("error", reject);
-    });
-    try {
-      for await (const entry of offer.entries()) {
-        if (req.res.destroyed) break;
-        const options = { compress: false, ...(entry.modified ? { mtime: entry.modified } : {}) };
-        // Each file is opened only when its turn comes (thousands of photos, few open files).
-        if (entry.dir) zip.addEmptyDirectory(entry.name, options);
-        else if (entry.file) {
-          const file = entry.file;
-          zip.addReadStreamLazy(entry.name, options, (cb) => cb(null, createReadStream(file)));
-        } else if (entry.stream) {
-          const open = entry.stream;
-          zip.addReadStreamLazy(entry.name, options, (cb) => {
-            open().then(
-              (stream) => cb(null, stream),
-              (error) => cb(error, undefined as never),
-            );
-          });
-        }
-      }
-    } finally {
-      zip.end();
-    }
-    await done.catch(() => {});
+    await sendZip(req, offer.name, offer.entries);
   });
+}
+
+/** Streams a zip of `entries` (each file opened only when its turn comes). */
+export async function sendZip(
+  req: Request,
+  name: string,
+  entries: () => AsyncIterable<ZipEntry>,
+): Promise<void> {
+  const zip = new yazl.ZipFile();
+  req.res.writeHead(200, {
+    "content-type": "application/zip",
+    "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+    "cache-control": "private, no-store",
+    "x-content-type-options": "nosniff",
+  });
+  zip.outputStream.pipe(req.res);
+  const done = new Promise<void>((resolve, reject) => {
+    zip.outputStream.on("end", () => resolve());
+    zip.outputStream.on("error", reject);
+  });
+  try {
+    for await (const entry of entries()) {
+      if (req.res.destroyed) break;
+      const options = { compress: false, ...(entry.modified ? { mtime: entry.modified } : {}) };
+      // Each file is opened only when its turn comes (thousands of photos, few open files).
+      if (entry.dir) zip.addEmptyDirectory(entry.name, options);
+      else if (entry.file) {
+        const file = entry.file;
+        zip.addReadStreamLazy(entry.name, options, (cb) => cb(null, createReadStream(file)));
+      } else if (entry.stream) {
+        const open = entry.stream;
+        zip.addReadStreamLazy(entry.name, options, (cb) => {
+          open().then(
+            (stream) => cb(null, stream),
+            (error) => cb(error, undefined as never),
+          );
+        });
+      }
+    }
+  } finally {
+    zip.end();
+  }
+  await done.catch(() => {});
 }

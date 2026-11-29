@@ -4,4 +4,6 @@ export {
   type EventInput,
   type Occurrence,
   splitCalendar,
+  type Task,
+  type TaskInput,
 } from "./calendar.ts";

@@ -27,7 +27,8 @@ $effect(() => {
   const showing = open;
   untrack(() => {
     if (showing) {
-      mode = preferredMode();
+      // The device's choice, unless the app asked for one (Mail reads on the server).
+      mode = seal.mode;
       error = "";
     } else {
       passphrase = "";

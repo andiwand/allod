@@ -51,6 +51,10 @@ export interface ChatSummary {
   count: number;
   first?: string;
   last?: { time: string; sender?: string; text?: string; kind?: "system"; media: boolean };
+  /** Kept encrypted on the server. */
+  encrypted?: true;
+  /** Encrypted, and not opened (the server holds no key for this session). */
+  locked?: true;
 }
 
 export interface BlendedMessage extends Message {

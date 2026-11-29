@@ -152,12 +152,11 @@ export async function importWhatsAppExport(
     incoming,
     sourceId,
     {
-      reconcile: (existing, wanted) => {
-        const folded = foldIntoExisting(
-          existing,
-          wanted,
-          options.me ? { me: options.me } : { knowsMe: false },
-        );
+      reconcile: (existing, wanted, gone) => {
+        const folded = foldIntoExisting(existing, wanted, {
+          ...(options.me ? { me: options.me } : { knowsMe: false }),
+          gone,
+        });
         matched = folded.matched;
         return folded.messages;
       },

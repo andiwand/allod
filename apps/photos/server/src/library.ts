@@ -43,6 +43,7 @@ import {
 } from "./index-db.ts";
 import { type FileFacts, isMediaName, isRawName, isVideoName, MetadataReader } from "./metadata.ts";
 import { classifyOrigin } from "./origin.ts";
+import { WriteQueue } from "./queue.ts";
 import { better, type Copy, hamming, isMono, SAME_PICTURE, sameShape } from "./similar.ts";
 import { metaTags, SURE } from "./tags.ts";
 import { normalizedExtension, renderTemplate, safeSegment, stem, usesTaken } from "./template.ts";
@@ -115,6 +116,26 @@ interface Base {
   name: string;
 }
 
+/** The methods that change the library: each runs alone (see WriteQueue). */
+const WRITES = [
+  "removeAlbumFolder",
+  "nameAlbum",
+  "delete",
+  "setDate",
+  "stack",
+  "unstack",
+  "setCover",
+  "supersede",
+  "answerDuplicate",
+  "answerTag",
+  "setModelTags",
+  "setHash",
+  "scanCopies",
+  "ingest",
+  "encryptExisting",
+  "rebuildIndex",
+] as const;
+
 export class PhotoLibrary {
   readonly root: string;
   readonly config: LibraryConfig;
@@ -141,7 +162,17 @@ export class PhotoLibrary {
     this.metadata = metadata;
     this.onWarning = onWarning;
     this.encrypted = new EncryptedPhotos(root);
+    // Every change goes through the write queue (scanFolder takes it a group of files at a
+    // time, so the app's edits get their turn during a long read).
+    const self = this as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    for (const name of WRITES) {
+      const fn = self[name] as (...args: unknown[]) => Promise<unknown>;
+      self[name] = (...args) => this.writes.run(() => fn.apply(this, args));
+    }
   }
+
+  /** Changes one at a time; see queue.ts. */
+  private readonly writes = new WriteQueue();
 
   /** Opens (and if needed creates) the library at `root`. */
   static async open(root: string, options: OpenOptions = {}): Promise<PhotoLibrary> {
@@ -306,99 +337,105 @@ export class PhotoLibrary {
     const seen = new Set<string>();
     let done = 0;
     for (const list of groups.values()) {
-      const hasImage = list.some((f) => !isVideoName(f.rel) && !isRawName(f.rel));
-      const roleOf = (name: string): Role =>
-        isVideoName(name) && hasImage
-          ? "live-video"
-          : isRawName(name) && hasImage
-            ? "raw"
-            : "original";
-      // The picture first: the other files of its pair take its time.
-      const first = (f: { rel: string }) => (roleOf(f.rel) === "original" ? 0 : 1);
-      const group = [...list].sort((a, b) => first(a) - first(b));
-      let groupTime: ResolvedTime | undefined;
-      for (const f of group) {
-        const relPath = `${FOLDER_TOP}/${f.rel}`;
-        seen.add(relPath);
-        onProgress?.(++done, files.length, basename(f.rel));
-        const sidecar = await stat(this.sidecarPath(relPath)).catch(() => undefined);
-        if (sidecar && sidecar.mtimeMs >= f.mtimeMs && this.index.item(relPath)) continue;
-        const abs = this.resolve(relPath);
-        const sha256 = await hashFile(abs).catch(() => undefined);
-        if (!sha256) continue;
-        if (this.deleted.has(sha256)) {
-          summary.hidden++;
-          continue;
-        }
-        // The same content at another path: a second copy (shown once), or moved there.
-        const indexed = this.index.get(sha256);
-        const other = indexed !== undefined && indexed !== relPath ? indexed : undefined;
-        if (other && (await stat(this.resolve(other)).catch(() => undefined))) {
-          // Its old content, if it had other content before, is no longer here.
-          this.index.remove(relPath);
-          summary.copies++;
-          continue;
-        }
-        const before = sidecar ? await this.readSidecar(relPath).catch(() => undefined) : undefined;
-        let carried: PhotoRecord | undefined;
-        if (other) {
-          // Moved: the old path leaves the index, its details come along (unless this path has
-          // its own sidecar of the same content, which then wins).
-          if (before?.sha256 !== sha256) {
-            carried = await this.readSidecar(other).catch(() => undefined);
-            await rm(this.sidecarPath(other), { force: true });
-            summary.moved++;
+      await this.writes.run(async () => {
+        const hasImage = list.some((f) => !isVideoName(f.rel) && !isRawName(f.rel));
+        const roleOf = (name: string): Role =>
+          isVideoName(name) && hasImage
+            ? "live-video"
+            : isRawName(name) && hasImage
+              ? "raw"
+              : "original";
+        // The picture first: the other files of its pair take its time.
+        const first = (f: { rel: string }) => (roleOf(f.rel) === "original" ? 0 : 1);
+        const group = [...list].sort((a, b) => first(a) - first(b));
+        let groupTime: ResolvedTime | undefined;
+        for (const f of group) {
+          const relPath = `${FOLDER_TOP}/${f.rel}`;
+          seen.add(relPath);
+          onProgress?.(++done, files.length, basename(f.rel));
+          const sidecar = await stat(this.sidecarPath(relPath)).catch(() => undefined);
+          if (sidecar && sidecar.mtimeMs >= f.mtimeMs && this.index.item(relPath)) continue;
+          const abs = this.resolve(relPath);
+          const sha256 = await hashFile(abs).catch(() => undefined);
+          if (!sha256) continue;
+          if (this.deleted.has(sha256)) {
+            summary.hidden++;
+            continue;
           }
-          this.index.remove(other);
-        }
-        if (before?.sha256 === sha256) {
-          // Only its date changed (a copy, a sync), or it came back: the sidecar is right.
+          // The same content at another path: a second copy (shown once), or moved there.
+          const indexed = this.index.get(sha256);
+          const other = indexed !== undefined && indexed !== relPath ? indexed : undefined;
+          if (other && (await stat(this.resolve(other)).catch(() => undefined))) {
+            // Its old content, if it had other content before, is no longer here.
+            this.index.remove(relPath);
+            summary.copies++;
+            continue;
+          }
+          const before = sidecar
+            ? await this.readSidecar(relPath).catch(() => undefined)
+            : undefined;
+          let carried: PhotoRecord | undefined;
+          if (other) {
+            // Moved: the old path leaves the index, its details come along (unless this path has
+            // its own sidecar of the same content, which then wins).
+            if (before?.sha256 !== sha256) {
+              carried = await this.readSidecar(other).catch(() => undefined);
+              await rm(this.sidecarPath(other), { force: true });
+              summary.moved++;
+            }
+            this.index.remove(other);
+          }
+          if (before?.sha256 === sha256) {
+            // Only its date changed (a copy, a sync), or it came back: the sidecar is right.
+            this.index.put(sha256, relPath);
+            this.index.putItem(relPath, before);
+            continue;
+          }
+          // Edited in place: what was asked about the old content no longer holds.
+          if (before) this.index.dropQuestions(relPath);
+          const name = basename(f.rel);
+          const dir = dirname(f.rel) === "." ? "" : dirname(f.rel);
+          const role = roleOf(name);
+          const member: ItemMember = {
+            role,
+            file: { path: abs, sha256, size: 0 },
+            hints: { originalName: name, folders: dir ? dir.split("/") : [] },
+          };
+          const facts = await this.metadata.read(abs, name);
+          let time = this.resolveTime(member, facts);
+          if (groupTime && rank(groupTime.confidence) > rank(time.confidence)) time = groupTime;
+          if (role === "original") groupTime = time;
+          const origin = classifyOrigin(
+            facts.device
+              ? { originalName: name, folders: member.hints.folders ?? [], device: facts.device }
+              : { originalName: name, folders: member.hints.folders ?? [] },
+          );
+          const record = buildRecord(member, facts, time, origin, FOLDER_SOURCE, at, []);
+          // The album is the folder itself, by its own path: names in the app map onto it.
+          const album = folderAlbum(dir);
+          record.albums = album ? [album] : [];
+          if (group.length > 1) record.pair = stem(name);
+          if (carried)
+            carryOver(carried, record, other && inFolder(other) ? albumOf(other) : undefined);
+          else if (before) carryOver(before, record, album);
+          await this.writeSidecar(relPath, record);
           this.index.put(sha256, relPath);
-          this.index.putItem(relPath, before);
-          continue;
+          if (carried) continue;
+          if (before) summary.changed++;
+          else summary.added++;
         }
-        // Edited in place: what was asked about the old content no longer holds.
-        if (before) this.index.dropQuestions(relPath);
-        const name = basename(f.rel);
-        const dir = dirname(f.rel) === "." ? "" : dirname(f.rel);
-        const role = roleOf(name);
-        const member: ItemMember = {
-          role,
-          file: { path: abs, sha256, size: 0 },
-          hints: { originalName: name, folders: dir ? dir.split("/") : [] },
-        };
-        const facts = await this.metadata.read(abs, name);
-        let time = this.resolveTime(member, facts);
-        if (groupTime && rank(groupTime.confidence) > rank(time.confidence)) time = groupTime;
-        if (role === "original") groupTime = time;
-        const origin = classifyOrigin(
-          facts.device
-            ? { originalName: name, folders: member.hints.folders ?? [], device: facts.device }
-            : { originalName: name, folders: member.hints.folders ?? [] },
-        );
-        const record = buildRecord(member, facts, time, origin, FOLDER_SOURCE, at, []);
-        // The album is the folder itself, by its own path: names in the app map onto it.
-        const album = folderAlbum(dir);
-        record.albums = album ? [album] : [];
-        if (group.length > 1) record.pair = stem(name);
-        if (carried)
-          carryOver(carried, record, other && inFolder(other) ? albumOf(other) : undefined);
-        else if (before) carryOver(before, record, album);
-        await this.writeSidecar(relPath, record);
-        this.index.put(sha256, relPath);
-        if (carried) continue;
-        if (before) summary.changed++;
-        else summary.added++;
-      }
+      });
     }
 
     // 3. Files no longer there leave the gallery (their sidecars stay).
-    for (const path of known) {
-      // A moved file's old path has left already: it was counted as moved.
-      if (seen.has(path) || !this.index.item(path)) continue;
-      this.index.remove(path);
-      summary.gone++;
-    }
+    await this.writes.run(async () => {
+      for (const path of known) {
+        // A moved file's old path has left already: it was counted as moved.
+        if (seen.has(path) || !this.index.item(path)) continue;
+        this.index.remove(path);
+        summary.gone++;
+      }
+    });
     await this.scanCopies();
     return summary;
   }

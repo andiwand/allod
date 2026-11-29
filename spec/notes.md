@@ -38,9 +38,14 @@ labels: [home, "to do"]
 
 ## Changing
 
-- One writer at a time: a change carries the etag of what was read (size, time, its
-  attachments' time); if the file changed since (another device, another app), nothing is
-  written and the app says so (409), to open it again.
+- A change carries the etag of what was read (size, time, its attachments' time) and that
+  text itself (`base`). If the file changed since (someone else, another device, another app),
+  the two are **merged line by line** against that text (a three-way merge, as version control
+  does): changes to different lines both stay; where both changed the same lines, both
+  versions are kept, the other's first, and the app says so. A title changed on one side only
+  is that side's. Without `base`, nothing is written (409). Saves to a library run one at a time.
+- While a note is open, the app asks every 3 seconds whether it changed (and shows the change
+  if nothing is being typed), and who else has it open (`GET /api/notes/:id/watch`).
 - Writes go to a temporary file first, then into place.
 - Deleting puts the note and its attachments into the library's bin, with Undo.
 
@@ -61,5 +66,6 @@ labels: [home, "to do"]
 
 ## Planned
 
-- Several people writing at once (CRDT).
+- Changes shown as they are typed, letter by letter (now: merged when saved, every second or
+  so).
 - A rich editor next to the Markdown one.

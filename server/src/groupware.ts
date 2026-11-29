@@ -110,6 +110,35 @@ export function groupwareRoutes(
     return { ok: true };
   });
 
+  router.get("/api/calendar/:id/tasks", async (req) => {
+    const { cal } = calendar(req);
+    return { tasks: await wrap(() => cal.tasks()) };
+  });
+
+  /** A new task, or a change to one (with the etag it was read at). */
+  router.post("/api/calendar/:id/task", async (req) => {
+    const { cal, lib } = calendar(req, true);
+    const b = await readJson<Record<string, unknown>>(req);
+    await ctx.checkLibraryQuota(lib, JSON.stringify(b).length);
+    const name = str(b.name);
+    const due = str(b.due);
+    if (due && Number.isNaN(Date.parse(due))) throw new HttpError(400, "due, as a date");
+    return wrap(() =>
+      cal.saveTask(
+        String(b.calendar ?? ""),
+        {
+          summary: String(b.summary ?? ""),
+          ...(str(b.description) !== undefined
+            ? { description: str(b.description) as string }
+            : {}),
+          ...(due !== undefined ? { due } : {}),
+          ...(typeof b.completed === "boolean" ? { completed: b.completed } : {}),
+        },
+        name ? { name, etag: String(b.etag ?? "") } : undefined,
+      ),
+    );
+  });
+
   router.post("/api/calendar/:id/calendars", async (req) => {
     const { cal } = calendar(req, true);
     const b = await readJson<{ name?: string; color?: string }>(req);

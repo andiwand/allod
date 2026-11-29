@@ -45,3 +45,32 @@ it("makes a first collection, and keeps items with etags and a ctag", async () =
   await expect(c.put("Calendar", "../a.ics", "x")).rejects.toThrow(/no such/);
   expect(itemName("abc/def@host", ".ics")).toBe("abc_def@host.ics");
 });
+
+it("tells what changed since a sync token, and starts over after changes made elsewhere", async () => {
+  const [first] = await c.list();
+  const id = first?.id as string;
+  const t0 = await c.syncToken(id);
+  await c.put(id, "a.ics", "BEGIN:VCALENDAR\nA\nEND:VCALENDAR\n");
+  await c.put(id, "b.ics", "BEGIN:VCALENDAR\nB\nEND:VCALENDAR\n");
+  const t1 = await c.syncToken(id);
+  expect(await c.changesSince(id, t0)).toEqual({
+    token: t1,
+    changed: ["a.ics", "b.ics"],
+    deleted: [],
+  });
+  await c.delete(id, "a.ics");
+  await c.put(id, "b.ics", "BEGIN:VCALENDAR\nB2\nEND:VCALENDAR\n");
+  const r = await c.changesSince(id, t1);
+  expect(r.changed).toEqual(["b.ics"]);
+  expect(r.deleted).toEqual(["a.ics"]);
+  expect(await c.changesSince(id, r.token)).toEqual({ token: r.token, changed: [], deleted: [] });
+  // Another program writes a file: old tokens are refused, a new one is given.
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(join(root, "calendar", id, "c.ics"), "BEGIN:VCALENDAR\nC\nEND:VCALENDAR\n");
+  await expect(c.changesSince(id, r.token)).rejects.toThrow(/isn't known/);
+  const fresh = await c.syncToken(id);
+  expect(await c.changesSince(id, fresh)).toMatchObject({ changed: [], deleted: [] });
+  await expect(c.changesSince(id, "nonsense")).rejects.toThrow(/isn't known/);
+  // The log is hidden: not an item.
+  expect((await c.items(id)).map((i) => i.name)).toEqual(["b.ics", "c.ics"]);
+});

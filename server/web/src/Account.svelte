@@ -68,6 +68,35 @@ $effect(() => {
   else created = null;
 });
 
+// ---------- share links (see spec/sharing.md) ----------
+
+interface ShareView {
+  id: number;
+  kind: "files" | "album";
+  title: string;
+  hasPassword: boolean;
+  createdAt: string;
+  expiresAt: string | null;
+  views: number;
+}
+let links: ShareView[] = $state([]);
+async function loadLinks() {
+  try {
+    links = (await get<{ shares: ShareView[] }>("/api/shares")).shares;
+  } catch {}
+}
+async function takeBack(l: ShareView) {
+  try {
+    await del(`/api/shares/${l.id}`);
+    await loadLinks();
+  } catch (err) {
+    deviceError = (err as Error).message;
+  }
+}
+$effect(() => {
+  if (open) untrack(loadLinks);
+});
+
 async function addDevice(e: SubmitEvent) {
   e.preventDefault();
   deviceError = "";
@@ -188,6 +217,25 @@ async function change(e: SubmitEvent) {
       </ul>
     {/if}
   </section>
+  {#if links.length}
+    <section class="devices">
+      <h3>Shared links</h3>
+      <p class="muted">Links to files, folders and albums, for anyone who has one. Taking one back ends it at once.</p>
+      <ul>
+        {#each links as l (l.id)}
+          <li>
+            <span>
+              <strong><Icon name={l.kind === "album" ? "album" : "link"} size={14} /> {l.title}</strong>
+              <small>
+                Made {formatWhen(l.createdAt)}{l.expiresAt ? (Date.parse(l.expiresAt) < Date.now() ? " · ended" : ` · ends ${formatWhen(l.expiresAt)}`) : ""}{l.hasPassword ? " · with a password" : ""} · downloaded {l.views}×
+              </small>
+            </span>
+            <button type="button" class="btn small quiet" onclick={() => takeBack(l)}>Take back</button>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
   <form onsubmit={change} class="pw">
     <h3>Change password</h3>
     <label class="field"><span>Current password</span><input class="input" type="password" bind:value={current} autocomplete="current-password" required /></label>
