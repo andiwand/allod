@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Google Drive from Takeout, into Files.** A Takeout part with Drive goes into Files, with its
+  folders (under "Google Drive"), instead of being taken for photos and leaving every document
+  out. Importing again adds only what is new or changed.
+- **Every part of a Takeout part is found.** A part with Contacts and Calendar goes into both
+  (before, only the first was seen and the calendars were left out); the upload stays until
+  both imports ran. A part with nothing to import (only Gmail's settings) says so.
+
 - **Import: speed and pause.** While files upload or links come in, the Import page shows how
   fast it goes and about how long is left. Pause stops uploads and links alike; what came
   stays, and Go on continues from there. A paused link stays paused, also across a restart of

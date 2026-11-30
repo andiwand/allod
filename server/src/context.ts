@@ -28,11 +28,12 @@ import {
   parseConfig,
   saveConfig,
 } from "@allod/photos-server";
-import { ArrivalSealer } from "@allod/seal/node";
+import { ArrivalSealer, encryptionRule } from "@allod/seal/node";
 import { readAccounts as readDavAccounts } from "@allod/source-dav";
 import type { ImapConnect } from "@allod/source-imap";
 import { Arrivals } from "./arrivals.ts";
 import { forgetDecrypted } from "./decrypt.ts";
+import { sealArrival } from "./files-encryption.ts";
 import { type ImportKind, importKinds, type Progress } from "./imports.ts";
 import { Keys } from "./keys.ts";
 import { directLink, LinkError, openLink, pull, safeName, withExtension } from "./links.ts";
@@ -950,6 +951,8 @@ export class Context {
       uploads?: string[];
       paths?: string[];
       options?: Record<string, unknown>;
+      /** Queued, but not run yet (startImports runs them together). */
+      later?: boolean;
     },
   ): Promise<Job> {
     const kind = importKinds.find((k) => k.id === input.kind);
@@ -1023,8 +1026,26 @@ export class Context {
       options,
     });
     this.secrets.set(job.id, secrets);
-    this.enqueue(job.id);
+    if (!input.later) this.enqueue(job.id);
     return job;
+  }
+
+  /**
+   * Several imports at once (what the import page found): all are queued before any runs, so
+   * an upload two of them read (a Takeout part with Contacts and Calendar) stays until both ran.
+   */
+  async startImports(
+    user: User,
+    inputs: Omit<Parameters<Context["startImport"]>[1], "later">[],
+  ): Promise<Job[]> {
+    const jobs: Job[] = [];
+    try {
+      for (const input of inputs)
+        jobs.push(await this.startImport(user, { ...input, later: true }));
+    } finally {
+      for (const job of jobs) this.enqueue(job.id);
+    }
+    return jobs;
   }
 
   /** Runs jobs one after the other: imports are heavy, and libraries are written one at a time. */
@@ -1074,8 +1095,10 @@ export class Context {
       }
     };
     try {
-      const target =
-        lib.app === "photos"
+      const space = lib.app === "files" ? new FileSpace(lib.path, { writable: true }) : undefined;
+      const target = space
+        ? space
+        : lib.app === "photos"
           ? await this.photoLibrary(lib)
           : lib.app === "mail"
             ? await this.mailLibrary(lib)
@@ -1094,6 +1117,19 @@ export class Context {
         vision: this.vision,
         onProgress,
         dav: { password: (account) => this.vault.get(this.davSecret(lib.id, account)) },
+        ...(space
+          ? {
+              files: {
+                // Into a folder that encrypts: encrypted on arrival, like an upload there.
+                put: async (source: string, into: string, rel: string) => {
+                  const folder = await space.resolve(join(into, dirname(rel)));
+                  return (await encryptionRule(space.root, folder))
+                    ? sealArrival(this, space, into, rel, source)
+                    : space.put(source, into, rel);
+                },
+              },
+            }
+          : {}),
         mail: {
           password: (account) => this.vault.get(this.mailSecret(lib.id, account)),
           ...(this.imap ? { connect: this.imap } : {}),
@@ -1106,9 +1142,18 @@ export class Context {
         finishedAt: new Date().toISOString(),
       });
       this.log(`import #${jobId}: done`);
-      // Uploads that were imported are not needed any more.
+      // Uploads that were imported are not needed any more, unless another import still reads
+      // them (a Takeout part with Contacts and Calendar goes into two).
+      const pendingUse = new Set(
+        [
+          ...this.state.jobs({ status: "queued", limit: 1000 }),
+          ...this.state.jobs({ status: "running", limit: 1000 }),
+        ]
+          .filter((j) => j.id !== jobId)
+          .flatMap((j) => (j.options.uploads as string[] | undefined) ?? []),
+      );
       for (const id of (job.options.uploads as string[] | undefined) ?? [])
-        await this.deleteUpload(id);
+        if (!pendingUse.has(id)) await this.deleteUpload(id);
       // New photos get their tags right after, when automatic tags are on.
       if (lib.app === "photos" && kind.id !== "tag-photos" && this.autoTags()) {
         this.queueTagging(job.userId, lib.id);

@@ -25,7 +25,7 @@ import { untrack } from "svelte";
 
 interface Kind {
   id: string;
-  app: "photos" | "messages" | "mail";
+  app: "photos" | "messages" | "mail" | "notes" | "calendar" | "contacts" | "files";
   label: string;
   hint: string;
   accept: string;
@@ -95,6 +95,8 @@ let jobs: Job[] = $state([]);
 let started: number[] = $state([]);
 let groups: Group[] = $state([]);
 let unknown: string[] = $state([]);
+/** Takeout parts with nothing to import, and what they hold. */
+let takeout: { name: string; holds: string[] }[] = $state([]);
 let error = $state("");
 let busy = $state(false);
 let dragging = $state(0);
@@ -464,13 +466,14 @@ async function look() {
   busy = true;
   error = "";
   try {
-    const res = await post<{ groups: Omit<Group, "libraryId" | "options">[]; unknown: string[] }>(
-      "/api/imports/detect",
-      {
-        uploads: uploaded.flatMap((p) => (p.info ? [p.info.id] : [])),
-        paths: picked,
-      },
-    );
+    const res = await post<{
+      groups: Omit<Group, "libraryId" | "options">[];
+      unknown: string[];
+      takeout?: { name: string; holds: string[] }[];
+    }>("/api/imports/detect", {
+      uploads: uploaded.flatMap((p) => (p.info ? [p.info.id] : [])),
+      paths: picked,
+    });
     const wanted = Number(params.get("library"));
     groups = res.groups.map((g) => {
       const targets = targetsOf(g.kind);
@@ -481,6 +484,7 @@ async function look() {
       };
     });
     unknown = res.unknown;
+    takeout = res.takeout ?? [];
     step = "found";
   } catch (e) {
     error = (e as Error).message;
@@ -496,16 +500,19 @@ async function start() {
   error = "";
   const ids: number[] = [];
   try {
-    for (const g of groups.filter((g) => g.libraryId)) {
-      const res = await post<{ job: Job }>("/api/jobs", {
-        libraryId: g.libraryId,
-        kind: g.kind,
-        uploads: g.uploads,
-        paths: g.paths,
-        options: g.options,
-      });
-      ids.push(res.job.id);
-    }
+    // All together: a Takeout part read by two imports stays until both ran.
+    const res = await post<{ jobs: Job[] }>("/api/jobs/batch", {
+      jobs: groups
+        .filter((g) => g.libraryId)
+        .map((g) => ({
+          libraryId: g.libraryId,
+          kind: g.kind,
+          uploads: g.uploads,
+          paths: g.paths,
+          options: g.options,
+        })),
+    });
+    ids.push(...res.jobs.map((j) => j.id));
     started = ids;
     // What was imported is gone from the uploads, and so is what Allod couldn't use.
     const used = new Set(groups.flatMap((g) => g.uploads));
@@ -531,6 +538,7 @@ function again() {
   started = [];
   groups = [];
   unknown = [];
+  takeout = [];
 }
 
 // ---------- jobs ----------
@@ -726,6 +734,9 @@ function onDrop(e: DragEvent) {
   {:else if step === "found"}
     <section class="stage">
       <h2>{groups.length ? "Here's what Allod found" : "Nothing Allod can import"}</h2>
+      {#if groups.length > 1 && groups.some((g, i) => groups.some((h, j) => j !== i && h.uploads.some((u) => g.uploads.includes(u))))}
+        <p class="muted">Some parts hold more than one thing; each goes where it belongs.</p>
+      {/if}
       {#each groups as g, i (i)}
         {@const kind = kindOf(g.kind)}
         {@const targets = targetsOf(g.kind)}
@@ -767,6 +778,12 @@ function onDrop(e: DragEvent) {
             </div>
           </article>
         {/if}
+      {/each}
+      {#each takeout as t (t.name)}
+        <div class="note">
+          <Icon name="info" />
+          <p><strong>{t.name}</strong> is a part of a Google Takeout with nothing Allod imports: only {t.holds.join(", ")}. It is left out.</p>
+        </div>
       {/each}
       {#if unknown.length}
         <div class="note">

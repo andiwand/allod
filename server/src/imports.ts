@@ -1,13 +1,15 @@
 // The kinds of import the server can run, for the web app and the job queue. Each one wraps a
 // source; adding a source here makes it available on the website.
 
-import { createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { openPart } from "@allod/archive";
 import type { CalendarLibrary } from "@allod/calendar-server";
 import type { ContactsLibrary } from "@allod/contacts-server";
+import type { FileSpace } from "@allod/files-server";
 import type { MailLibrary } from "@allod/mail-server";
 import type { MessageLibrary } from "@allod/messages-server";
 import type { NotesLibrary } from "@allod/notes-server";
@@ -40,7 +42,8 @@ export interface ImportRun {
     | MailLibrary
     | NotesLibrary
     | CalendarLibrary
-    | ContactsLibrary;
+    | ContactsLibrary
+    | FileSpace;
   inputs: string[];
   options: Record<string, unknown>;
   /** Scratch space on the data disk, for sources that need files unpacked. */
@@ -52,6 +55,11 @@ export interface ImportRun {
   mail?: { password: (account: string) => string | undefined; connect?: ImapConnect };
   /** Calendar and Contacts: a CalDAV or CardDAV account's stored password. */
   dav?: { password: (account: string) => string | undefined };
+  /**
+   * Files: moves a file in at `rel` below `into` (folders made as needed, never over another
+   * file), encrypted on arrival where the folder says so. Returns where it went.
+   */
+  files?: { put: (source: string, into: string, rel: string) => Promise<string> };
 }
 
 export interface ImportKind {
@@ -111,6 +119,79 @@ async function unpacked<T>(
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+/** A file's SHA-256, to tell a file that is there already from one that changed. */
+async function sha256(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+  return hash.digest("hex");
+}
+
+/**
+ * Google Drive from Takeout: the files under Takeout/Drive/, with their folders, into a Files
+ * library. A file that is there already (same place, same bytes) is left; one that changed
+ * since comes next to it ("Report (2).pdf"), as Files never overwrites.
+ */
+async function importDrive(run: ImportRun): Promise<Record<string, unknown>> {
+  const space = run.library as FileSpace;
+  const put = run.files?.put ?? ((source, into, rel) => space.put(source, into, rel));
+  const into = text(run.options.folder) ?? "Google Drive";
+  await mkdir(run.tmpDir, { recursive: true });
+  const scratch = await mkdtemp(join(run.tmpDir, "drive-"));
+  let added = 0;
+  let existing = 0;
+  let done = 0;
+  const errors: { path: string; message: string }[] = [];
+  let failed = 0;
+  try {
+    for (const input of run.inputs) {
+      const part = await openPart(input);
+      await part.forEach(async (entry, open) => {
+        const rel = /(?:^|\/)takeout\/drive\/(.+)$/i.exec(entry.path)?.[1];
+        if (!rel) return;
+        run.onProgress({ phase: "Importing files", done, message: rel.split("/").at(-1) ?? "" });
+        done++;
+        const tmp = join(scratch, String(done));
+        try {
+          const hash = createHash("sha256");
+          await pipeline(
+            open(),
+            async function* (source: AsyncIterable<Buffer>) {
+              for await (const chunk of source) {
+                hash.update(chunk);
+                yield chunk;
+              }
+            },
+            createWriteStream(tmp),
+          );
+          if (entry.mtime) await utimes(tmp, entry.mtime, entry.mtime).catch(() => {});
+          const there = await space
+            .resolve(`${into}/${rel}`)
+            .then((abs) => stat(abs).then((info) => ({ abs, info })))
+            .catch(() => undefined);
+          if (
+            there?.info.isFile() &&
+            there.info.size === entry.size &&
+            (await sha256(there.abs)) === hash.digest("hex")
+          ) {
+            existing++;
+            return;
+          }
+          await put(tmp, "", `${into}/${rel}`);
+          added++;
+        } catch (error) {
+          failed++;
+          if (errors.length < 20) errors.push({ path: rel, message: (error as Error).message });
+        } finally {
+          await rm(tmp, { force: true });
+        }
+      });
+    }
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+  return { files: done, added, existing, failed, errors };
 }
 
 function messageSummary(
@@ -414,6 +495,15 @@ export const importKinds: ImportKind[] = [
       );
       return summary as unknown as Record<string, unknown>;
     },
+  },
+  {
+    id: "google-drive",
+    app: "files",
+    label: "Google Drive",
+    hint: "Google Takeout's Drive (the Takeout .zip or .tgz parts): your files with their folders, into Files. Google Docs, Sheets and Slides come as Word, Excel and PowerPoint files. Importing again adds only what is new or changed.",
+    accept: ".zip,.tgz,.gz,.tar",
+    options: [{ id: "folder", label: "Into the folder", placeholder: "Google Drive" }],
+    run: importDrive,
   },
   {
     id: "mbox",

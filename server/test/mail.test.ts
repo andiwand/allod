@@ -388,7 +388,7 @@ describe("mail", () => {
       ]),
       join(work, "import", "takeout-mail.zip"),
     );
-    expect((await detect(zip)).kind).toBe("mbox");
+    expect((await detect(zip)).kinds).toEqual(["mbox"]);
     const kinds = await anna.call("GET", "/api/imports/kinds");
     expect(kinds.data.kinds.map((k: { id: string }) => k.id)).toContain("mbox");
     expect(kinds.data.kinds.map((k: { id: string }) => k.id)).not.toContain("mail-sync");

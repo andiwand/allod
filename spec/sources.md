@@ -216,6 +216,7 @@ The web app's import page takes anything and asks the server what it is
 
 | Found | Import (source) |
 | ----- | --------------- |
+| anything below `Takeout/Drive/` (pictures too) | `google-drive` (into a Files library) |
 | `Google Photos/` (or `Google Fotos/`), `*.supplemental-metadata.json` | `google-takeout` |
 | `msgstore*.db` (`.crypt15`, `.crypt14` or decrypted), `ChatStorage.sqlite`, `Manifest.db` at the top | `whatsapp-backup` |
 | `_chat.txt`, `WhatsApp Chat …txt` | `whatsapp` (`whatsapp-export`) |
@@ -227,6 +228,19 @@ The web app's import page takes anything and asks the server what it is
 
 The import names are what the API and the job queue use; the source ids (in brackets where they
 differ) are what the libraries record.
+
+One archive may hold several of these (a Takeout part with Contacts and Calendar): it goes into
+each import, and photos count only when nothing else is found. A zip's names are read in full
+(they cost nothing); a `.tgz` is read from start to end, so there the first thing found is what
+it is. The page starts the imports together (`POST /api/jobs/batch`), and an upload stays until
+the last import that reads it has run. A Takeout part with nothing to import says what it holds
+(`Mail/User Settings`) instead of "can't tell".
+
+**Google Drive** (`google-drive`): the files below `Takeout/Drive/` with their folders, into a
+folder of a Files library ("Google Drive" unless the user names another), encrypted on arrival
+where that folder encrypts. Google Docs, Sheets and Slides come as Office files. Importing again
+leaves a file that is there with the same bytes, and puts one that changed next to it
+("todo (2).txt"), as Files never overwrites.
 
 **From a link.** Instead of an upload, the user may give download links; the server fetches each
 into an upload of its own (`POST /api/uploads/link`), which is then told and imported like any

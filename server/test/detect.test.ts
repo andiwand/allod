@@ -41,11 +41,41 @@ it("tells sources apart by the names in them", async () => {
     [["notes.txt"], undefined],
   ];
   for (const [i, [files, kind]] of cases.entries()) {
-    expect((await detect(await zip(`${i}.zip`, files))).kind, files.join(", ")).toBe(kind);
+    expect((await detect(await zip(`${i}.zip`, files))).kinds, files.join(", ")).toEqual(
+      kind ? [kind] : [],
+    );
   }
   await writeFile(join(work, "IMG_9.HEIC"), "x");
-  expect(await detect(join(work, "IMG_9.HEIC"))).toEqual({ kind: "files", media: 1 });
+  expect(await detect(join(work, "IMG_9.HEIC"))).toEqual({ kinds: ["files"], media: 1 });
   await mkdir(join(work, "folder"));
   await writeFile(join(work, "folder", "a.jpg"), "x");
-  expect(await detect(join(work, "folder"))).toEqual({ kind: "files", media: 1 });
+  expect(await detect(join(work, "folder"))).toEqual({ kinds: ["files"], media: 1 });
+});
+
+it("finds everything in one Takeout part", async () => {
+  // Contacts and Calendar in one part: both, not only the first.
+  const both = await zip("mixed.zip", [
+    "Takeout/Contacts/All Contacts/All Contacts.vcf",
+    "Takeout/Contacts/All Contacts/anna.jpg",
+    "Takeout/Calendar/anna@gmail.com.ics",
+  ]);
+  expect((await detect(both)).kinds.sort()).toEqual(["ics", "vcf"]);
+  // Drive is files, not photos, however many pictures it has.
+  const drive = await zip("drive.zip", [
+    "Takeout/Drive/Trips/IMG_1.jpg",
+    "Takeout/Drive/Trips/IMG_2.jpg",
+    "Takeout/Drive/Thesis.pdf",
+    "Takeout/Drive/Old/contacts.vcf",
+  ]);
+  expect(await detect(drive)).toEqual({ kinds: ["google-drive"], media: 0 });
+  // A part with only Gmail's settings: said what it is, not "can't tell".
+  const settings = await zip("settings.zip", [
+    "Takeout/Mail/User Settings/Filters.json",
+    "Takeout/Mail/User Settings/Blocked Addresses.json",
+  ]);
+  expect(await detect(settings)).toEqual({
+    kinds: [],
+    media: 0,
+    takeout: ["Mail/User Settings"],
+  });
 });

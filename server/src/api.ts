@@ -1442,23 +1442,23 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       { kind: string; uploads: string[]; paths: string[]; names: string[]; media: number }
     >();
     const unknown: string[] = [];
+    /** Takeout parts with nothing to import, and what they hold instead. */
+    const takeout: { name: string; holds: string[] }[] = [];
     const add = (finding: Finding, name: string, uploads: string[], path?: string) => {
-      if (!finding.kind) {
-        unknown.push(name);
+      if (finding.kinds.length === 0) {
+        if (finding.takeout) takeout.push({ name, holds: finding.takeout });
+        else unknown.push(name);
         return;
       }
-      const group = groups.get(finding.kind) ?? {
-        kind: finding.kind,
-        uploads: [],
-        paths: [],
-        names: [],
-        media: 0,
-      };
-      group.uploads.push(...uploads);
-      if (path) group.paths.push(path);
-      if (group.names.length < 5) group.names.push(name);
-      group.media += finding.media;
-      groups.set(finding.kind, group);
+      // One Takeout part may go into several imports (Contacts and Calendar).
+      for (const kind of finding.kinds) {
+        const group = groups.get(kind) ?? { kind, uploads: [], paths: [], names: [], media: 0 };
+        group.uploads.push(...uploads);
+        if (path) group.paths.push(path);
+        if (group.names.length < 5) group.names.push(name);
+        group.media += finding.media;
+        groups.set(kind, group);
+      }
     };
     // A dropped folder came as many uploads: it is told by all its names together.
     const folders = new Map<string, { ids: string[]; rels: string[] }>();
@@ -1474,7 +1474,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       }
     }
     for (const [root, folder] of folders) add(detectNames(folder.rels), root, folder.ids);
-    return { groups: [...groups.values()], unknown };
+    return { groups: [...groups.values()], unknown, takeout };
   });
 
   // Without the options: they may hold secrets (a backup's password).
@@ -1490,6 +1490,31 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       user.isAdmin && req.query.get("all") === "1"
         ? ctx.state.jobs()
         : ctx.state.jobs({ userId: user.id });
+    return { jobs: jobs.map(jobView) };
+  });
+
+  // The imports the import page found, started together.
+  router.post("/api/jobs/batch", async (req) => {
+    const user = userOf(req);
+    const body = await readJson<{
+      jobs?: {
+        libraryId?: number;
+        kind?: string;
+        uploads?: string[];
+        paths?: string[];
+        options?: Record<string, unknown>;
+      }[];
+    }>(req);
+    const jobs = await ctx.startImports(
+      user,
+      (Array.isArray(body.jobs) ? body.jobs : []).map((j) => ({
+        libraryId: Number(j.libraryId),
+        kind: String(j.kind ?? ""),
+        uploads: strings(j.uploads),
+        paths: strings(j.paths),
+        options: typeof j.options === "object" && j.options ? j.options : {},
+      })),
+    );
     return { jobs: jobs.map(jobView) };
   });
 

@@ -355,6 +355,7 @@ describe("uploads and imports", () => {
       "ics",
       "vcf",
       "google-keep",
+      "google-drive",
       "mbox",
     ]);
 
@@ -582,6 +583,7 @@ describe("dropping things in", () => {
     expect(found.data).toEqual({
       groups: [{ kind: "files", uploads: [upload.id], paths: [], names: ["Holidays"], media: 1 }],
       unknown: [],
+      takeout: [],
     });
     expect((await admin.call("POST", "/api/imports/detect", { paths: ["/etc"] })).status).toBe(403);
 
