@@ -1,6 +1,7 @@
 // Takeout parts on the import page: one part with several things goes into each import (and the
 // upload stays until all ran), Drive goes into Files, a part with nothing to import says so.
 
+import { createHash } from "node:crypto";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -112,7 +113,10 @@ it("imports Contacts and Calendar from one part, and keeps it until both ran", a
   );
   expect(summaries).toContainEqual(expect.objectContaining({ calendars: 1, added: 1 }));
   expect(summaries).toContainEqual(expect.objectContaining({ added: 1 }));
-  expect((await call("GET", "/api/uploads")).data.uploads).toEqual([]);
+  // Out of the batch once both ran (kept a week to import again).
+  expect((await call("GET", "/api/uploads")).data.uploads).toMatchObject([
+    { id, doneAt: expect.any(String), expiresAt: expect.any(String) },
+  ]);
 });
 
 it("puts Google Drive into Files, with its folders, and adds nothing twice", async () => {
@@ -173,4 +177,60 @@ it("says what a part with nothing to import holds", async () => {
     unknown: [],
     takeout: [{ name: "takeout-3-001.zip", holds: ["Mail/User Settings"] }],
   });
+});
+
+it("keeps uploads to import again, knows a file chosen again, and lets them go in time", async () => {
+  const bytes = Buffer.alloc(3 * 1024 * 1024 + 17, 1);
+  bytes.write("something Allod can't tell", 0);
+  const id = await upload("notes.bin", bytes);
+  // Not recognised: set aside, kept until removed.
+  await call("POST", "/api/uploads/aside", { uploads: [id] });
+  const view = async () =>
+    ((await call("GET", "/api/uploads")).data.uploads as { id: string }[]).find(
+      (u) => u.id === id,
+    ) as unknown as { doneAt: string | null; expiresAt: string | null };
+  expect(await view()).toMatchObject({ doneAt: expect.any(String), expiresAt: null });
+
+  // The same file chosen again: told by pieces of it, not sent again.
+  const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
+  const piece = (offset: number, length: number) => ({
+    offset,
+    length,
+    sha256: sha(bytes.subarray(offset, offset + length)),
+  });
+  const mb = 1024 * 1024;
+  const samples = [
+    piece(0, mb),
+    piece(Math.floor(bytes.length / 2), mb),
+    piece(bytes.length - mb, mb),
+  ];
+  expect((await call("POST", `/api/uploads/${id}/same`, { samples })).data.same).toBe(true);
+  const other = [{ ...piece(0, mb), sha256: sha(Buffer.alloc(mb, 2)) }];
+  expect((await call("POST", `/api/uploads/${id}/same`, { samples: other })).data.same).toBe(false);
+  const outside = [{ offset: bytes.length - 10, length: mb, sha256: "x" }];
+  expect((await call("POST", `/api/uploads/${id}/same`, { samples: outside })).data.same).toBe(
+    false,
+  );
+  const again = await call("POST", "/api/uploads/again", { uploads: [id] });
+  expect(again.data.uploads).toMatchObject([{ id, doneAt: null, expiresAt: null }]);
+
+  // Imported ones go after a week; ones set aside stay until removed.
+  await call("POST", "/api/uploads/aside", { uploads: [id] });
+  const week = new Date(Date.now() + 8 * 86_400_000);
+  const all = (await call("GET", "/api/uploads")).data.uploads as {
+    id: string;
+    expiresAt: string | null;
+  }[];
+  const removed = await server.context.purgeUploads(week);
+  const after = (await call("GET", "/api/uploads")).data.uploads as { id: string }[];
+  expect(removed).toBe(all.filter((u) => u.expiresAt).length);
+  expect(removed).toBeGreaterThan(0);
+  // What is set aside or still in the batch stays.
+  expect(after.map((u) => u.id).sort()).toEqual(
+    all
+      .filter((u) => !u.expiresAt)
+      .map((u) => u.id)
+      .sort(),
+  );
+  expect(after.map((u) => u.id)).toContain(id);
 });

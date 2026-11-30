@@ -6,7 +6,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, readdir, readFile, stat, truncate, utimes } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, stat, truncate, utimes } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -1284,9 +1284,76 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   // ---------- uploads ----------
 
   /** An upload as the browser sees it: where it is on the server stays there. */
-  const uploadView = ({ path: _path, ...upload }: Upload) => ({
-    ...upload,
-    fetching: ctx.fetching(upload.id),
+  const uploadView = ({ path, ...upload }: Upload) => {
+    // A file of a dropped folder: the folders it was in ("Trips/Italy").
+    const rel = relative(ctx.uploadRoot(upload), path).split(sep).join("/");
+    return {
+      ...upload,
+      folder: rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "",
+      fetching: ctx.fetching(upload.id),
+    };
+  };
+
+  /** The user's own uploads among `ids`. */
+  const ownUploads = (req: Request, ids: unknown): Upload[] => {
+    const user = userOf(req);
+    return strings(ids).map((id) => {
+      const upload = ctx.state.upload(id);
+      if (!upload || upload.userId !== user.id) throw new HttpError(404, "no such upload");
+      return upload;
+    });
+  };
+
+  // Out of the import page's batch, kept until removed (what Allod couldn't tell).
+  router.post("/api/uploads/aside", async (req) => {
+    const body = await readJson<{ uploads?: string[] }>(req);
+    const now = new Date().toISOString();
+    for (const upload of ownUploads(req, body.uploads))
+      if (!upload.doneAt) ctx.state.setUploadDone(upload.id, now, null);
+    return { ok: true };
+  });
+
+  // A file chosen again: is it this upload? Pieces of it by their SHA-256 (see samplesOf).
+  router.post("/api/uploads/:upload/same", async (req) => {
+    const [upload] = ownUploads(req, [req.params.upload]);
+    const body = await readJson<{
+      samples?: { offset?: number; length?: number; sha256?: string }[];
+    }>(req);
+    const samples = Array.isArray(body.samples) ? body.samples.slice(0, 8) : [];
+    if (!upload || !uploadComplete(upload) || ctx.fetching(upload.id) || samples.length === 0)
+      return { same: false };
+    const file = await open(upload.path, "r").catch(() => undefined);
+    if (!file) return { same: false };
+    try {
+      for (const s of samples) {
+        const offset = Number(s.offset);
+        const length = Number(s.length);
+        if (
+          !Number.isSafeInteger(offset) ||
+          !Number.isSafeInteger(length) ||
+          offset < 0 ||
+          length < 0 ||
+          length > 1024 * 1024 ||
+          offset + length > upload.size
+        )
+          return { same: false };
+        const buffer = Buffer.alloc(length);
+        const { bytesRead } = await file.read(buffer, 0, length, offset);
+        const hash = createHash("sha256").update(buffer.subarray(0, bytesRead)).digest("hex");
+        if (bytesRead !== length || hash !== s.sha256) return { same: false };
+      }
+      return { same: true };
+    } finally {
+      await file.close();
+    }
+  });
+
+  // Back into the batch, to import again without sending it again.
+  router.post("/api/uploads/again", async (req) => {
+    const body = await readJson<{ uploads?: string[] }>(req);
+    const uploads = ownUploads(req, body.uploads);
+    for (const upload of uploads) ctx.state.setUploadDone(upload.id, null, null);
+    return { uploads: uploads.map((u) => uploadView(ctx.state.upload(u.id) as Upload)) };
   });
 
   router.get("/api/uploads", (req) => ({

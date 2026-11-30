@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Uploads are kept, to import again.** What you upload for an import stays a week after the
+  import (failed or not), under Recent uploads on the Import page: **Import again** without
+  sending it again, **Keep in Files**, or remove it. What Allod couldn't tell stays until you
+  remove it. Choosing a file again that is still there (same name and size, and the same bytes
+  at its start, middle and end) isn't sent again: the import goes straight on.
+
 - **Google Drive from Takeout, into Files.** A Takeout part with Drive goes into Files, with its
   folders (under "Google Drive"), instead of being taken for photos and leaving every document
   out. Importing again adds only what is new or changed.

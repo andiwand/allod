@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -263,8 +263,14 @@ describe("uploads and imports", () => {
     expect((chat.data.messages as { fromMe?: boolean }[])[1]).toMatchObject({ fromMe: true });
     const search = await anna.call("GET", `/api/messages/${messages}/search?q=hello`);
     expect((search.data.hits as unknown[]).length).toBe(1);
-    // The upload is gone once imported.
-    expect((await anna.call("GET", "/api/uploads")).data.uploads).toEqual([]);
+    // Imported, the upload leaves the batch and is kept a week, to import again.
+    const kept = (await anna.call("GET", "/api/uploads")).data.uploads as {
+      doneAt: string;
+      expiresAt: string;
+    }[];
+    expect(kept).toHaveLength(1);
+    const days = (Date.parse(kept[0]?.expiresAt ?? "") - Date.parse(kept[0]?.doneAt ?? "")) / 864e5;
+    expect(days).toBe(7);
   });
 
   it("deletes messages for good, and keeps them out of a re-import", async () => {
@@ -599,10 +605,16 @@ describe("dropping things in", () => {
       albums: { name: string }[];
     };
     expect(summary.albums.map((a) => a.name)).toContain("Garden");
-    // The upload and the folders it made are gone.
-    expect((await admin.call("GET", "/api/uploads")).data.uploads).toEqual([]);
+    // The upload is kept a week (with the folders it was in), out of the batch; the folder put
+    // together for the import is gone.
+    expect(
+      ((await admin.call("GET", "/api/uploads")).data.uploads as { doneAt: string }[]).every(
+        (u) => u.doneAt,
+      ),
+    ).toBe(true);
     const me = (await admin.call("GET", "/api/me")).data.user as { id: number };
-    expect(existsSync(server.context.uploadRoot({ id: upload.id, userId: me.id }))).toBe(false);
+    expect(existsSync(server.context.uploadRoot({ id: upload.id, userId: me.id }))).toBe(true);
+    expect(await readdir(server.context.tmpDir()).catch(() => [])).toEqual([]);
   });
 });
 

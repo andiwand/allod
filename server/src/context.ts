@@ -1142,18 +1142,6 @@ export class Context {
         finishedAt: new Date().toISOString(),
       });
       this.log(`import #${jobId}: done`);
-      // Uploads that were imported are not needed any more, unless another import still reads
-      // them (a Takeout part with Contacts and Calendar goes into two).
-      const pendingUse = new Set(
-        [
-          ...this.state.jobs({ status: "queued", limit: 1000 }),
-          ...this.state.jobs({ status: "running", limit: 1000 }),
-        ]
-          .filter((j) => j.id !== jobId)
-          .flatMap((j) => (j.options.uploads as string[] | undefined) ?? []),
-      );
-      for (const id of (job.options.uploads as string[] | undefined) ?? [])
-        if (!pendingUse.has(id)) await this.deleteUpload(id);
       // New photos get their tags right after, when automatic tags are on.
       if (lib.app === "photos" && kind.id !== "tag-photos" && this.autoTags()) {
         this.queueTagging(job.userId, lib.id);
@@ -1163,6 +1151,7 @@ export class Context {
       fail(message);
       this.log(`import #${jobId}: failed: ${message}`);
     } finally {
+      this.uploadsDone(jobId, (job.options.uploads as string[] | undefined) ?? []);
       const dropDir = job.options.dropDir;
       if (typeof dropDir === "string") await rm(dropDir, { recursive: true, force: true });
       this.progress.delete(jobId);
@@ -1191,6 +1180,37 @@ export class Context {
     }
   }
 
+  /**
+   * Uploads an import has read (done or failed) leave the batch, and are kept a week to import
+   * again without sending them again; unless another import still reads them (a Takeout part
+   * with Contacts and Calendar goes into two).
+   */
+  private uploadsDone(jobId: number, ids: string[]): void {
+    const pendingUse = new Set(
+      [
+        ...this.state.jobs({ status: "queued", limit: 1000 }),
+        ...this.state.jobs({ status: "running", limit: 1000 }),
+      ]
+        .filter((j) => j.id !== jobId)
+        .flatMap((j) => (j.options.uploads as string[] | undefined) ?? []),
+    );
+    const now = new Date();
+    const expires = new Date(now.getTime() + UPLOAD_DAYS * 86_400_000).toISOString();
+    for (const id of ids) {
+      const upload = this.state.upload(id);
+      // Kept until removed (set aside by hand) stays so.
+      if (!upload || pendingUse.has(id) || (upload.doneAt && !upload.expiresAt)) continue;
+      this.state.setUploadDone(id, now.toISOString(), expires);
+    }
+  }
+
+  /** Removes uploads whose time is up; run with the bins, once a day. */
+  async purgeUploads(now = new Date()): Promise<number> {
+    const expired = this.state.expiredUploads(now);
+    for (const upload of expired) await this.deleteUpload(upload.id);
+    return expired.length;
+  }
+
   async deleteUpload(id: string): Promise<void> {
     const upload = this.state.upload(id);
     if (!upload) return;
@@ -1217,6 +1237,9 @@ function within(folder: string, path: string): boolean {
   const rel = relative(folder, path);
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
+
+/** Days an imported upload is kept, to import again without sending it again. */
+export const UPLOAD_DAYS = 7;
 
 export class AccessError extends Error {}
 export class QuotaError extends Error {}

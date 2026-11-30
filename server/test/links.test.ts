@@ -257,7 +257,11 @@ describe("fetching links on the server", () => {
     await server.context.idle();
     const chats = await call("GET", `/api/messages/${messages}/chats`);
     expect(chats.data.chats).toMatchObject([{ title: "Ben", count: 2 }]);
-    expect((await call("GET", "/api/uploads")).data.uploads).toEqual([]);
+    // Kept a week after the import, out of the batch.
+    expect((await call("GET", "/api/uploads")).data.uploads).toMatchObject([
+      { id: upload.id, doneAt: expect.any(String), expiresAt: expect.any(String) },
+    ]);
+    await call("DELETE", `/api/uploads/${upload.id}`);
   });
 
   it("names a file without a name by what it is", async () => {
@@ -312,6 +316,7 @@ describe("fetching links on the server", () => {
     expect(missing.data.error).toMatch(/nothing at this link/);
     const bad = await call("POST", "/api/uploads/link", { url: "file:///etc/passwd" });
     expect(bad.data.error).toMatch(/only http/);
+    // Nothing is kept of a link that was refused.
     expect((await call("GET", "/api/uploads")).data.uploads).toEqual([]);
   });
 

@@ -30,6 +30,12 @@ export interface UploadInfo {
   fetching?: boolean;
   /** A link paused by the user. */
   paused?: boolean;
+  /** Out of the import page's batch since (imported, or set aside); kept until `expiresAt`. */
+  doneAt?: string | null;
+  /** When the server removes it; null: when the user does. */
+  expiresAt?: string | null;
+  /** A file of a dropped folder: the folders it was in. */
+  folder?: string;
 }
 
 /** Announces an upload; the server checks the quota here. `folder`: where it was in a dropped folder. */
@@ -101,4 +107,42 @@ export async function upload(
     }
   }
   return current;
+}
+
+export interface Sample {
+  offset: number;
+  length: number;
+  sha256: string;
+}
+
+const SAMPLE = 1024 * 1024;
+
+/**
+ * A few pieces of a file (start, middle, end) by their SHA-256: enough to tell the same file
+ * uploaded before from another of the same name and size, without reading gigabytes. Undefined
+ * where the browser can't hash (a page not served over HTTPS).
+ */
+export async function samplesOf(file: UploadSource): Promise<Sample[] | undefined> {
+  if (!globalThis.crypto?.subtle) return undefined;
+  const offsets = [...new Set([0, Math.floor(file.size / 2), Math.max(0, file.size - SAMPLE)])];
+  const samples: Sample[] = [];
+  for (const offset of offsets) {
+    const end = Math.min(file.size, offset + SAMPLE);
+    const part = await file.slice(offset, end);
+    const bytes = part instanceof Blob ? await part.arrayBuffer() : part;
+    const digest = await crypto.subtle.digest("SHA-256", bytes as BufferSource);
+    const sha256 = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    samples.push({ offset, length: end - offset, sha256 });
+  }
+  return samples;
+}
+
+/** Whether an upload on the server is this file (by its samples). */
+export async function sameUpload(id: string, file: UploadSource): Promise<boolean> {
+  const samples = await samplesOf(file).catch(() => undefined);
+  if (!samples) return false;
+  const res = await post<{ same: boolean }>(`/api/uploads/${encodeURIComponent(id)}/same`, {
+    samples,
+  }).catch(() => ({ same: false }));
+  return res.same;
 }

@@ -229,6 +229,15 @@ The web app's import page takes anything and asks the server what it is
 The import names are what the API and the job queue use; the source ids (in brackets where they
 differ) are what the libraries record.
 
+**Uploads are kept.** An upload an import has read (done or failed) leaves the page's batch and
+is kept 7 days (`doneAt`, `expiresAt`), then removed with the bins' daily round. What the page
+couldn't tell is set aside (`POST /api/uploads/aside`) and kept until the user removes it. The
+page lists both as Recent uploads: back into the batch (`POST /api/uploads/again`), into the
+user's Files (the Files upload route), or removed. A file chosen again with the name and size of
+a recent upload is compared by the SHA-256 of three 1 MiB pieces (start, middle, end;
+`POST /api/uploads/<id>/same`); the same, the kept upload is used and nothing is sent. They
+count towards the user's space.
+
 One archive may hold several of these (a Takeout part with Contacts and Calendar): it goes into
 each import, and photos count only when nothing else is found. A zip's names are read in full
 (they cost nothing); a `.tgz` is read from start to end, so there the first thing found is what

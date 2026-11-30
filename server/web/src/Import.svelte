@@ -18,6 +18,7 @@ import {
   plural,
   post,
   qs,
+  sameUpload,
   type UploadInfo,
   upload,
 } from "@allod/web-ui";
@@ -64,6 +65,8 @@ interface Pending {
   fetching?: boolean;
   /** A link the server was told to stop fetching for now. */
   paused?: boolean;
+  /** Already on the server from before: not sent again. */
+  reused?: boolean;
 }
 interface Group {
   kind: string;
@@ -95,6 +98,10 @@ let jobs: Job[] = $state([]);
 let started: number[] = $state([]);
 let groups: Group[] = $state([]);
 let unknown: string[] = $state([]);
+/** Uploads out of the batch, kept a while to import again without sending them again. */
+let recent: UploadInfo[] = $state([]);
+/** What was just done with recent uploads ("Put in My files"). */
+let recentNote = $state("");
 /** Takeout parts with nothing to import, and what they hold. */
 let takeout: { name: string; holds: string[] }[] = $state([]);
 let error = $state("");
@@ -148,7 +155,8 @@ async function init() {
   kinds = res.kinds;
   canBrowse = res.canBrowse;
   const existing = (await get<{ uploads: UploadInfo[] }>("/api/uploads")).uploads;
-  pending = existing.map(fromServer);
+  pending = existing.filter((u) => !u.doneAt).map(fromServer);
+  recent = existing.filter((u) => u.doneAt);
   // Links paused before: the page is paused until told to go on.
   paused = pending.some((p) => p.paused);
   await refreshJobs();
@@ -173,11 +181,94 @@ init().catch((e) => (error = (e as Error).message));
 let seen = false;
 async function refreshJobs() {
   const done = (list: Job[]) => list.filter((j) => j.status === "done").length;
+  const ended = (list: Job[]) => list.filter((j) => j.status === "done" || j.status === "failed");
   const before = done(jobs);
+  const endedBefore = ended(jobs).length;
   jobs = (await get<{ jobs: Job[] }>("/api/jobs")).jobs;
-  // An import that finished changes what the libraries hold.
+  // An import that finished changes what the libraries hold, and its uploads are recent ones.
   if (seen && done(jobs) > before) onImported();
+  if (seen && ended(jobs).length > endedBefore) await refreshRecent();
   seen = true;
+}
+
+async function refreshRecent() {
+  recent = (await get<{ uploads: UploadInfo[] }>("/api/uploads")).uploads.filter((u) => u.doneAt);
+}
+
+// ---------- recent uploads ----------
+
+interface RecentGroup {
+  key: string;
+  name: string;
+  ids: string[];
+  size: number;
+  /** The earliest it goes; null: kept until removed. */
+  expiresAt: string | null;
+}
+
+/** A dropped folder is one row, not thousands. */
+const recentGroups = $derived.by(() => {
+  const byKey = new Map<string, RecentGroup>();
+  for (const u of recent) {
+    const root = u.folder ? (u.folder.split("/")[0] as string) : "";
+    const key = root ? `folder:${root}` : u.id;
+    const g = byKey.get(key) ?? {
+      key,
+      name: root || u.name,
+      ids: [],
+      size: 0,
+      expiresAt: u.expiresAt ?? null,
+    };
+    g.ids.push(u.id);
+    g.size += u.size;
+    if (u.expiresAt && (!g.expiresAt || u.expiresAt < g.expiresAt)) g.expiresAt = u.expiresAt;
+    byKey.set(key, g);
+  }
+  return [...byKey.values()];
+});
+const recentBytes = $derived(recent.reduce((n, u) => n + u.size, 0));
+/** The user's own Files, where "Keep in Files" puts an upload. */
+const myFiles = $derived(libraries.find((l) => l.app === "files" && l.role === "owner"));
+
+const day = (iso: string) =>
+  new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+
+async function importAgain(g: RecentGroup) {
+  error = "";
+  recentNote = "";
+  try {
+    const res = await post<{ uploads: UploadInfo[] }>("/api/uploads/again", { uploads: g.ids });
+    recent = recent.filter((u) => !g.ids.includes(u.id));
+    pending = [...pending, ...res.uploads.map(fromServer)];
+    await look();
+  } catch (e) {
+    error = (e as Error).message;
+  }
+}
+
+async function keepInFiles(g: RecentGroup) {
+  if (!myFiles) return;
+  error = "";
+  recentNote = "";
+  try {
+    await post(`/api/files/${myFiles.id}/upload`, { uploads: g.ids, path: "" });
+    recent = recent.filter((u) => !g.ids.includes(u.id));
+    recentNote = `${g.name} is in ${myFiles.name} now.`;
+  } catch (e) {
+    error = (e as Error).message;
+  }
+}
+
+async function removeRecent(g: RecentGroup) {
+  recent = recent.filter((u) => !g.ids.includes(u.id));
+  const ids = [...g.ids];
+  const next = async (): Promise<void> => {
+    const id = ids.pop();
+    if (id === undefined) return;
+    await del(`/api/uploads/${encodeURIComponent(id)}`).catch(() => {});
+    return next();
+  };
+  await Promise.all(Array.from({ length: PARALLEL * 2 }, next));
 }
 
 $effect(() => {
@@ -326,6 +417,22 @@ async function run(item: Pending) {
   try {
     // Keep the upload's id as soon as it exists, so a retry goes on with it.
     let info = item.info;
+    // Uploaded before and kept (Recent uploads): the same file isn't sent again.
+    if (!info) {
+      const before = recent.find(
+        (u) => u.name === file.name && u.size === file.size && (u.folder ?? "") === item.folder,
+      );
+      if (before && (await sameUpload(before.id, file))) {
+        if (controller.signal.aborted) return;
+        const res = await post<{ uploads: UploadInfo[] }>("/api/uploads/again", {
+          uploads: [before.id],
+        });
+        recent = recent.filter((u) => u.id !== before.id);
+        const again = res.uploads[0] ?? before;
+        update({ info: again, received: again.size, done: true, reused: true });
+        return;
+      }
+    }
     if (!info) {
       info = await createUpload(file, item.folder);
       // Removed while it was being announced: the server forgets it too.
@@ -514,11 +621,15 @@ async function start() {
     });
     ids.push(...res.jobs.map((j) => j.id));
     started = ids;
-    // What was imported is gone from the uploads, and so is what Allod couldn't use.
+    // What is imported leaves the batch when its import ends (kept a week, to import again);
+    // what Allod couldn't use is set aside now, kept until removed.
     const used = new Set(groups.flatMap((g) => g.uploads));
-    for (const p of pending.filter((p) => p.done && p.info && !used.has(p.info.id)))
-      await remove(p);
-    pending = pending.filter((p) => !p.info || !used.has(p.info.id));
+    const aside = pending.flatMap((p) =>
+      p.done && p.info && !used.has(p.info.id) ? [p.info.id] : [],
+    );
+    if (aside.length) await post("/api/uploads/aside", { uploads: aside });
+    pending = pending.filter((p) => !p.done || !p.info);
+    await refreshRecent();
     picked = [];
     step = "running";
     await refreshJobs();
@@ -678,7 +789,7 @@ function onDrop(e: DragEvent) {
                   <Icon name={p.done ? "check" : p.error ? "alert" : p.url ? "link" : "file"} size={18} />
                   <span class="grow">
                     <span class="fname">{p.folder ? `${p.folder}/` : ""}{p.name}</span>
-                    {#if p.error}<small class="bad">{p.error}</small>{/if}
+                    {#if p.error}<small class="bad">{p.error}</small>{:else if p.reused}<small class="muted">already on the server, not sent again</small>{/if}
                   </span>
                   <small>{p.done ? bytes(p.size) : p.size ? `${bytes(p.received)} of ${bytes(p.size)}` : bytes(p.received)}</small>
                   {#if p.error && (p.file || p.url)}<button class="btn quiet small" onclick={() => retry(p)}>Retry</button>{/if}
@@ -689,6 +800,28 @@ function onDrop(e: DragEvent) {
             </ul>
           </details>
         </div>
+      {/if}
+
+      {#if recentGroups.length}
+        <details class="card recent">
+          <summary><strong>Recent uploads</strong> <span class="muted">{plural(recent.length, "file")} · {bytes(recentBytes)}</span></summary>
+          <p class="muted small">Kept to import again without uploading again. They count towards your space; imported ones go after {plural(7, "day")}.</p>
+          {#if recentNote}<p class="small">{recentNote}</p>{/if}
+          <ul class="files">
+            {#each recentGroups as g (g.key)}
+              <li>
+                <Icon name={g.ids.length > 1 ? "folder" : "file"} size={18} />
+                <span class="grow">
+                  <span class="fname">{g.name}</span>
+                  <small class="muted">{g.ids.length > 1 ? `${plural(g.ids.length, "file")} · ` : ""}{bytes(g.size)} · {g.expiresAt ? `kept until ${day(g.expiresAt)}` : "kept until you remove it"}</small>
+                </span>
+                <button class="btn quiet small" onclick={() => importAgain(g)}>Import again</button>
+                {#if myFiles}<button class="btn quiet small" onclick={() => keepInFiles(g)}>Keep in Files</button>{/if}
+                <button class="icon-btn" onclick={() => removeRecent(g)} aria-label="Remove {g.name}"><Icon name="close" size={16} /></button>
+              </li>
+            {/each}
+          </ul>
+        </details>
       {/if}
 
       {#if browsing}
@@ -802,6 +935,7 @@ function onDrop(e: DragEvent) {
     <section class="stage">
       <h2>{allDone ? "Done" : "Importing"}</h2>
       {#if !allDone}<p class="muted">You can leave this page; imports go on on the server.</p>{/if}
+      <p class="muted">What you uploaded stays a week under Recent uploads, to import again without sending it again.</p>
       <ul class="jobs">
         {#each mine as j (j.id)}{@render job(j)}{/each}
       </ul>
@@ -1074,6 +1208,22 @@ function onDrop(e: DragEvent) {
   }
   .browser {
     padding: 10px;
+  }
+  .recent {
+    padding: 12px 14px;
+  }
+  .recent summary {
+    cursor: pointer;
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+  }
+  .recent .small {
+    font-size: 13px;
+    margin: 8px 0 0;
+  }
+  .recent .grow {
+    display: grid;
   }
   .links {
     display: grid;

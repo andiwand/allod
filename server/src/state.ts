@@ -84,6 +84,10 @@ export interface Upload {
   error: string | null;
   /** A link the user paused: not fetched until they go on (also not after a restart). */
   paused: boolean;
+  /** When it left the import page's batch: imported (or tried), or set aside. */
+  doneAt: string | null;
+  /** When it goes (an imported one, kept a while to import again); null: until removed. */
+  expiresAt: string | null;
 }
 
 /**
@@ -231,6 +235,8 @@ interface UploadRow {
   url: string | null;
   error: string | null;
   paused: number | null;
+  done_at: string | null;
+  expires_at: string | null;
 }
 
 function upload(r: UploadRow): Upload {
@@ -245,6 +251,8 @@ function upload(r: UploadRow): Upload {
     url: r.url,
     error: r.error,
     paused: r.paused === 1,
+    doneAt: r.done_at,
+    expiresAt: r.expires_at,
   };
 }
 
@@ -387,6 +395,9 @@ export class State {
     if (!has("uploads", "url")) this.db.exec("ALTER TABLE uploads ADD COLUMN url TEXT");
     if (!has("uploads", "error")) this.db.exec("ALTER TABLE uploads ADD COLUMN error TEXT");
     if (!has("uploads", "paused")) this.db.exec("ALTER TABLE uploads ADD COLUMN paused INTEGER");
+    if (!has("uploads", "done_at")) this.db.exec("ALTER TABLE uploads ADD COLUMN done_at TEXT");
+    if (!has("uploads", "expires_at"))
+      this.db.exec("ALTER TABLE uploads ADD COLUMN expires_at TEXT");
   }
 
   close(): void {
@@ -625,7 +636,10 @@ export class State {
   // ---------- uploads ----------
 
   createUpload(
-    input: Omit<Upload, "received" | "createdAt" | "url" | "error" | "paused"> & { url?: string },
+    input: Omit<
+      Upload,
+      "received" | "createdAt" | "url" | "error" | "paused" | "doneAt" | "expiresAt"
+    > & { url?: string },
   ): Upload {
     this.db
       .prepare(
@@ -680,6 +694,22 @@ export class State {
     )
       .map(upload)
       .filter((u) => !uploadComplete(u));
+  }
+
+  /** Out of the batch (imported, or set aside), until `expiresAt`; null, null: back in. */
+  setUploadDone(id: string, doneAt: string | null, expiresAt: string | null): void {
+    this.db
+      .prepare("UPDATE uploads SET done_at = ?, expires_at = ? WHERE id = ?")
+      .run(doneAt, expiresAt, id);
+  }
+
+  /** Uploads whose time is up. */
+  expiredUploads(now: Date): Upload[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM uploads WHERE expires_at IS NOT NULL AND expires_at <= ?")
+        .all(now.toISOString()) as unknown as UploadRow[]
+    ).map(upload);
   }
 
   deleteUpload(id: string): void {

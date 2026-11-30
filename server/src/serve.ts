@@ -66,7 +66,10 @@ export async function serve(
   ctx.scanFolders().catch((e: Error) => log(`reading folders: ${e.message}`));
   ctx.ensureOwnFiles().catch((e: Error) => log(`files folders: ${e.message}`));
   // What has been in a bin for 30 days goes for good: now, and once a day.
-  const purgeBins = () => ctx.purgeBins().catch((e: Error) => log(`bins: ${e.message}`));
+  const purgeBins = () => {
+    ctx.purgeBins().catch((e: Error) => log(`bins: ${e.message}`));
+    ctx.purgeUploads().catch((e: Error) => log(`uploads: ${e.message}`));
+  };
   purgeBins();
   const binTimer = setInterval(purgeBins, 86_400_000);
   binTimer.unref();
