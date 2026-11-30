@@ -238,7 +238,8 @@ Rules: `http` and `https` only, no user name in the link; every address on the w
 too) must be public, checked on connecting, so a name that resolves into the server's network is
 refused like the address itself; the quota and the free disk are limits. A dropped connection
 goes on from the bytes on disk with a range request (`If-Range` with the ETag), up to six tries; after a restart of the
-server it goes on by itself; a link that failed can be tried again. Google Drive's and Dropbox's
+server it goes on by itself, unless the user paused it (`POST /api/uploads/<id>/pause`); a link
+that failed or was paused goes on with `POST /api/uploads/<id>/retry`. Google Drive's and Dropbox's
 sharing pages are turned into their downloads. Google Takeout's own links need the user's
 Google sign-in, so they don't work here: Takeout delivered to Drive and shared does.
 

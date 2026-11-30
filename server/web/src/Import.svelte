@@ -2,6 +2,7 @@
 // Import in three steps: drop anything in (files, folders, archives, links the server fetches
 // itself, or pick from the server);
 // see what Allod found and answer only what it needs (where to, a key or password); watch it run.
+
 import {
   bytes,
   count,
@@ -20,6 +21,7 @@ import {
   type UploadInfo,
   upload,
 } from "@allod/web-ui";
+import { untrack } from "svelte";
 
 interface Kind {
   id: string;
@@ -60,6 +62,8 @@ interface Pending {
   /** A link the server fetches; `fetching` while it does. */
   url?: string;
   fetching?: boolean;
+  /** A link the server was told to stop fetching for now. */
+  paused?: boolean;
 }
 interface Group {
   kind: string;
@@ -104,8 +108,15 @@ let reading = $state(false);
 let linking = $state(false);
 let links = $state("");
 let linkBusy = $state(false);
+/** Uploads and links stopped for now; they go on from where they were. */
+let paused = $state(false);
+/** Bytes per second, from the last few seconds; null until there is enough to say. */
+let rate: number | null = $state(null);
 
-const uploading = $derived(pending.some((p) => (p.file || p.fetching) && !p.done && !p.error));
+/** Still to come: uploads and links, also paused ones. */
+const uploading = $derived(
+  pending.some((p) => (p.file || (p.url && (p.fetching || p.paused))) && !p.done && !p.error),
+);
 const fetchingLinks = $derived(pending.some((p) => p.fetching));
 const uploaded = $derived(pending.filter((p) => p.done && p.info));
 const totalBytes = $derived(pending.reduce((n, p) => n + p.size, 0));
@@ -136,6 +147,8 @@ async function init() {
   canBrowse = res.canBrowse;
   const existing = (await get<{ uploads: UploadInfo[] }>("/api/uploads")).uploads;
   pending = existing.map(fromServer);
+  // Links paused before: the page is paused until told to go on.
+  paused = pending.some((p) => p.paused);
   await refreshJobs();
 }
 
@@ -150,7 +163,7 @@ function fromServer(u: UploadInfo): Pending {
     received: u.received,
     done: !u.fetching && !u.error && u.size > 0 && u.received >= u.size,
     ...(u.error ? { error: u.error } : {}),
-    ...(u.url ? { url: u.url, fetching: u.fetching === true } : {}),
+    ...(u.url ? { url: u.url, fetching: u.fetching === true, paused: u.paused === true } : {}),
   };
 }
 init().catch((e) => (error = (e as Error).message));
@@ -174,6 +187,74 @@ $effect(() => {
 $effect(() => () => {
   for (const c of controllers.values()) c.abort();
 });
+
+// How fast it goes: bytes over the last 15 seconds, looked at every second.
+$effect(() => {
+  if (!uploading || paused) {
+    rate = null;
+    return;
+  }
+  let samples: { t: number; b: number }[] = [];
+  const t = setInterval(() => {
+    const now = Date.now();
+    const b = untrack(() => sentBytes);
+    // Something removed: start again.
+    if (samples.length && b < (samples.at(-1)?.b ?? 0)) samples = [];
+    samples = [...samples.filter((s) => now - s.t <= 15_000), { t: now, b }];
+    const first = samples[0];
+    rate = first && now - first.t >= 3000 ? ((b - first.b) / (now - first.t)) * 1000 : null;
+  }, 1000);
+  return () => clearInterval(t);
+});
+
+/** Time left at the speed now, if every size is known. */
+const left = $derived(
+  rate && rate > 0 && !pending.some((p) => p.url && !p.size && !p.done)
+    ? (totalBytes - sentBytes) / rate
+    : null,
+);
+
+function duration(seconds: number): string {
+  if (seconds < 60) return "less than a minute";
+  if (seconds < 3600) return plural(Math.round(seconds / 60), "minute");
+  const h = Math.floor(seconds / 3600);
+  const m = Math.round((seconds % 3600) / 60);
+  return m ? `${plural(h, "hour")} ${plural(m, "minute")}` : plural(h, "hour");
+}
+
+/** Stops every upload and link for now: what came stays, they go on from there. */
+async function pause() {
+  paused = true;
+  for (const c of controllers.values()) c.abort();
+  await Promise.all(
+    pending
+      .filter((p) => p.url && p.info && !p.done && !p.error)
+      .map(async (p) => {
+        const res = await post<{ upload: UploadInfo }>(
+          `/api/uploads/${encodeURIComponent(p.info?.id ?? "")}/pause`,
+        ).catch(() => undefined);
+        if (res) Object.assign(p, fromServer(res.upload), { key: p.key });
+      }),
+  );
+}
+
+async function resume() {
+  paused = false;
+  pump();
+  await Promise.all(
+    pending
+      .filter((p) => p.url && p.info && p.paused)
+      .map(async (p) => {
+        const res = await post<{ upload: UploadInfo }>(
+          `/api/uploads/${encodeURIComponent(p.info?.id ?? "")}/retry`,
+        ).catch((e: Error) => {
+          p.error = e.message;
+          return undefined;
+        });
+        if (res) Object.assign(p, fromServer(res.upload), { key: p.key });
+      }),
+  );
+}
 
 // Links come in on the server: how far they are, until they are all there.
 $effect(() => {
@@ -226,6 +307,7 @@ function add(files: Picked[]) {
 
 /** Starts uploads until PARALLEL run; each one that ends starts the next. */
 function pump() {
+  if (paused) return;
   const running = pending.filter((p) => controllers.has(p.key)).length;
   const next = pending.filter((p) => p.file && !p.done && !p.error && !controllers.has(p.key));
   for (const item of next.slice(0, Math.max(0, PARALLEL - running))) run(item);
@@ -279,6 +361,7 @@ function goOnWhenReady() {
 async function retry(item: Pending) {
   error = "";
   if (item.url && item.info) {
+    paused = false;
     try {
       const res = await post<{ upload: UploadInfo }>(
         `/api/uploads/${encodeURIComponent(item.info.id)}/retry`,
@@ -558,17 +641,25 @@ function onDrop(e: DragEvent) {
       {#if pending.length}
         <div class="card uploads">
           <div class="uhead">
-            <Icon name={uploading ? "upload" : failed.length ? "alert" : "check"} />
+            <Icon name={paused && uploading ? "pause" : uploading ? "upload" : failed.length ? "alert" : "check"} />
             <span class="grow">
               <strong>{plural(pending.length, "file")} · {bytes(totalBytes)}</strong>
               <small>
-                {#if uploading}{pending.some((p) => p.file && !p.done) ? "Uploading" : "Fetching"}, {count(uploaded.length)} of {count(pending.length)} done. Big files go in pieces and resume if the connection drops.
+                {#if uploading && paused}Paused, {count(uploaded.length)} of {count(pending.length)} done. What came stays; it goes on from there.
+                {:else if uploading}{pending.some((p) => p.file && !p.done) ? "Uploading" : "Fetching"}, {count(uploaded.length)} of {count(pending.length)} done{#if rate !== null}&ensp;·&ensp;<b class="speed">{bytes(rate)}/s</b>{#if left !== null}, {duration(left)} left{/if}{/if}. Big files go in pieces and resume if the connection drops.
                 {:else if failed.length}{plural(failed.length, "file")} didn't make it.
                 {:else if waiting.length}{plural(waiting.length, "upload")} from before, half done: choose the same files again to go on.
                 {:else}All uploaded.{/if}
               </small>
               <div class="bar"><i style:width="{totalBytes ? (sentBytes / totalBytes) * 100 : 0}%"></i></div>
             </span>
+            {#if uploading}
+              {#if paused}
+                <button class="btn quiet small" onclick={resume}><Icon name="play" size={16} /> Go on</button>
+              {:else}
+                <button class="btn quiet small" onclick={pause}><Icon name="pause" size={16} /> Pause</button>
+              {/if}
+            {/if}
             <button class="btn quiet small" onclick={clearAll}>Clear</button>
           </div>
           <details open={pending.length <= 6 || failed.length > 0}>
@@ -866,6 +957,10 @@ function onDrop(e: DragEvent) {
     padding: 14px 16px;
     display: grid;
     gap: 8px;
+  }
+  .speed {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
   }
   .uhead {
     display: flex;

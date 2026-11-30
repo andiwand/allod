@@ -28,6 +28,8 @@ export interface UploadInfo {
   error?: string | null;
   /** The server is fetching the link now. */
   fetching?: boolean;
+  /** A link paused by the user. */
+  paused?: boolean;
 }
 
 /** Announces an upload; the server checks the quota here. `folder`: where it was in a dropped folder. */

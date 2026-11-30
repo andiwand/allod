@@ -18,6 +18,7 @@ export const ICONS = {
   right: "M9.5 5.5 16 12l-6.5 6.5",
   back: "M19 12H5m0 0 6-6m-6 6 6 6",
   play: "M8 5.5v13l10-6.5z",
+  pause: "M9 5.5v13M15 5.5v13",
   download: "M12 4v11m0 0-4-4m4 4 4-4M5 19.5h14",
   info: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5.5M12 7.5h.01",
   trash:

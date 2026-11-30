@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Import: speed and pause.** While files upload or links come in, the Import page shows how
+  fast it goes and about how long is left. Pause stops uploads and links alike; what came
+  stays, and Go on continues from there. A paused link stays paused, also across a restart of
+  the server.
+
 ## 0.12.0 — 2026-11-30
 
 - **Import from a link.** On the Import page, "From a link" takes download links (one per

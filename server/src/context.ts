@@ -681,12 +681,24 @@ export class Context {
     }
   }
 
-  /** Fetches a link that stopped (an error, a restart) again, from where it was. */
+  /** Fetches a link that stopped (an error, a pause) again, from where it was. */
   retryLink(upload: Upload): void {
     if (!upload.url) throw new StateError("this upload came from the browser");
     if (this.fetches.has(upload.id) || uploadComplete(upload)) return;
-    this.state.updateUpload(upload.id, { error: null });
-    this.fetchUpload({ ...upload, error: null });
+    this.state.updateUpload(upload.id, { error: null, paused: false });
+    this.fetchUpload({ ...upload, error: null, paused: false });
+  }
+
+  /** Stops fetching a link for now; what came stays, and it goes on from there. */
+  async pauseLink(upload: Upload): Promise<void> {
+    if (!upload.url) throw new StateError("this upload came from the browser");
+    if (uploadComplete(upload)) return;
+    this.state.updateUpload(upload.id, { paused: true });
+    const fetching = this.fetches.get(upload.id);
+    if (fetching) {
+      fetching.stop.abort();
+      await fetching.done;
+    }
   }
 
   /** Whether the server is fetching this upload's link right now. */

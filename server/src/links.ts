@@ -316,8 +316,9 @@ export async function pull(p: Pull): Promise<number> {
           received += chunk.length;
           if (received > p.limit) throw new LinkError("the file is bigger than the space left");
           if (size && received > size) throw new LinkError("the link sent more than it said");
-          if (received - last >= 4 * 1024 * 1024) {
-            last = received;
+          // About once a second, for the speed the import page shows.
+          if (Date.now() - last >= 1000) {
+            last = Date.now();
             p.onProgress(received, size);
           }
           yield chunk;

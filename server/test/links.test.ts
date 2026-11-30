@@ -134,6 +134,29 @@ beforeAll(async () => {
       }
       return res.end(rest);
     }
+    if (url === "/slow.zip") {
+      // A byte every 20 ms: slow enough to pause in the middle.
+      const from = Number(/bytes=(\d+)-/.exec(String(req.headers.range ?? ""))?.[1] ?? 0);
+      rangesAsked.push(String(req.headers.range ?? ""));
+      res.writeHead(from ? 206 : 200, {
+        "content-type": "application/zip",
+        "accept-ranges": "bytes",
+        "content-length": chat.length - from,
+        ...(from ? { "content-range": `bytes ${from}-${chat.length - 1}/${chat.length}` } : {}),
+      });
+      if (from) return res.end(chat.subarray(from));
+      let at = 0;
+      const t = setInterval(() => {
+        if (res.destroyed || at >= chat.length) {
+          clearInterval(t);
+          return res.end();
+        }
+        res.write(chat.subarray(at, at + 1));
+        at++;
+      }, 20);
+      res.on("close", () => clearInterval(t));
+      return;
+    }
     if (url === "/page") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       return res.end("<html>Click to download</html>");
@@ -258,6 +281,26 @@ describe("fetching links on the server", () => {
     expect(found.data.groups[0]?.kind).toBe("whatsapp");
     await call("DELETE", `/api/uploads/${upload.id}`);
   }, 20_000);
+
+  it("pauses a link, and goes on from where it was", async () => {
+    rangesAsked = [];
+    const res = await call("POST", "/api/uploads/link", { url: `${filesBase}/slow.zip` });
+    const id = res.data.upload.id as string;
+    await new Promise((r) => setTimeout(r, 1300));
+    const paused = await call("POST", `/api/uploads/${id}/pause`);
+    expect(paused.data.upload).toMatchObject({ paused: true, fetching: false, error: null });
+    expect(paused.data.upload.received).toBeGreaterThan(0);
+    expect(paused.data.upload.received).toBeLessThan(chat.length);
+    const resumed = await call("POST", `/api/uploads/${id}/retry`);
+    expect(resumed.data.upload).toMatchObject({ paused: false });
+    const upload = await fetched(id);
+    expect(upload).toMatchObject({ received: chat.length, error: null, paused: false });
+    expect(rangesAsked[0]).toBe("");
+    expect(rangesAsked[1]).toMatch(/^bytes=\d+-$/);
+    const found = await call("POST", "/api/imports/detect", { uploads: [id] });
+    expect(found.data.groups[0]?.kind).toBe("whatsapp");
+    await call("DELETE", `/api/uploads/${id}`);
+  });
 
   it("says right away what's wrong with a link", async () => {
     const page = await call("POST", "/api/uploads/link", { url: `${filesBase}/page` });

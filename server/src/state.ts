@@ -82,6 +82,8 @@ export interface Upload {
   url: string | null;
   /** Why fetching the link stopped (it can be tried again). */
   error: string | null;
+  /** A link the user paused: not fetched until they go on (also not after a restart). */
+  paused: boolean;
 }
 
 /**
@@ -228,6 +230,7 @@ interface UploadRow {
   created_at: string;
   url: string | null;
   error: string | null;
+  paused: number | null;
 }
 
 function upload(r: UploadRow): Upload {
@@ -241,6 +244,7 @@ function upload(r: UploadRow): Upload {
     createdAt: r.created_at,
     url: r.url,
     error: r.error,
+    paused: r.paused === 1,
   };
 }
 
@@ -382,6 +386,7 @@ export class State {
       );
     if (!has("uploads", "url")) this.db.exec("ALTER TABLE uploads ADD COLUMN url TEXT");
     if (!has("uploads", "error")) this.db.exec("ALTER TABLE uploads ADD COLUMN error TEXT");
+    if (!has("uploads", "paused")) this.db.exec("ALTER TABLE uploads ADD COLUMN paused INTEGER");
   }
 
   close(): void {
@@ -620,7 +625,7 @@ export class State {
   // ---------- uploads ----------
 
   createUpload(
-    input: Omit<Upload, "received" | "createdAt" | "url" | "error"> & { url?: string },
+    input: Omit<Upload, "received" | "createdAt" | "url" | "error" | "paused"> & { url?: string },
   ): Upload {
     this.db
       .prepare(
@@ -652,19 +657,15 @@ export class State {
   /** Links: their name and size once known, how far they came, why they stopped. */
   updateUpload(
     id: string,
-    patch: Partial<Pick<Upload, "name" | "size" | "received" | "path" | "error">>,
+    patch: Partial<Pick<Upload, "name" | "size" | "received" | "path" | "error" | "paused">>,
   ): void {
-    const columns = {
-      name: "name",
-      size: "size",
-      received: "received",
-      path: "path",
-      error: "error",
-    };
-    for (const [key, column] of Object.entries(columns)) {
-      const value = patch[key as keyof typeof patch];
+    const columns = ["name", "size", "received", "path", "error", "paused"] as const;
+    for (const column of columns) {
+      const value = patch[column];
       if (value !== undefined)
-        this.db.prepare(`UPDATE uploads SET ${column} = ? WHERE id = ?`).run(value, id);
+        this.db
+          .prepare(`UPDATE uploads SET ${column} = ? WHERE id = ?`)
+          .run(typeof value === "boolean" ? Number(value) : value, id);
     }
   }
 
@@ -672,7 +673,9 @@ export class State {
   unfinishedLinks(): Upload[] {
     return (
       this.db
-        .prepare("SELECT * FROM uploads WHERE url IS NOT NULL AND error IS NULL")
+        .prepare(
+          "SELECT * FROM uploads WHERE url IS NOT NULL AND error IS NULL AND (paused IS NULL OR paused = 0)",
+        )
         .all() as unknown as UploadRow[]
     )
       .map(upload)

@@ -1310,6 +1310,14 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     return { upload: uploadView(ctx.state.upload(upload.id) as Upload) };
   });
 
+  router.post("/api/uploads/:upload/pause", async (req) => {
+    const user = userOf(req);
+    const upload = ctx.state.upload(req.params.upload ?? "");
+    if (!upload || upload.userId !== user.id) throw new HttpError(404, "no such upload");
+    await ctx.pauseLink(upload);
+    return { upload: uploadView(ctx.state.upload(upload.id) as Upload) };
+  });
+
   router.post("/api/uploads", async (req) => {
     const user = userOf(req);
     const body = await readJson<{ name?: string; size?: number; folder?: string }>(req);
