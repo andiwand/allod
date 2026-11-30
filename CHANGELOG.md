@@ -4,9 +4,9 @@
 
 - **Messages: Signal's on-device backup.** Signal → Settings → Chats → Chat backups (Android or
   iPhone) makes a SignalBackups folder: zip it (or put it in a folder on the server) and import
-  it with your recovery key. All chats, groups and notes to self, with replies, edits, media,
-  voice messages, long texts and polls; calls and group changes as notes. Importing a newer
-  backup again adds what is new.
+  it with your recovery key, as Signal shows it (with its `#` and `=`). All chats, groups and
+  notes to self, with replies, edits, media, voice messages, long texts and polls; calls and
+  group changes as notes. Importing a newer backup again adds what is new.
 
 - **Photos: albums by date, with their dates.** Albums are in the order of their newest photo
   with a date (an undated photo's guess, often the day it was imported, no longer moves an old

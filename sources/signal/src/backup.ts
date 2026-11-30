@@ -38,11 +38,12 @@ export const BACKUP_SOURCE_TYPE = "signal-backup";
 // ---------- keys ----------
 
 /**
- * The recovery key as typed: 64 letters and digits, in groups or not, any case. Answers the
- * bytes the keys come from (its letters, lower case), or throws.
+ * The recovery key as Signal shows it or as typed: 64 letters and digits, in groups or not, any
+ * case. Signal shows the letter O as "#" and the digit 0 as "=" (they look alike in some fonts):
+ * turned back here, as Signal does. Answers the bytes the keys come from (lower case), or throws.
  */
 export function recoveryKey(typed: string): Buffer {
-  const key = typed.replace(/[\s-]/g, "").toLowerCase();
+  const key = typed.replace(/[\s-]/g, "").replace(/#/g, "o").replace(/=/g, "0").toLowerCase();
   if (/[^0-9a-z]/.test(key))
     throw new Error(
       "the recovery key has a character that isn't a letter (a–z) or a digit; it is 64 of those",

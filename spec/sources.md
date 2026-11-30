@@ -384,7 +384,9 @@ format Signal also uses for its own cloud backups: a folder `SignalBackups` with
 The newest snapshot is read. Run it again for what is new.
 
 - **The key** is the account's recovery key (the Account Entropy Pool): 64 letters and digits,
-  shown in groups when backups are turned on. It is asked for, never stored.
+  shown in groups when backups are turned on, in capitals, with the letter O shown as `#` and
+  the digit 0 as `=` (Signal does this so they can't be mixed up); read back the same way. It is
+  asked for, never stored.
 - **Keys** as libsignal derives them: backup key = HKDF-SHA256(recovery key,
   `"20240801_SIGNAL_BACKUP_KEY"`); the backup id from `metadata` (AES-256-CTR with the key
   HKDF(backup key, `"20241011_SIGNAL_LOCAL_BACKUP_METADATA_KEY"`)); HMAC and AES keys =
