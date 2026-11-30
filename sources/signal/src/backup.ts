@@ -43,9 +43,13 @@ export const BACKUP_SOURCE_TYPE = "signal-backup";
  */
 export function recoveryKey(typed: string): Buffer {
   const key = typed.replace(/[\s-]/g, "").toLowerCase();
-  if (!/^[0-9a-z]{64}$/.test(key))
+  if (/[^0-9a-z]/.test(key))
     throw new Error(
-      "the recovery key is 64 letters and digits (Signal shows it when backups are turned on)",
+      "the recovery key has a character that isn't a letter (a–z) or a digit; it is 64 of those",
+    );
+  if (key.length !== 64)
+    throw new Error(
+      `the recovery key is 64 letters and digits, this was ${key.length} (Signal shows it when backups are turned on)`,
     );
   return Buffer.from(key, "ascii");
 }
@@ -628,6 +632,8 @@ export async function importSignalBackup(
       if (message.sender) participants.add(message.sender);
       incoming.push(message);
     }
+    // Nothing kept (only updates left out): no chat for it.
+    if (!incoming.length) continue;
     const result = await library.importChat(
       { ...info, participants: [...participants] },
       incoming,

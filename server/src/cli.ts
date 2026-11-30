@@ -466,6 +466,42 @@ async function prompt(question: string): Promise<string> {
   }
 }
 
+/**
+ * Asks for a key without showing it, line after line until it has `length` letters and digits:
+ * a key copied over several lines (as Signal shows it) arrives whole.
+ */
+async function promptKey(question: string, length: number): Promise<string> {
+  const { createInterface } = await import("node:readline");
+  const { Writable } = await import("node:stream");
+  // One reader for all lines: a pasted key's further lines are already in its buffer.
+  const output = new Writable({
+    write(_chunk, _encoding, done) {
+      done();
+    },
+  });
+  process.stdout.write(question);
+  const rl = createInterface({
+    input: process.stdin,
+    output,
+    terminal: process.stdin.isTTY === true,
+  });
+  let key = "";
+  const count = () => key.replace(/[^0-9a-z]/gi, "").length;
+  try {
+    return await new Promise<string>((resolve) => {
+      rl.on("line", (line) => {
+        key += line;
+        if (count() >= length || !line.trim()) resolve(key);
+        else process.stdout.write(`\n  ${count()} of ${length} so far, go on: `);
+      });
+      rl.on("close", () => resolve(key));
+    });
+  } finally {
+    process.stdout.write("\n");
+    rl.close();
+  }
+}
+
 /** `allod seal open`: a plain copy of a folder with encrypted things in it. */
 async function sealOpen(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
@@ -642,7 +678,7 @@ async function importMessenger(
       const key =
         values.key ??
         process.env.ALLOD_SIGNAL_KEY ??
-        (await prompt("Signal recovery key (64 letters and digits, not shown): "));
+        (await promptKey("Signal recovery key (64 letters and digits, not shown): ", 64));
       summary = await importSignalBackup(library, input, { ...common, key });
     } else if (service === "signal") {
       summary = await importSignalDesktop(library, input, {

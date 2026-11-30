@@ -57,7 +57,8 @@ describe("signal backup keys", () => {
     const plain = RECOVERY_KEY.replace(/ /g, "");
     expect(recoveryKey(RECOVERY_KEY.toUpperCase())).toEqual(Buffer.from(plain));
     expect(recoveryKey(plain.replace(/(.{4})/g, "$1-"))).toEqual(Buffer.from(plain));
-    expect(() => recoveryKey("123456789012345678901234567890")).toThrow(/64 letters and digits/);
+    expect(() => recoveryKey("123456789012345678901234567890")).toThrow(/this was 30/);
+    expect(() => recoveryKey(`${plain.slice(0, 63)}!`)).toThrow(/isn't a letter/);
   });
 });
 
