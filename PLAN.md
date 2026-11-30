@@ -62,6 +62,16 @@ formats in the specs.
    an MCP server.
 3. **More messengers:** voice-message transcripts, Signal Android backup, iMessage.
 4. **Phone app** (Swift, Kotlin): camera-roll backup.
+5. **Phone over USB** (Android, `adb`, also over Wi-Fi): a phone's own files, read where the
+   phone keeps them, as a source kept in step. WhatsApp's folder (`Android/media/com.whatsapp/
+   WhatsApp`: the end-to-end encrypted backup with its 64-digit key, and `Media/`) brought in
+   again and again, only what is new (the backup merges, media by name and size); then the
+   camera roll, Signal's backup, voice memos. Run by the desktop helper or the server with the
+   phone plugged in; the Android app could read the same folder through a folder grant.
+   - **And back:** media deleted from the phone put back from Allod; a whole history (exports
+     and backups merged) written as a backup WhatsApp restores on a new phone. Open: whether
+     WhatsApp takes a backup it didn't write (its database changes with its versions), and
+     how to keep that safe to try.
 
 
 Parked: the browser extension (reading Google Photos' website). Not possible: Google Photos'
