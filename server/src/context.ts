@@ -1,6 +1,7 @@
 // What the running server holds: its folders, the state database, the open libraries (one
 // instance per library, shared by the web app and import jobs), usage, and the import queue.
 
+import { randomBytes } from "node:crypto";
 import {
   copyFile,
   link,
@@ -34,6 +35,7 @@ import { Arrivals } from "./arrivals.ts";
 import { forgetDecrypted } from "./decrypt.ts";
 import { type ImportKind, importKinds, type Progress } from "./imports.ts";
 import { Keys } from "./keys.ts";
+import { directLink, LinkError, openLink, pull, safeName, withExtension } from "./links.ts";
 import { closeFileIndexes, staleFileIndex } from "./search.ts";
 import { Secrets } from "./secrets.ts";
 import {
@@ -43,10 +45,12 @@ import {
   type LibraryAccess,
   State,
   StateError,
+  type Upload,
   type User,
+  uploadComplete,
 } from "./state.ts";
 import { closeThumbnails, thumbnailBytes } from "./thumbs.ts";
-import { folderBytes, UsageCache } from "./usage.ts";
+import { diskSpace, folderBytes, UsageCache } from "./usage.ts";
 import { clipVision, type Vision } from "./vision.ts";
 
 export interface ContextOptions {
@@ -71,6 +75,8 @@ export interface ContextOptions {
   runJobs?: boolean;
   /** How mail accounts reach their IMAP servers (default imapflow; tests give a fake). */
   imap?: ImapConnect;
+  /** Links to import may lead to this machine and its network (tests; never by default). */
+  localLinks?: boolean;
   log?: (line: string) => void;
 }
 
@@ -120,6 +126,9 @@ export class Context {
   /** Secret options of queued jobs (a backup's password): only in memory, never saved. */
   private readonly secrets = new Map<number, Record<string, unknown>>();
   private readonly runJobs: boolean;
+  private readonly localLinks: boolean;
+  /** Links being fetched, by upload: stopped when the upload is removed. */
+  private readonly fetches = new Map<string, { stop: AbortController; done: Promise<void> }>();
 
   constructor(options: ContextOptions) {
     this.dataDir = resolve(options.dataDir);
@@ -130,6 +139,7 @@ export class Context {
     this.defaultImportRoots = (options.importRoots ?? []).map((p) => resolve(p));
     this.log = options.log ?? ((line) => process.stdout.write(`${line}\n`));
     this.runJobs = options.runJobs ?? true;
+    this.localLinks = options.localLinks ?? false;
     this.vault = new Secrets(this.configDir, this.state);
     this.keys = new Keys(this.dataDir);
     this.keys.onForget = () => {
@@ -155,10 +165,16 @@ export class Context {
     );
     this.queue = this.clearTmp(new Set(keep));
     for (const job of queued) this.enqueue(job.id);
+    // Links that were coming in go on from where they were.
+    for (const upload of this.state.unfinishedLinks()) this.fetchUpload(upload);
   }
 
   async close(): Promise<void> {
     if (this.mailTimer) clearInterval(this.mailTimer);
+    // Links stop; they go on when the server starts again.
+    const fetching = [...this.fetches.values()];
+    for (const f of fetching) f.stop.abort();
+    await Promise.all(fetching.map((f) => f.done));
     this.keys.close();
     closeFileIndexes();
     for (const sealer of this.sealers.values()) sealer.forget();
@@ -608,15 +624,132 @@ export class Context {
   /** Throws if adding `bytes` would go over the user's quota, counting what open uploads still add. */
   async checkQuota(user: User, bytes: number): Promise<void> {
     if (user.quotaBytes === null) return;
-    const pending = this.state
-      .uploadsFor(user.id)
-      .reduce((n, upload) => n + upload.size - upload.received, 0);
-    const used = (await this.usedBytes(user)) + pending;
-    if (used + bytes > user.quotaBytes) {
+    const left = (await this.quotaLeft(user)) as number;
+    if (bytes > left) {
       throw new QuotaError(
-        `this needs ${formatBytes(bytes)}, but only ${formatBytes(Math.max(0, user.quotaBytes - used))} of the quota of ${formatBytes(user.quotaBytes)} is left`,
+        `this needs ${formatBytes(bytes)}, but only ${formatBytes(left)} of the quota of ${formatBytes(user.quotaBytes)} is left`,
       );
     }
+  }
+
+  /** Bytes the user may still add (null: no quota), counting what open uploads still add. */
+  async quotaLeft(user: User): Promise<number | null> {
+    if (user.quotaBytes === null) return null;
+    const pending = this.state
+      .uploadsFor(user.id)
+      .reduce((n, upload) => n + Math.max(0, upload.size - upload.received), 0);
+    return Math.max(0, user.quotaBytes - (await this.usedBytes(user)) - pending);
+  }
+
+  // ---------- links ----------
+
+  /**
+   * An upload the server fetches from a link. The link is opened here, so what is wrong with it
+   * (a web page, signing in, nothing there) is said right away; the file comes in the background.
+   */
+  async fetchLink(user: User, given: string): Promise<Upload> {
+    const mine = this.state.uploadsFor(user.id).filter((u) => this.fetches.has(u.id));
+    if (mine.length >= 10) throw new StateError("ten links are coming in already; wait for them");
+    const url = directLink(given);
+    const stop = new AbortController();
+    const opened = await openLink(url, {
+      ...(this.localLinks ? { localOk: true } : {}),
+      signal: stop.signal,
+    }).catch((error: Error & { code?: string }) => {
+      if (error instanceof LinkError) throw error;
+      throw new LinkError(`the link can't be reached (${error.code ?? error.message})`);
+    });
+    try {
+      if (opened.size !== undefined) await this.checkQuota(user, opened.size);
+      const name = safeName(opened.name);
+      const id = randomBytes(12).toString("base64url");
+      const path = join(this.uploadDir(user), id, name);
+      await mkdir(dirname(path), { recursive: true });
+      const upload = this.state.createUpload({
+        id,
+        userId: user.id,
+        name,
+        size: opened.size ?? 0,
+        path,
+        url: url.href,
+      });
+      this.fetchUpload(upload, opened, stop);
+      return upload;
+    } catch (error) {
+      opened.res.destroy();
+      throw error;
+    }
+  }
+
+  /** Fetches a link that stopped (an error, a restart) again, from where it was. */
+  retryLink(upload: Upload): void {
+    if (!upload.url) throw new StateError("this upload came from the browser");
+    if (this.fetches.has(upload.id) || uploadComplete(upload)) return;
+    this.state.updateUpload(upload.id, { error: null });
+    this.fetchUpload({ ...upload, error: null });
+  }
+
+  /** Whether the server is fetching this upload's link right now. */
+  fetching(id: string): boolean {
+    return this.fetches.has(id);
+  }
+
+  private fetchUpload(
+    upload: Upload,
+    opened?: Awaited<ReturnType<typeof openLink>>,
+    stop = new AbortController(),
+  ): void {
+    const user = this.state.userById(upload.userId);
+    if (!user || !upload.url) return;
+    const url = new URL(upload.url);
+    const done = (async () => {
+      try {
+        const quota = await this.quotaLeft(user);
+        const disk = await diskSpace(this.dataDir).catch(() => undefined);
+        // What this upload still adds was counted as pending: it may use that too.
+        const own = Math.max(0, upload.size - upload.received);
+        const limit = Math.min(
+          quota === null ? Number.POSITIVE_INFINITY : upload.received + quota + own,
+          disk ? upload.received + disk.free : Number.POSITIVE_INFINITY,
+        );
+        const received = await pull({
+          path: upload.path,
+          url,
+          received: upload.received,
+          size: upload.size,
+          ...(opened ? { opened } : {}),
+          limit,
+          ...(this.localLinks ? { localOk: true } : {}),
+          signal: stop.signal,
+          onProgress: (received, size) => {
+            if (this.state.upload(upload.id))
+              this.state.updateUpload(upload.id, { received, size });
+            this.usage.invalidate(`user:${user.id}`);
+          },
+        });
+        if (!this.state.upload(upload.id)) return;
+        // "download" that is a zip becomes "download.zip", so the import page can tell it.
+        const path = await withExtension(upload.path);
+        this.state.updateUpload(upload.id, {
+          path,
+          name: path.slice(path.lastIndexOf(sep) + 1),
+          size: received,
+          received,
+        });
+      } catch (error) {
+        if (stop.signal.aborted || !this.state.upload(upload.id)) return;
+        const message =
+          error instanceof LinkError
+            ? error.message
+            : `fetching stopped: ${(error as Error).message}`;
+        this.state.updateUpload(upload.id, { error: message });
+        this.log(`link ${upload.id}: ${message}`);
+      } finally {
+        this.fetches.delete(upload.id);
+        this.usage.invalidate(`user:${user.id}`);
+      }
+    })();
+    this.fetches.set(upload.id, { stop, done });
   }
 
   uploadDir(user: Pick<User, "id">): string {
@@ -820,7 +953,7 @@ export class Context {
     for (const id of new Set(input.uploads)) {
       const upload = this.state.upload(id);
       if (!upload || upload.userId !== user.id) throw new AccessError("no such upload");
-      if (upload.received < upload.size)
+      if (!uploadComplete(upload) || this.fetches.has(upload.id))
         throw new StateError(`${upload.name} is not fully uploaded`);
       const rel = relative(this.uploadRoot(upload), upload.path).split(sep).join("/");
       if (rel.includes("/")) dropped.push({ path: upload.path, rel });
@@ -1004,6 +1137,12 @@ export class Context {
   async deleteUpload(id: string): Promise<void> {
     const upload = this.state.upload(id);
     if (!upload) return;
+    // A link coming in stops first, so nothing writes into what is removed.
+    const fetching = this.fetches.get(id);
+    if (fetching) {
+      fetching.stop.abort();
+      await fetching.done;
+    }
     await rm(this.uploadRoot(upload), { recursive: true, force: true });
     this.state.deleteUpload(id);
     this.usage.invalidate(`user:${upload.userId}`);

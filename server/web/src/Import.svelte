@@ -1,5 +1,6 @@
 <script lang="ts">
-// Import in three steps: drop anything in (files, folders, archives, or pick from the server);
+// Import in three steps: drop anything in (files, folders, archives, links the server fetches
+// itself, or pick from the server);
 // see what Allod found and answer only what it needs (where to, a key or password); watch it run.
 import {
   bytes,
@@ -56,6 +57,9 @@ interface Pending {
   received: number;
   error?: string;
   done: boolean;
+  /** A link the server fetches; `fetching` while it does. */
+  url?: string;
+  fetching?: boolean;
 }
 interface Group {
   kind: string;
@@ -97,13 +101,17 @@ let entries: Entry[] = $state([]);
 let picked: string[] = $state([]);
 /** Walking a dropped folder: thousands of files take a moment to list. */
 let reading = $state(false);
+let linking = $state(false);
+let links = $state("");
+let linkBusy = $state(false);
 
-const uploading = $derived(pending.some((p) => p.file && !p.done && !p.error));
+const uploading = $derived(pending.some((p) => (p.file || p.fetching) && !p.done && !p.error));
+const fetchingLinks = $derived(pending.some((p) => p.fetching));
 const uploaded = $derived(pending.filter((p) => p.done && p.info));
 const totalBytes = $derived(pending.reduce((n, p) => n + p.size, 0));
 const sentBytes = $derived(pending.reduce((n, p) => n + p.received, 0));
 const failed = $derived(pending.filter((p) => p.error));
-const waiting = $derived(pending.filter((p) => !p.done && !p.file && !p.error));
+const waiting = $derived(pending.filter((p) => !p.done && !p.file && !p.url && !p.error));
 const active = $derived(jobs.some((j) => j.status === "queued" || j.status === "running"));
 const mine = $derived(jobs.filter((j) => started.includes(j.id)));
 const earlier = $derived(jobs.filter((j) => !started.includes(j.id)));
@@ -127,16 +135,23 @@ async function init() {
   kinds = res.kinds;
   canBrowse = res.canBrowse;
   const existing = (await get<{ uploads: UploadInfo[] }>("/api/uploads")).uploads;
-  pending = existing.map((u) => ({
+  pending = existing.map(fromServer);
+  await refreshJobs();
+}
+
+/** An upload as the server has it (one from before, or a link it fetches). */
+function fromServer(u: UploadInfo): Pending {
+  return {
     key: u.id,
     info: u,
     folder: "",
     name: u.name,
     size: u.size,
     received: u.received,
-    done: u.received >= u.size,
-  }));
-  await refreshJobs();
+    done: !u.fetching && !u.error && u.size > 0 && u.received >= u.size,
+    ...(u.error ? { error: u.error } : {}),
+    ...(u.url ? { url: u.url, fetching: u.fetching === true } : {}),
+  };
 }
 init().catch((e) => (error = (e as Error).message));
 
@@ -159,6 +174,24 @@ $effect(() => {
 $effect(() => () => {
   for (const c of controllers.values()) c.abort();
 });
+
+// Links come in on the server: how far they are, until they are all there.
+$effect(() => {
+  if (!fetchingLinks) return;
+  const t = setInterval(() => refreshLinks().catch(() => {}), 1500);
+  return () => clearInterval(t);
+});
+
+async function refreshLinks() {
+  const now = new Map(
+    (await get<{ uploads: UploadInfo[] }>("/api/uploads")).uploads.map((u) => [u.id, u]),
+  );
+  for (const p of pending.filter((p) => p.url && p.info)) {
+    const u = now.get(p.info?.id ?? "");
+    if (u) Object.assign(p, { error: undefined }, fromServer(u), { key: p.key });
+  }
+  goOnWhenReady();
+}
 
 // ---------- step 1: drop ----------
 
@@ -225,22 +258,69 @@ async function run(item: Pending) {
   } finally {
     controllers.delete(item.key);
     pump();
-    // All there: on to what it is, without another click.
-    if (
-      step === "drop" &&
-      !uploading &&
-      failed.length === 0 &&
-      uploaded.length > 0 &&
-      controllers.size === 0
-    ) {
-      look();
-    }
+    goOnWhenReady();
   }
 }
 
-function retry(item: Pending) {
+/** All there: on to what it is, without another click. */
+function goOnWhenReady() {
+  if (
+    step === "drop" &&
+    !uploading &&
+    failed.length === 0 &&
+    uploaded.length > 0 &&
+    controllers.size === 0 &&
+    !busy
+  ) {
+    look();
+  }
+}
+
+async function retry(item: Pending) {
+  error = "";
+  if (item.url && item.info) {
+    try {
+      const res = await post<{ upload: UploadInfo }>(
+        `/api/uploads/${encodeURIComponent(item.info.id)}/retry`,
+      );
+      Object.assign(item, fromServer(res.upload), { key: item.key, error: undefined });
+    } catch (e) {
+      error = (e as Error).message;
+    }
+    return;
+  }
   item.error = undefined;
   pump();
+}
+
+/** Links, one per line: the server opens each (and says what's wrong right away), then fetches. */
+async function addLinks() {
+  const urls = links
+    .split(/\s+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!urls.length) return;
+  error = "";
+  linkBusy = true;
+  const refused: { url: string; why: string }[] = [];
+  try {
+    for (const url of urls) {
+      try {
+        const res = await post<{ upload: UploadInfo }>("/api/uploads/link", { url });
+        pending = [...pending, fromServer(res.upload)];
+      } catch (e) {
+        refused.push({ url, why: (e as Error).message });
+      }
+    }
+  } finally {
+    linkBusy = false;
+  }
+  // What didn't work stays in the box, to fix.
+  links = refused.map((r) => r.url).join("\n");
+  if (refused.length === 1) error = refused[0]?.why ?? "";
+  else if (refused.length)
+    error = `${plural(refused.length, "link")} didn't work: ${refused.map((r) => `${r.url} (${r.why})`).join("; ")}`;
+  else linking = false;
 }
 
 async function remove(item: Pending) {
@@ -452,10 +532,28 @@ function onDrop(e: DragEvent) {
           <input class="sr-only" type="file" webkitdirectory onchange={(e) => { const i = e.currentTarget as HTMLInputElement; if (i.files) add(pickedFiles(i.files)); i.value = ""; }} />
           <Icon name="folder" size={16} /> Choose a folder
         </label>
+        <button class="btn ghost small" aria-expanded={linking} onclick={() => (linking = !linking)}><Icon name="link" size={16} /> From a link</button>
         {#if canBrowse}
           <button class="btn ghost small" aria-expanded={browsing} onclick={openBrowser}><Icon name="server" size={16} /> From the server's folders</button>
         {/if}
       </div>
+
+      {#if linking}
+        <form class="card links" onsubmit={(e) => { e.preventDefault(); addLinks(); }}>
+          <label class="field">
+            <span>Download links, one per line</span>
+            <textarea class="input" rows="3" bind:value={links} placeholder="https://…" spellcheck="false" autocomplete="off"></textarea>
+          </label>
+          <small class="muted">
+            The server downloads them itself, nothing goes through this browser. Links that work without signing in: a file shared with anyone who has the link
+            (Google Drive, Dropbox, Nextcloud), a backup on a web server. Google Takeout's own download links need you signed in; have Takeout put the export into
+            Google Drive instead and share the files from there.
+          </small>
+          <div class="go">
+            <button class="btn" disabled={linkBusy || !links.trim()}><Icon name="download" size={18} /> {linkBusy ? "Opening…" : "Fetch"}</button>
+          </div>
+        </form>
+      {/if}
 
       {#if pending.length}
         <div class="card uploads">
@@ -464,7 +562,7 @@ function onDrop(e: DragEvent) {
             <span class="grow">
               <strong>{plural(pending.length, "file")} · {bytes(totalBytes)}</strong>
               <small>
-                {#if uploading}Uploading, {count(uploaded.length)} of {count(pending.length)} done. Big files go in pieces and resume if the connection drops.
+                {#if uploading}{pending.some((p) => p.file && !p.done) ? "Uploading" : "Fetching"}, {count(uploaded.length)} of {count(pending.length)} done. Big files go in pieces and resume if the connection drops.
                 {:else if failed.length}{plural(failed.length, "file")} didn't make it.
                 {:else if waiting.length}{plural(waiting.length, "upload")} from before, half done: choose the same files again to go on.
                 {:else}All uploaded.{/if}
@@ -478,13 +576,13 @@ function onDrop(e: DragEvent) {
             <ul class="files">
               {#each listed as p (p.key)}
                 <li>
-                  <Icon name={p.done ? "check" : p.error ? "alert" : "file"} size={18} />
+                  <Icon name={p.done ? "check" : p.error ? "alert" : p.url ? "link" : "file"} size={18} />
                   <span class="grow">
                     <span class="fname">{p.folder ? `${p.folder}/` : ""}{p.name}</span>
                     {#if p.error}<small class="bad">{p.error}</small>{/if}
                   </span>
-                  <small>{p.done ? bytes(p.size) : `${bytes(p.received)} of ${bytes(p.size)}`}</small>
-                  {#if p.error && p.file}<button class="btn quiet small" onclick={() => retry(p)}>Retry</button>{/if}
+                  <small>{p.done ? bytes(p.size) : p.size ? `${bytes(p.received)} of ${bytes(p.size)}` : bytes(p.received)}</small>
+                  {#if p.error && (p.file || p.url)}<button class="btn quiet small" onclick={() => retry(p)}>Retry</button>{/if}
                   <button class="icon-btn" onclick={() => remove(p)} aria-label="Remove {p.name}"><Icon name="close" size={16} /></button>
                 </li>
               {/each}
@@ -864,6 +962,18 @@ function onDrop(e: DragEvent) {
   }
   .browser {
     padding: 10px;
+  }
+  .links {
+    display: grid;
+    gap: 8px;
+    padding: 14px;
+  }
+  .links textarea {
+    height: auto;
+    min-height: 72px;
+    resize: vertical;
+    font-family: var(--mono, ui-monospace, monospace);
+    font-size: 13px;
   }
   .crumbs {
     display: flex;

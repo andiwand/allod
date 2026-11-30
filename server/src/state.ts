@@ -78,7 +78,18 @@ export interface Upload {
   received: number;
   path: string;
   createdAt: string;
+  /** Fetched by the server from this link, not sent by the browser. */
+  url: string | null;
+  /** Why fetching the link stopped (it can be tried again). */
+  error: string | null;
 }
+
+/**
+ * Whether an upload is all there. A link of unknown size has size 0 until it has been fetched;
+ * one that failed is not there, however much came.
+ */
+export const uploadComplete = (u: Upload): boolean =>
+  u.size > 0 && u.received >= u.size && !u.error;
 
 export interface AppPassword {
   id: number;
@@ -215,6 +226,8 @@ interface UploadRow {
   received: number;
   path: string;
   created_at: string;
+  url: string | null;
+  error: string | null;
 }
 
 function upload(r: UploadRow): Upload {
@@ -226,6 +239,8 @@ function upload(r: UploadRow): Upload {
     received: r.received,
     path: r.path,
     createdAt: r.created_at,
+    url: r.url,
+    error: r.error,
   };
 }
 
@@ -360,6 +375,13 @@ export class State {
         views INTEGER NOT NULL DEFAULT 0
       );
     `);
+    // Columns added since the first release.
+    const has = (table: string, column: string) =>
+      (this.db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some(
+        (c) => c.name === column,
+      );
+    if (!has("uploads", "url")) this.db.exec("ALTER TABLE uploads ADD COLUMN url TEXT");
+    if (!has("uploads", "error")) this.db.exec("ALTER TABLE uploads ADD COLUMN error TEXT");
   }
 
   close(): void {
@@ -597,12 +619,14 @@ export class State {
 
   // ---------- uploads ----------
 
-  createUpload(input: Omit<Upload, "received" | "createdAt">): Upload {
+  createUpload(
+    input: Omit<Upload, "received" | "createdAt" | "url" | "error"> & { url?: string },
+  ): Upload {
     this.db
       .prepare(
-        "INSERT INTO uploads (id, user_id, name, size, received, path, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+        "INSERT INTO uploads (id, user_id, name, size, received, path, created_at, url) VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
       )
-      .run(input.id, input.userId, input.name, input.size, input.path, now());
+      .run(input.id, input.userId, input.name, input.size, input.path, now(), input.url ?? null);
     return this.upload(input.id) as Upload;
   }
 
@@ -623,6 +647,36 @@ export class State {
 
   setUploadReceived(id: string, received: number): void {
     this.db.prepare("UPDATE uploads SET received = ? WHERE id = ?").run(received, id);
+  }
+
+  /** Links: their name and size once known, how far they came, why they stopped. */
+  updateUpload(
+    id: string,
+    patch: Partial<Pick<Upload, "name" | "size" | "received" | "path" | "error">>,
+  ): void {
+    const columns = {
+      name: "name",
+      size: "size",
+      received: "received",
+      path: "path",
+      error: "error",
+    };
+    for (const [key, column] of Object.entries(columns)) {
+      const value = patch[key as keyof typeof patch];
+      if (value !== undefined)
+        this.db.prepare(`UPDATE uploads SET ${column} = ? WHERE id = ?`).run(value, id);
+    }
+  }
+
+  /** Links the server was fetching when it stopped. */
+  unfinishedLinks(): Upload[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM uploads WHERE url IS NOT NULL AND error IS NULL")
+        .all() as unknown as UploadRow[]
+    )
+      .map(upload)
+      .filter((u) => !uploadComplete(u));
   }
 
   deleteUpload(id: string): void {

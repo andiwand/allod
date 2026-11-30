@@ -228,6 +228,20 @@ The web app's import page takes anything and asks the server what it is
 The import names are what the API and the job queue use; the source ids (in brackets where they
 differ) are what the libraries record.
 
+**From a link.** Instead of an upload, the user may give download links; the server fetches each
+into an upload of its own (`POST /api/uploads/link`), which is then told and imported like any
+other. The link is opened at once, so what is wrong with it is said before anything is stored:
+a web page instead of a file (`text/html`), a sign-in page or 401/403, nothing there. The name
+comes from `Content-Disposition`, else the address; a name without an extension gets the one its
+first bytes show (`.zip`, `.tgz`, `.tar`). A size not given is 0 until the file is all there.
+Rules: `http` and `https` only, no user name in the link; every address on the way (redirects
+too) must be public, checked on connecting, so a name that resolves into the server's network is
+refused like the address itself; the quota and the free disk are limits. A dropped connection
+goes on from the bytes on disk with a range request (`If-Range` with the ETag), up to six tries; after a restart of the
+server it goes on by itself; a link that failed can be tried again. Google Drive's and Dropbox's
+sharing pages are turned into their downloads. Google Takeout's own links need the user's
+Google sign-in, so they don't work here: Takeout delivered to Drive and shared does.
+
 An archive is looked at for its first 5,000 names. A dropped folder comes as many uploads, one per
 file, each knowing where it was in the folder; the server tells it by all its names together and,
 for the import, puts it together again with hard links (no copies). The user then only says which

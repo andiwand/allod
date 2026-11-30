@@ -56,13 +56,23 @@ import {
   sendJson,
 } from "./http.ts";
 import { keyRoutes, sessionIdOf } from "./keys.ts";
+import { LinkError } from "./links.ts";
 import { mailRoutes } from "./mail.ts";
 import { notesRoutes } from "./notes.ts";
 import { photosEncryptionRoutes } from "./photos-encryption.ts";
 import { searchRoutes } from "./search.ts";
 import { shareRoutes } from "./shares.ts";
 import { sharingRoutes } from "./sharing.ts";
-import { type App, type Job, type Role, StateError, type User, verifyPassword } from "./state.ts";
+import {
+  type App,
+  type Job,
+  type Role,
+  StateError,
+  type Upload,
+  type User,
+  uploadComplete,
+  verifyPassword,
+} from "./state.ts";
 import { BROWSER_IMAGE, previewTools, thumbnail } from "./thumbs.ts";
 import { diskSpace } from "./usage.ts";
 import { offerZip, uniqueNames, type ZipEntry, zipName, zipRoutes } from "./zip.ts";
@@ -1228,7 +1238,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const uploads = [...new Set(strings(body.uploads))].map((id) => {
       const upload = ctx.state.upload(id);
       if (!upload || upload.userId !== user.id) throw new HttpError(404, "no such upload");
-      if (upload.received < upload.size)
+      if (!uploadComplete(upload) || ctx.fetching(upload.id))
         throw new HttpError(409, `${upload.name} is still uploading`);
       return upload;
     });
@@ -1273,7 +1283,32 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   // ---------- uploads ----------
 
-  router.get("/api/uploads", (req) => ({ uploads: ctx.state.uploadsFor(userOf(req).id) }));
+  /** An upload as the browser sees it: where it is on the server stays there. */
+  const uploadView = ({ path: _path, ...upload }: Upload) => ({
+    ...upload,
+    fetching: ctx.fetching(upload.id),
+  });
+
+  router.get("/api/uploads", (req) => ({
+    uploads: ctx.state.uploadsFor(userOf(req).id).map(uploadView),
+  }));
+
+  // A link the server fetches itself (a shared file, a backup on a web server): no detour
+  // through the browser. It then is an upload like any other.
+  router.post("/api/uploads/link", async (req) => {
+    const user = userOf(req);
+    const body = await readJson<{ url?: string }>(req);
+    const upload = await ctx.fetchLink(user, String(body.url ?? ""));
+    return { upload: uploadView(upload) };
+  });
+
+  router.post("/api/uploads/:upload/retry", (req) => {
+    const user = userOf(req);
+    const upload = ctx.state.upload(req.params.upload ?? "");
+    if (!upload || upload.userId !== user.id) throw new HttpError(404, "no such upload");
+    ctx.retryLink(upload);
+    return { upload: uploadView(ctx.state.upload(upload.id) as Upload) };
+  });
 
   router.post("/api/uploads", async (req) => {
     const user = userOf(req);
@@ -1294,13 +1329,16 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const id = randomBytes(12).toString("base64url");
     const path = join(ctx.uploadDir(user), id, ...folder, name);
     await mkdir(dirname(path), { recursive: true });
-    return { upload: ctx.state.createUpload({ id, userId: user.id, name, size, path }) };
+    return {
+      upload: uploadView(ctx.state.createUpload({ id, userId: user.id, name, size, path })),
+    };
   });
 
   router.put("/api/uploads/:upload", async (req) => {
     const user = userOf(req);
     const upload = ctx.state.upload(req.params.upload ?? "");
     if (!upload || upload.userId !== user.id) throw new HttpError(404, "no such upload");
+    if (upload.url) throw new HttpError(409, "the server fetches this one from its link");
     const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(req.raw.headers["content-range"] ?? "");
     if (!range) throw new HttpError(400, "Content-Range: bytes start-end/total");
     const start = Number(range[1]);
@@ -1344,7 +1382,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       writing.delete(upload.id);
       ctx.usage.invalidate(`user:${user.id}`);
     }
-    return { upload: ctx.state.upload(upload.id) };
+    return { upload: uploadView(ctx.state.upload(upload.id) as Upload) };
   });
 
   router.delete("/api/uploads/:upload", async (req) => {
@@ -1377,7 +1415,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     for (const id of strings(body.uploads)) {
       const upload = ctx.state.upload(id);
       if (!upload || upload.userId !== user.id) throw new HttpError(404, "no such upload");
-      if (upload.received < upload.size)
+      if (!uploadComplete(upload) || ctx.fetching(upload.id))
         throw new HttpError(409, `${upload.name} is still uploading`);
       const rel = relative(ctx.uploadRoot(upload), upload.path).split(sep).join("/");
       items.push({ upload: id, rel, file: upload.path, name: upload.name });
@@ -1723,7 +1761,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     } catch (error) {
       if (error instanceof AccessError) throw new HttpError(404, error.message);
       if (error instanceof QuotaError) throw new HttpError(507, error.message);
-      if (error instanceof StateError) throw new HttpError(400, error.message);
+      if (error instanceof StateError || error instanceof LinkError)
+        throw new HttpError(400, error.message);
       throw error;
     }
     return true;

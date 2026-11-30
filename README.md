@@ -56,7 +56,8 @@ Without Docker: Node 24+, `corepack enable && pnpm install && pnpm build`, then
 ## Bring your data in
 
 Drop anything on the web app's **Import** page (a Takeout, chat exports and backups, mbox files,
-photos and folders); it works out what it is. The same imports run from the command line:
+photos and folders), or give it download links that the server fetches itself; it works out what
+it is. The same imports run from the command line:
 
 ```sh
 pnpm allod photos import google-takeout ~/Downloads/takeout-*.zip --library ~/Photos

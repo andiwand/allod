@@ -19,8 +19,15 @@ export interface UploadSource {
 export interface UploadInfo {
   id: string;
   name: string;
+  /** For a link of unknown size: 0 until it is all there. */
   size: number;
   received: number;
+  /** Fetched by the server from this link. */
+  url?: string | null;
+  /** Why fetching the link stopped. */
+  error?: string | null;
+  /** The server is fetching the link now. */
+  fetching?: boolean;
 }
 
 /** Announces an upload; the server checks the quota here. `folder`: where it was in a dropped folder. */

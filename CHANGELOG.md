@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Import from a link.** On the Import page, "From a link" takes download links (one per
+  line) and the server fetches them itself: nothing goes through your computer, which matters
+  for a Takeout of many gigabytes. For links that work without signing in: a file shared with
+  anyone who has the link on Google Drive or Dropbox (their sharing pages are turned into the
+  download), a Nextcloud share, a backup on a web server. What's wrong with a link (a web page,
+  signing in, nothing there) is said right away. A dropped connection goes on from where it
+  was, and so does a restart of the server. Only public addresses, never the server's own
+  network. Google Takeout's own links need you signed in; have Takeout put the export into
+  Google Drive and share the files from there.
 - **Review and fixes:** calendar and contacts accounts reach only public HTTPS servers (also
   through redirects and item addresses), and read at most 32 MB of an answer; items named with
   an upper-case extension there are copied too.
