@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.0 — 2026-11-30
 
 - **Photos shows your chats' pictures.** The pictures and videos of your WhatsApp, Telegram,
   Signal and Threema chats (in Messages) show in Photos where Messages keeps them, nothing
