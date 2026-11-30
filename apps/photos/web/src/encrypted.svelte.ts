@@ -48,7 +48,9 @@ export interface EncryptedAlbum {
   name: string;
   count: number;
   cover?: string;
+  /** When its newest and first photo were taken (ms), by the photos with a date. */
   newest: number;
+  oldest?: number;
 }
 
 export const encrypted = $state({
@@ -282,7 +284,7 @@ async function loadAlbums(library: number, identity: string): Promise<void> {
       name: d.name,
       count: members.length,
       ...(members[0] ? { cover: members[0].path } : {}),
-      newest: Math.max(0, ...members.map((m) => m.sortMs)),
+      ...albumSpan(members),
     });
   }
   encrypted.albums = albums.sort((a, b) => b.newest - a.newest);
@@ -480,4 +482,11 @@ export async function deleteEncrypted(library: number, path: string): Promise<st
   encrypted.count = Math.max(0, encrypted.count - targets.length);
   encrypted.version++;
   return targets;
+}
+
+/** An album's dates by its photos with a date; an undated one's guess counts only if none has. */
+function albumSpan(members: GalleryItem[]): { newest: number; oldest?: number } {
+  const dated = members.filter((m) => m.taken).map((m) => m.sortMs);
+  if (!dated.length) return { newest: Math.max(0, ...members.map((m) => m.sortMs)) };
+  return { newest: Math.max(...dated), oldest: Math.min(...dated) };
 }

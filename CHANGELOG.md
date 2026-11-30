@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Photos: albums by date, with their dates.** Albums are in the order of their newest photo
+  with a date (an undated photo's guess, often the day it was imported, no longer moves an old
+  album to the top), encrypted ones among the others, and each shows when its photos were taken
+  ("October 2018", "2015 – 2026").
+
 - **"Looking at photos" shows how far it is.** It counts the photos to look at first; a job
   that can't tell how far it is shows a moving bar instead of one that stands still.
 

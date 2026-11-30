@@ -36,6 +36,7 @@ export interface Summary {
     count: number;
     cover: string;
     newest: number;
+    oldest?: number;
     coverRotation?: number;
   }[];
   tags: { name: string; count: number }[];

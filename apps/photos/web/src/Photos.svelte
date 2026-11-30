@@ -152,6 +152,55 @@ async function rotateChosen() {
 /** A chat's pictures stay the chat's: they aren't encrypted here, and deleting only hides them. */
 const isChats = (p: string) => p.startsWith("linked/");
 const encryptable = $derived(plainChosen.filter((p) => !isChats(p)));
+// ---------- albums, newest first, plain and encrypted together ----------
+
+const MONTH = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
+const SHORT_MONTH = new Intl.DateTimeFormat(undefined, { month: "short" });
+/** When an album's photos were taken: "October 2018", "May – Aug 2018", "2015 – 2026". */
+function span(oldest: number | undefined, newest: number): string {
+  if (!oldest) return "";
+  const [a, b] = [new Date(oldest), new Date(newest)];
+  if (a.getFullYear() !== b.getFullYear()) return `${a.getFullYear()} – ${b.getFullYear()}`;
+  if (a.getMonth() === b.getMonth()) return MONTH.format(b);
+  return `${SHORT_MONTH.format(a)} – ${SHORT_MONTH.format(b)} ${b.getFullYear()}`;
+}
+interface AlbumCard {
+  path: string;
+  title: string;
+  fullTitle: string;
+  cover?: string;
+  coverRotation?: number;
+  count: number;
+  newest: number;
+  when: string;
+  sealed: boolean;
+}
+const albumList: AlbumCard[] = $derived(
+  [
+    ...(summary?.albums ?? []).map((a) => ({
+      path: a.name,
+      title: a.title ?? a.name.split("/").at(-1) ?? a.name,
+      fullTitle: a.title ?? a.name,
+      ...(a.cover ? { cover: a.cover } : {}),
+      ...(a.coverRotation ? { coverRotation: a.coverRotation } : {}),
+      count: a.count,
+      newest: a.newest,
+      when: span(a.oldest, a.newest),
+      sealed: false,
+    })),
+    ...encrypted.albums.map((a) => ({
+      path: `#${a.id}`,
+      title: a.name,
+      fullTitle: a.name,
+      ...(a.cover ? { cover: a.cover } : {}),
+      count: a.count,
+      newest: a.newest,
+      when: span(a.oldest, a.newest),
+      sealed: true,
+    })),
+  ].sort((x, y) => y.newest - x.newest || x.title.localeCompare(y.title)),
+);
+
 /** A tag's photos into the timeline, or out of it (chats' pictures start out of it). */
 async function toggleHidden(name: string) {
   if (!summary) return;
@@ -628,22 +677,13 @@ let linkingAlbum = $state(false);
       </Empty>
     {/if}
     <div class="albums">
-      {#each summary?.albums ?? [] as a (a.name)}
-        <button class="album" onclick={() => navigate(`${base}/album/${encodeURIComponent(a.name)}`)}>
+      {#each albumList as a (a.path)}
+        <button class="album" onclick={() => navigate(`${base}/album/${encodeURIComponent(a.path)}`)}>
           <span class="cover">
             {#if a.cover}<img src={thumbUrl(library.id, a.cover, "s", a.coverRotation)} alt="" loading="lazy" />{/if}
           </span>
-          <strong title={a.title ?? a.name}>{a.title ?? a.name.split("/").at(-1)}</strong>
-          <small>{plural(a.count, "item")}</small>
-        </button>
-      {/each}
-      {#each encrypted.albums as a (a.id)}
-        <button class="album" onclick={() => navigate(`${base}/album/${encodeURIComponent(`#${a.id}`)}`)}>
-          <span class="cover">
-            {#if a.cover}<img src={thumbUrl(library.id, a.cover)} alt="" loading="lazy" />{/if}
-          </span>
-          <strong title={a.name}><span class="locked"><Icon name="lock" size={13} /></span> {a.name}</strong>
-          <small>{plural(a.count, "item")}</small>
+          <strong title={a.fullTitle}>{#if a.sealed}<span class="locked"><Icon name="lock" size={13} /></span> {/if}{a.title}</strong>
+          <small>{plural(a.count, "item")}{#if a.when} · {a.when}{/if}</small>
         </button>
       {/each}
     </div>

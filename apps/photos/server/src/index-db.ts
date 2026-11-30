@@ -528,7 +528,13 @@ export class PhotoIndex {
       name: string;
       count: number;
       cover: string;
+      /**
+       * When its newest photo was taken (ms), by the photos with a date: an undated one's guess
+       * (often the day it was imported) doesn't count, unless none has a date.
+       */
       newest: number;
+      /** When its first photo was taken (ms), if any has a date. */
+      oldest?: number;
       /** The cover's rotation, for its thumbnail's address. */
       coverRotation?: number;
     }[];
@@ -548,11 +554,14 @@ export class PhotoIndex {
       .all(...hideTags) as { year: number; count: number }[];
     const albums = this.db
       .prepare(
-        `SELECT j.value AS name, COUNT(*) AS count, MAX(items.sort_ms) AS newest
+        `SELECT j.value AS name, COUNT(*) AS count,
+           COALESCE(MAX(CASE WHEN items.taken IS NOT NULL THEN items.sort_ms END),
+             MAX(items.sort_ms)) AS newest,
+           MIN(CASE WHEN items.taken IS NOT NULL THEN items.sort_ms END) AS oldest
          FROM items, json_each(items.albums) j WHERE ${PRIMARY}
-         GROUP BY j.value ORDER BY newest DESC`,
+         GROUP BY j.value ORDER BY newest DESC, j.value`,
       )
-      .all() as { name: string; count: number; newest: number }[];
+      .all() as { name: string; count: number; newest: number; oldest: number | null }[];
     // Each album's newest photo as its cover, in one pass (SQLite takes the bare column from the
     // row with the MAX), not one search of all items per album.
     const covers = new Map(
@@ -582,8 +591,10 @@ export class PhotoIndex {
       years,
       albums: albums.map((a) => {
         const c = covers.get(a.name);
+        const { oldest, ...rest } = a;
         return {
-          ...a,
+          ...rest,
+          ...(oldest ? { oldest } : {}),
           cover: c?.cover ?? "",
           ...(c?.rotation ? { coverRotation: c.rotation } : {}),
         };
