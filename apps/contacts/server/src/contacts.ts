@@ -2,7 +2,7 @@
 // per contact, as CardDAV servers keep them. Read and written with ical.js; what a phone wrote
 // that the web doesn't show (photos, custom fields, groups) stays. See spec/contacts.md.
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { CollectionError, type CollectionInfo, Collections, itemName } from "@allod/collections";
 import ICAL from "ical.js";
 
@@ -221,14 +221,32 @@ export class ContactsLibrary {
     return this.store.delete(book, name, etag ? { ifMatch: etag } : {});
   }
 
-  /** A .vcf with one or many contacts (Google's export) into a book: a file per contact. */
+  /**
+   * A .vcf with one or many contacts (Google's export) into a book: a file per contact. Google's
+   * cards have no UID: one is made from what the card says, so importing the same export again
+   * finds them, and a card the same as one already there isn't added again.
+   */
   async importVcf(book: string, text: string): Promise<{ added: number; updated: number }> {
     let added = 0;
     let updated = 0;
+    let there: Set<string> | undefined;
     for (const card of cardsOf(text)) {
       let uid = String(card.getFirstPropertyValue("uid") ?? "");
       if (!uid) {
-        uid = `urn:uuid:${randomUUID()}`;
+        const key = contentKey(card);
+        if (!there) {
+          there = new Set();
+          for (const item of await this.store.items(book)) {
+            const [old] = cardsOf((await this.store.item(book, item.name)).text);
+            if (old) there.add(contentKey(old));
+          }
+        }
+        if (there.has(key)) {
+          updated++;
+          continue;
+        }
+        there.add(key);
+        uid = `urn:uuid:${key.slice(0, 8)}-${key.slice(8, 12)}-${key.slice(12, 16)}-${key.slice(16, 20)}-${key.slice(20, 32)}`;
         card.updatePropertyWithValue("uid", uid);
       }
       const r = await this.store.put(
@@ -241,4 +259,14 @@ export class ContactsLibrary {
     }
     return { added, updated };
   }
+}
+
+/** What a card says, apart from its UID and when it was written: the same for the same card. */
+function contentKey(card: ICAL.Component): string {
+  const lines = card
+    .getAllProperties()
+    .filter((p) => !["uid", "rev", "prodid"].includes(p.name))
+    .map((p) => p.toICALString())
+    .sort();
+  return createHash("sha256").update(lines.join("\n")).digest("hex");
 }

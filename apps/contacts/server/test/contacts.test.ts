@@ -33,6 +33,18 @@ EMAIL;TYPE=INTERNET:clara@example.org
 END:VCARD
 `;
 
+it("imports Google's export again without doubling it", async () => {
+  const [book] = await c.books();
+  const id = book?.id as string;
+  expect(await c.importVcf(id, GOOGLE)).toEqual({ added: 2, updated: 0 });
+  expect(await c.importVcf(id, GOOGLE)).toEqual({ added: 0, updated: 2 });
+  expect((await c.contacts()).map((x) => x.fullName)).toEqual(["Ben Maier", "Clara"]);
+  // A card with the same content as one there is found too, whatever it is called on disk.
+  const twice = `${GOOGLE.split("END:VCARD")[0]}END:VCARD\n${GOOGLE.split("END:VCARD")[0]}END:VCARD\n`;
+  expect(await c.importVcf(id, twice)).toEqual({ added: 0, updated: 2 });
+  expect(await c.contacts()).toHaveLength(2);
+});
+
 it("imports Google's contacts, a file each, and changes one keeping what it doesn't show", async () => {
   const [book] = await c.books();
   const id = book?.id as string;

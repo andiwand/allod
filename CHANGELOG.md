@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Contacts: importing Google's contacts again no longer doubles them.** Google's cards have
+  no UID; each import made new ones. Now a card's UID comes from what it says, and a card the
+  same as one already there isn't added again.
+
 ## 0.13.2 — 2026-11-30
 
 - **Faster uploads over a VPN or a long way.** A file now goes up in up to four pieces at once
