@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.13.2 — 2026-11-30
 
 - **Faster uploads over a VPN or a long way.** A file now goes up in up to four pieces at once
