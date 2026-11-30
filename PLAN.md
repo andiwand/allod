@@ -133,11 +133,18 @@ co-editing. Layout: see [AGENTS.md](AGENTS.md).
 - Peer-to-peer sync without a server.
 - More archives: social-media takeouts, browser history, health data, voice memos.
 - Passwords as KeePass (KDBX 4) vaults, maybe.
+- **Scanner** (phone camera): pages found and straightened, cleaned up, several into one PDF with
+  the text in it (OCR on the phone), named by date and what it says. Standalone, saving on the
+  phone or to any WebDAV folder (Nextcloud, a NAS); with Allod, into Files or Documents, where
+  the text is searched and a model can file it. One app with Allod as one place to save to,
+  or two flavours (see Open questions).
 
 ## Open questions
 
 - A shared core (maybe Rust), and when?
 - Our own sync protocol, or WebDAV + sync tokens, or Automerge's?
 - Which openly licensed models by default?
+- The scanner: one app where Allod is an optional place to save to (as every app works without
+  the server), or a standalone app and an Allod flavour?
 
 MIT licence; OpenDocument.core keeps its own.
