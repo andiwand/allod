@@ -1,20 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 — 2026-11-30
 
 - **Uploads are kept, to import again.** What you upload for an import stays a week after the
   import (failed or not), under Recent uploads on the Import page: **Import again** without
   sending it again, **Keep in Files**, or remove it. What Allod couldn't tell stays until you
   remove it. Choosing a file again that is still there (same name and size, and the same bytes
   at its start, middle and end) isn't sent again: the import goes straight on.
-
 - **Google Drive from Takeout, into Files.** A Takeout part with Drive goes into Files, with its
   folders (under "Google Drive"), instead of being taken for photos and leaving every document
   out. Importing again adds only what is new or changed.
 - **Every part of a Takeout part is found.** A part with Contacts and Calendar goes into both
   (before, only the first was seen and the calendars were left out); the upload stays until
   both imports ran. A part with nothing to import (only Gmail's settings) says so.
-
 - **Import: speed and pause.** While files upload or links come in, the Import page shows how
   fast it goes and about how long is left. Pause stops uploads and links alike; what came
   stays, and Go on continues from there. A paused link stays paused, also across a restart of
