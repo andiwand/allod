@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.13.3 — 2026-11-30
 
 - **Photos: tags are yours to fix.** In the viewer's details a wrong tag goes with its ✕ and
