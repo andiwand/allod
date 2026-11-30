@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.0 — 2026-11-30
 
 - **Photos: the same photo from Google Photos and from elsewhere is kept once.** Google gives
   back files with their details moved around, so they looked like different files and waited in
