@@ -362,10 +362,10 @@ export const importKinds: ImportKind[] = [
     id: "signal-backup",
     app: "messages",
     label: "Signal backup",
-    hint: "Signal's on-device backup (Settings → Chats → Chat backups, Android or iPhone): the SignalBackups folder, zipped, or a folder on the server, and your recovery key (64 letters and digits).",
+    hint: "Signal's on-device backup (Settings → Chats → Chat backups, Android or iPhone): the SignalBackups folder, zipped, or a folder on the server, and your recovery key as Signal shows it (64 characters, # and = included).",
     accept: ".zip",
     options: [
-      { id: "key", label: "Recovery key", placeholder: "64 letters and digits", secret: true },
+      { id: "key", label: "Recovery key", placeholder: "as Signal shows it", secret: true },
     ],
     async run({ library, inputs, options, tmpDir, onProgress }) {
       const key = text(options.key);
