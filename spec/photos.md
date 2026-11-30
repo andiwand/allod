@@ -170,11 +170,15 @@ archive keeps them; nothing is copied, nothing written there.
   `messenger`, the app's tag (`whatsapp`, `telegram`, `signal`, `threema`; `chat` for others),
   and who sent it where as the description. Stickers and encrypted chats stay in Messages.
 - **Once:** a picture the library has already (the same bytes, from the camera or another
-  chat) is shown once, from the library.
+  chat) is shown once, from the library. One imported later (a Takeout, a phone backup) is the
+  library's own: it is kept, and the chat's copy leaves the gallery, so the picture stays when
+  the chat goes.
 - **Deleting** one in Photos hides it (its fingerprint goes into `deleted.jsonl`); the chat keeps
   it. Deleting the message or the chat in Messages takes it out of Photos.
 - **When:** after every chat import, after deleting in Messages, and when the server starts.
-- A shared library shows no one's chats.
+- A shared library shows no one's chats, nor does an own library once it has members: they
+  would see the owner's chats. Chats' pictures aren't encrypted with the library (the chat
+  keeps them as they are).
 
 ## The timeline
 

@@ -450,10 +450,11 @@ export class Context {
 
   /**
    * The Messages archives whose chats' pictures a Photos library shows: its owner's own, by
-   * source id ("messages-7"). A shared library shows none.
+   * source id ("messages-7"). A shared library shows none, nor one with members: they would see
+   * the owner's chats.
    */
   linkedRoots(lib: Library): Record<string, string> {
-    if (lib.ownerId === null) return {};
+    if (lib.ownerId === null || this.state.members(lib.id).length > 0) return {};
     return Object.fromEntries(
       this.state
         .libraries()
@@ -473,6 +474,16 @@ export class Context {
       out.push({ source, files: await chatPictures(await this.messageLibrary(messages)) });
     }
     return out;
+  }
+
+  /** A library's members changed: a Photos library shows its owner's chats only to them. */
+  async membersChanged(lib: Library): Promise<void> {
+    if (lib.app !== "photos" || lib.ownerId === null) return;
+    // At once: nothing linked is shown to the new members.
+    const photos = await this.photoLibrary(lib);
+    photos.setLinkedSources(this.linkedRoots(lib));
+    await photos.pruneLinked();
+    this.queueJob("link-chats", lib.ownerId, lib.id);
   }
 
   /** After chats changed: the owner's Photos libraries show their pictures again. */

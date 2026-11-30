@@ -2,9 +2,10 @@
 // nothing written there; dated by when they were sent; out of the timeline by their tag; a
 // picture the library has already is shown once; one deleted here stays out.
 
-import { copyFile, mkdir, mkdtemp, readdir } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import sharp from "sharp";
 import { afterAll, beforeEach, expect, it } from "vitest";
 import { type LinkedFile, PhotoLibrary } from "../src/index.ts";
@@ -134,4 +135,24 @@ it("shows a picture once when the library has it already, and after a rebuild", 
 
   expect(await library.rebuildIndex()).toBe(2);
   expect(library.items({ tag: "whatsapp" })).toHaveLength(2);
+});
+
+it("keeps its own copy of a picture imported after a chat had it, and drops the chat's", async () => {
+  await library.scanLinked("messages-1", FILES);
+  const linked = `linked/messages-1/${FILES[0]?.rel}`;
+  const file = await library.stage(
+    Readable.from([await readFile(join(chats, FILES[0]?.rel as string))]),
+  );
+  const [r] = await library.ingest(
+    { members: [{ role: "original", file, hints: { originalName: "IMG-20240501-WA0003.jpg" } }] },
+    "phone",
+  );
+  expect(r?.status).toBe("added");
+  expect(r?.path?.startsWith("linked/")).toBe(false);
+  expect(library.item(linked)).toBeUndefined();
+  // Looking at the chat again, or rebuilding, shows it once: from the library.
+  expect(await library.scanLinked("messages-1", FILES)).toMatchObject({ copies: 1, added: 0 });
+  expect(await library.rebuildIndex()).toBe(2);
+  const all = [...library.items({ tag: "whatsapp" }), ...library.items({ area: "received" })];
+  expect(all.filter((i) => i.sha256 === library.item(r?.path as string)?.sha256)).toHaveLength(1);
 });

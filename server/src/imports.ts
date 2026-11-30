@@ -622,7 +622,9 @@ export const importKinds: ImportKind[] = [
     async run({ library, linked, onProgress }) {
       const photos = library as PhotoLibrary;
       const total = { files: 0, added: 0, changed: 0, gone: 0, hidden: 0, copies: 0 };
-      for (const { source, files } of (await linked?.()) ?? []) {
+      const sources = (await linked?.()) ?? [];
+      total.gone += await photos.pruneLinked();
+      for (const { source, files } of sources) {
         const s = await photos.scanLinked(source, files, (done, all, name) =>
           onProgress({ phase: "Looking at chats' pictures", done, total: all, message: name }),
         );
@@ -676,17 +678,20 @@ export const importKinds: ImportKind[] = [
       };
       if (paths) for (const path of paths) await one(path);
       else {
-        // A whole album, or everything: until none is left (each one leaves the index).
-        const seen = new Set<string>();
+        // A whole album, or everything, a page at a time in the gallery's order: each one
+        // encrypted leaves the index, one that can't be stays, and the page after goes on.
+        let after: { sortMs: number; path: string } | undefined;
         for (;;) {
-          const batch = photos
-            .items({ ...(album ? { album } : {}), limit: 200 })
-            .filter((i) => !seen.has(i.path));
-          if (!batch.length) break;
-          for (const item of batch) {
-            seen.add(item.path);
-            await one(item.path);
-          }
+          const page = photos.items({
+            ...(album ? { album } : {}),
+            ...(after ? { after } : {}),
+            limit: 200,
+          });
+          const last = page.at(-1);
+          if (!last) break;
+          after = { sortMs: last.sortMs, path: last.path };
+          // A chat's pictures stay the chat's (shown where they are): not encrypted here.
+          for (const item of page) if (!item.path.startsWith("linked/")) await one(item.path);
         }
         if (album && albumId) await photos.removeAlbumFolder(album).catch(() => {});
       }

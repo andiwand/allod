@@ -132,6 +132,9 @@ let tagError = $state("");
 let tagBusy = $state(false);
 /** Encrypted photos keep their tags in their encrypted details: not changed here. */
 const plainChosen = $derived(chosen.filter((p) => !isEncryptedPath(p)));
+/** A chat's pictures stay the chat's: they aren't encrypted here, and deleting only hides them. */
+const isChats = (p: string) => p.startsWith("linked/");
+const encryptable = $derived(plainChosen.filter((p) => !isChats(p)));
 /** A tag's photos into the timeline, or out of it (chats' pictures start out of it). */
 async function toggleHidden(name: string) {
   if (!summary) return;
@@ -175,6 +178,8 @@ async function deleteChosen() {
     chosen = [];
   } catch (e) {
     deleteError = (e as Error).message;
+    // Those gone already aren't chosen any more: trying again goes on with the rest.
+    chosen = chosen.filter((p) => !gone.includes(p));
   } finally {
     deletingChosen = false;
     if (gone.length) {
@@ -336,7 +341,7 @@ async function addHere(files: File[]) {
 }
 
 async function encryptChosen() {
-  const paths = chosen.filter((p) => !isEncryptedPath(p));
+  const paths = encryptable;
   if (!paths.length) return;
   if (await encryptOnServer({ paths }, `Encrypting ${plural(paths.length, "photo")}…`)) {
     choosing = false;
@@ -667,7 +672,7 @@ let linkingAlbum = $state(false);
         {/if}
         <button class="btn ghost small" disabled={chosen.length === 0 || zipping} onclick={downloadChosen}><Icon name="download" size={16} /> {zipping ? "Making the zip…" : "Download"}</button>
         {#if canWrite && seal.setUp && !inPlace}
-          <button class="btn ghost small" disabled={!plainChosen.length || !!encrypting} onclick={encryptChosen}><Icon name="lock" size={16} /> {encrypting || "Encrypt"}</button>
+          <button class="btn ghost small" disabled={!encryptable.length || !!encrypting} onclick={encryptChosen}><Icon name="lock" size={16} /> {encrypting || "Encrypt"}</button>
         {/if}
         {#if canWrite}
           <button class="btn ghost small" disabled={chosen.length === 0} onclick={() => { deleteError = ""; confirmDeleteChosen = true; }}><Icon name="trash" size={16} /> Delete</button>
@@ -768,7 +773,7 @@ let linkingAlbum = $state(false);
 </Dialog>
 
 <Dialog bind:open={confirmDeleteChosen} title="Delete {plural(chosen.length, 'photo')}?" width={440}>
-  <p>{chosen.length === 1 ? "It goes" : "They go"} for good, with {chosen.length === 1 ? "its" : "their"} Live Photo videos, RAWs and edits, from every album. {inPlace && !inPlace.write ? "Files in your folder that Allod may not change are only hidden." : "An import doesn't bring them back."}</p>
+  <p>{chosen.length === 1 ? "It goes" : "They go"} for good, with {chosen.length === 1 ? "its" : "their"} Live Photo videos, RAWs and edits, from every album. {inPlace && !inPlace.write ? "Files in your folder that Allod may not change are only hidden." : "An import doesn't bring them back."}{#if chosen.some(isChats)} Pictures from chats are only hidden here; the chat keeps them.{/if}</p>
   {#if deleteError}<p class="error-box">{deleteError}</p>{/if}
   {#snippet actions()}
     <button class="btn ghost" onclick={() => (confirmDeleteChosen = false)}>Cancel</button>

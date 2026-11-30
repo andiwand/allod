@@ -1836,6 +1836,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const body = await readJson<{ userId?: number; role?: Role | null }>(req);
     const id = libraryId(req);
     ctx.state.setMember(id, Number(body.userId), body.role ?? null);
+    const lib = ctx.state.libraryById(id);
+    if (lib) await ctx.membersChanged(lib);
     return { members: ctx.state.members(id) };
   });
 

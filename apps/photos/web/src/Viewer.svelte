@@ -108,6 +108,7 @@ $effect(() => {
   const current = path;
   detail = undefined;
   detailError = "";
+  tagError = "";
   showEdited = false;
   version = undefined;
   playingLive = false;

@@ -151,6 +151,7 @@ const WRITES = [
   "answerDuplicate",
   "answerTag",
   "setHiddenTags",
+  "pruneLinked",
   "setModelTags",
   "setHash",
   "scanCopies",
@@ -388,7 +389,7 @@ export class PhotoLibrary {
             continue;
           }
           // The same content at another path: a second copy (shown once), or moved there.
-          const indexed = this.index.get(sha256);
+          const indexed = await this.ownPath(sha256);
           const other = indexed !== undefined && indexed !== relPath ? indexed : undefined;
           if (other && (await stat(this.resolve(other)).catch(() => undefined))) {
             // Its old content, if it had other content before, is no longer here.
@@ -476,6 +477,17 @@ export class PhotoLibrary {
     );
   }
 
+  /** Files of sources no longer given leave the gallery (their sidecars stay). */
+  async pruneLinked(): Promise<number> {
+    let gone = 0;
+    for (const path of this.index.withPrefix(`${LINKED_TOP}/`)) {
+      if (this.linkedRoots.has(path.split("/")[1] ?? "")) continue;
+      this.index.remove(path);
+      gone++;
+    }
+    return gone;
+  }
+
   /**
    * Shows the files a source keeps where they are: new and changed ones get a sidecar (in
    * linked/<source>/), files no longer listed leave the gallery. A picture the library has
@@ -526,7 +538,11 @@ export class PhotoLibrary {
       // The same picture is there already (from the camera, or another chat): shown once.
       const other = this.index.get(sha256);
       if (other && other !== relPath && (await stat(this.resolve(other)).catch(() => undefined))) {
-        this.index.remove(relPath);
+        // Its sidecar from before goes too, or a rebuild would show it twice.
+        await this.writes.run(async () => {
+          this.index.remove(relPath);
+          await rm(this.sidecarPath(relPath), { force: true });
+        });
         summary.copies++;
         continue;
       }
@@ -576,6 +592,19 @@ export class PhotoLibrary {
       }
     });
     return summary;
+  }
+
+  /**
+   * The library's own file with this content. A chat's copy (linked) isn't one: the library keeps
+   * its own, and the chat's copy leaves the gallery (and its sidecar goes), so that the picture
+   * stays when the chat goes.
+   */
+  private async ownPath(sha256: string): Promise<string | undefined> {
+    const path = this.index.get(sha256);
+    if (path === undefined || !inLinked(path)) return path;
+    this.index.remove(path);
+    await rm(this.sidecarPath(path), { force: true });
+    return undefined;
   }
 
   /** Tags whose photos stay out of the timeline (still found by their tag, albums, search). */
@@ -1195,10 +1224,7 @@ export class PhotoLibrary {
     const albums = mergeAlbums(kept.map((m) => m.hints.albums ?? []));
     // A library that encrypts what comes in: new photos are encrypted here (copies of plain
     // photos it has merge into those, as before).
-    if (
-      encryptsEverything(this.config.raw) &&
-      kept.every((m) => this.index.get(m.file.sha256) === undefined)
-    )
+    if (encryptsEverything(this.config.raw) && (await everyNew(kept, (sha) => this.ownPath(sha))))
       return [...results, ...(await this.ingestEncrypted(kept, sourceId, at, albums))];
     // Pairs know each other by their shared base name.
     const paired = kept.length > 1;
@@ -1207,7 +1233,7 @@ export class PhotoLibrary {
     let base: Base;
     let origin: Origin;
     let groupTime: ResolvedTime | undefined;
-    const existingPath = this.index.get(primary.file.sha256);
+    const existingPath = await this.ownPath(primary.file.sha256);
     if (existingPath !== undefined) {
       const record = await this.mergeDuplicate(existingPath, primary, sourceId, at, albums);
       base = baseOf(existingPath, record.role);
@@ -1253,7 +1279,7 @@ export class PhotoLibrary {
 
     // 2. The other members take the primary's base name.
     for (const member of rest) {
-      const existing = this.index.get(member.file.sha256);
+      const existing = await this.ownPath(member.file.sha256);
       if (existing !== undefined) {
         const record = await this.mergeDuplicate(existing, member, sourceId, at, albums);
         // Only a file already under this base joins the pair; one elsewhere keeps its own.
@@ -1763,6 +1789,8 @@ export class PhotoLibrary {
             : files === this.folder
               ? `${FOLDER_TOP}/${toPosix(relative(this.folder, file))}`
               : toPosix(relative(this.root, file));
+          // A chat's copy of a picture the library has (read first): shown once, from there.
+          if (linked && this.index.get(record.sha256) !== undefined) continue;
           if (this.withMetaTags(relPath, record)) await this.writeSidecar(relPath, record);
           this.index.put(record.sha256, relPath);
           this.index.putItem(relPath, record);
@@ -2036,4 +2064,13 @@ async function* walk(dir: string): AsyncGenerator<string> {
     if (entry.isDirectory()) yield* walk(path);
     else if (entry.isFile()) yield path;
   }
+}
+
+/** True if none of the members' content is in the library yet. */
+async function everyNew(
+  members: ItemMember[],
+  ownPath: (sha256: string) => Promise<string | undefined>,
+): Promise<boolean> {
+  for (const m of members) if ((await ownPath(m.file.sha256)) !== undefined) return false;
+  return true;
 }

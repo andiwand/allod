@@ -9,6 +9,9 @@
   timeline", or keep any other tag out the same way. Deleting one in Photos hides it there; the
   chat keeps it.
 - Photos: a picture no tool can read no longer stops "Look at photos".
+- Photos: "Encrypt every photo" went only through the first few hundred photos when some
+  couldn't be encrypted (a folder Allod may not change); it goes through all now.
+- Photos: deleting chosen photos that fails halfway lets go of those already gone.
 
 ## 0.13.3 — 2026-11-30
 

@@ -1187,6 +1187,27 @@ describe("chats' pictures in Photos", () => {
       (await anna.call("PUT", `/api/photos/${photos}/timeline`, { hideTags: ["No!"] })).status,
     ).toBe(400);
 
+    // Shared with someone: the owner's chats aren't shown in it, at once; back when unshared.
+    const rootId = ((await admin.call("GET", "/api/me")).data.user as { id: number }).id;
+    await admin.call("PUT", `/api/admin/libraries/${photos}/members`, {
+      userId: rootId,
+      role: "read",
+    });
+    const view = `/api/photos/${photos}/view?path=${encodeURIComponent(path)}`;
+    expect((await anna.call("GET", view)).status).toBe(404);
+    await server.context.idle();
+    expect((await anna.call("GET", `/api/photos/${photos}/items?tag=whatsapp`)).data.items).toEqual(
+      [],
+    );
+    await admin.call("PUT", `/api/admin/libraries/${photos}/members`, {
+      userId: rootId,
+      role: null,
+    });
+    await server.context.idle();
+    expect(
+      (await anna.call("GET", `/api/photos/${photos}/items?tag=whatsapp`)).data.items,
+    ).toHaveLength(1);
+
     // The message deleted in Messages: the picture leaves Photos.
     await anna.call("POST", `/api/messages/${messages}/delete`, {
       folder: "whatsapp/Eve",
