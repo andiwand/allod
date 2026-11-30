@@ -21,6 +21,7 @@ export {
   LINKED_TOP,
   type LinkedFile,
   PhotoLibrary,
+  pictureHash,
   RECEIVED_DIR,
   UNDATED_DIR,
 } from "./library.ts";

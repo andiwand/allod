@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Photos: the same photo from Google Photos and from elsewhere is kept once.** Google gives
+  back files with their details moved around, so they looked like different files and waited in
+  "Needs you". Now a JPEG whose picture is the very same is folded into the one that came first,
+  albums and all, without asking; copies already in the library are folded the next time Allod
+  looks for copies.
+
 - **An import the server stopped during starts again by itself** (after an update or a
   restart), instead of failing; imports are safe to repeat. Not one that needs a password, and
   not one the server stopped during twice already.

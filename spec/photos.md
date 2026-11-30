@@ -303,6 +303,11 @@ again; its sidecar only gains a provenance entry and any albums.
   provenance, a more trustworthy date), and the other goes, its fingerprint in `deleted.jsonl`
   with `"supersededBy": "<hash of the better copy>"`, so it doesn't come back with a later
   import. The import reports it ("replaced", "worse copy").
+- **The same picture, its details rewritten:** two JPEGs whose picture is the very same (the
+  same tables, frame and scan; EXIF, XMP, ICC, Photoshop blocks and comments left out, wherever
+  they stand) are one, as Google Photos gives back a file with its details moved around. The one
+  that was here first stays, as for a clear case, without asking; when copies from before are
+  found (after a rebuild, after looking at photos), they are folded the same way.
 - **Unclear:** both stay, and the user is asked on the "Needs you" page.
 - **Black and white versions are stacked, not replaced.** Two copies where one has no colour
   to speak of (black and white or toned like sepia, `allod:mono`) and the other has colour are

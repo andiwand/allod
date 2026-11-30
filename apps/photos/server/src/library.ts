@@ -968,6 +968,11 @@ export class PhotoLibrary {
         status: "worse",
       };
     }
+    // The same picture with its details rewritten (Google Photos does): the one here stays.
+    if (await samePicture(this.resolve(path), this.resolve(other.path))) {
+      await this.supersede(path, other.path);
+      return result("duplicate", other.path, await this.readSidecar(other.path));
+    }
     this.index.putQuestion({
       key: questionKey(other.sha256, item.sha256),
       a: other.path,
@@ -1162,6 +1167,14 @@ export class PhotoLibrary {
           await this.stack([a.path, b.path], relation.colour.path);
           continue;
         }
+        // The same picture with its details rewritten: the one here first stays, no question.
+        if (await samePicture(this.resolve(a.path), this.resolve(b.path))) {
+          const [keep, drop] = (await this.cameFirst(a, b)) ? [a, b] : [b, a];
+          await this.supersede(drop.path, keep.path);
+          this.index.dropQuestion(questionKey(a.sha256, b.sha256));
+          if (drop === a) break;
+          continue;
+        }
         this.index.putQuestion({
           key: questionKey(a.sha256, b.sha256),
           a: a.path,
@@ -1172,6 +1185,14 @@ export class PhotoLibrary {
       }
     }
     return asked;
+  }
+
+  /** True if `a` came into the library before `b` (by when each was first imported). */
+  private async cameFirst(a: GalleryItem, b: GalleryItem): Promise<boolean> {
+    const at = async (i: GalleryItem) =>
+      (await this.readSidecar(i.path).catch(() => undefined))?.provenance[0]?.at ?? "";
+    const [ta, tb] = [await at(a), await at(b)];
+    return ta === tb ? a.path <= b.path : ta < tb;
   }
 
   /** How many files the library holds, by area (library, undated, received). */
@@ -2101,4 +2122,52 @@ async function everyNew(
 ): Promise<boolean> {
   for (const m of members) if ((await ownPath(m.file.sha256)) !== undefined) return false;
   return true;
+}
+
+/**
+ * JPEG segments with details about the picture, not the picture: APP0–APP15 (EXIF, XMP, ICC, a
+ * Photoshop block…) and comments. APP14 (Adobe) says how the colours are coded: it counts, but
+ * wherever it stands.
+ */
+const isDetailsSegment = (marker: number) =>
+  (marker >= 0xe0 && marker <= 0xef && marker !== 0xee) || marker === 0xfe;
+
+/**
+ * A JPEG's picture without its details: its tables, frame and scan, in their order, and its Adobe
+ * block wherever it stood. The same for two files whose details were rewritten or moved around
+ * (Google Photos does), different for any change to the picture.
+ */
+export async function pictureHash(path: string): Promise<string | undefined> {
+  if (!/\.jpe?g$/i.test(path)) return undefined;
+  const bytes = await readFile(path).catch(() => undefined);
+  if (!bytes || bytes[0] !== 0xff || bytes[1] !== 0xd8) return undefined;
+  const picture = createHash("sha256");
+  const adobe: Buffer[] = [];
+  let i = 2;
+  while (i + 4 <= bytes.length) {
+    if (bytes[i] !== 0xff) return undefined;
+    const marker = bytes[i + 1] as number;
+    if (marker === 0xff) {
+      i++;
+      continue;
+    }
+    // The scan: everything from here on is the picture.
+    if (marker === 0xda) {
+      picture.update(bytes.subarray(i));
+      for (const a of adobe) picture.update(a);
+      return picture.digest("hex");
+    }
+    const end = i + 2 + bytes.readUInt16BE(i + 2);
+    const segment = bytes.subarray(i, end);
+    if (marker === 0xee) adobe.push(segment);
+    else if (!isDetailsSegment(marker)) picture.update(segment);
+    i = end;
+  }
+  return undefined;
+}
+
+/** Two JPEGs with the very same picture, whatever their details say. */
+async function samePicture(a: string, b: string): Promise<boolean> {
+  const ha = await pictureHash(a);
+  return ha !== undefined && ha === (await pictureHash(b));
 }

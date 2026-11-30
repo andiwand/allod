@@ -17,6 +17,7 @@ import {
   metaTags,
   PhotoLibrary,
   parseXmp,
+  pictureHash,
 } from "../src/index.ts";
 
 let work: string;
@@ -103,6 +104,74 @@ const deleted = async () =>
     .map((l) => JSON.parse(l) as { sha256: string; supersededBy?: string });
 
 describe("the same picture twice", () => {
+  it("knows the same picture with its details rewritten, as Google Photos gives it back", async () => {
+    // A comment put in front of the details changes the file, not the picture.
+    const original = images.original as Buffer;
+    const comment = Buffer.from([0xff, 0xfe, 0x00, 0x08, ...Buffer.from("Google")]);
+    images.rewritten = Buffer.concat([original.subarray(0, 2), comment, original.subarray(2)]);
+    const path = (name: string) => join(work, `${name}-hash.jpg`);
+    await writeFile(path("original"), original);
+    await writeFile(path("rewritten"), images.rewritten);
+    await writeFile(path("saver"), images.saver as Buffer);
+    expect(await pictureHash(path("rewritten"))).toBe(await pictureHash(path("original")));
+    expect(await pictureHash(path("saver"))).not.toBe(await pictureHash(path("original")));
+    // The Adobe block (how the colours are coded) counts, wherever it stands.
+    const adobe = Buffer.from([
+      0xff,
+      0xee,
+      0x00,
+      0x0e,
+      ...Buffer.from("Adobe"),
+      0,
+      100,
+      0,
+      0,
+      0,
+      0,
+      1,
+    ]);
+    const dqt = original.indexOf(Buffer.from([0xff, 0xdb]));
+    const dqtEnd = dqt + 2 + original.readUInt16BE(dqt + 2);
+    const before = Buffer.concat([original.subarray(0, dqt), adobe, original.subarray(dqt)]);
+    const after = Buffer.concat([original.subarray(0, dqtEnd), adobe, original.subarray(dqtEnd)]);
+    await writeFile(path("before"), before);
+    await writeFile(path("after"), after);
+    expect(await pictureHash(path("before"))).toBe(await pictureHash(path("after")));
+    expect(await pictureHash(path("before"))).not.toBe(await pictureHash(path("original")));
+
+    const first = await add("original", "files");
+    const again = await add("rewritten", "google-takeout", "Trip");
+    expect(again?.status).toBe("duplicate");
+    expect(again?.path).toBe(first?.path);
+    expect(library.items()).toHaveLength(1);
+    expect(library.questions().duplicates).toEqual([]);
+    const kept = await read(first?.path as string);
+    expect(kept.albums).toContain("Trip");
+    expect(kept.provenance.map((p) => p.source)).toEqual(["files", "google-takeout"]);
+  });
+
+  it("folds such copies that came in before into one, when it looks for copies", async () => {
+    const first = await add("original", "files");
+    const path = first?.path as string;
+    // As an older import left it: a second file beside it, with its own sidecar.
+    const copy = path.replace(/\.jpg$/, "_2.jpg");
+    await writeFile(join(root, copy), images.rewritten as Buffer);
+    const { createHash } = await import("node:crypto");
+    const record = await read(path);
+    record.sha256 = createHash("sha256")
+      .update(images.rewritten as Buffer)
+      .digest("hex");
+    record.provenance = [{ source: "google-takeout", at: "2099-01-01T00:00:00Z" }];
+    record.albums = ["Trip"];
+    const { formatXmp } = await import("../src/index.ts");
+    await writeFile(join(root, `${copy}.xmp`), formatXmp(record));
+    await library.rebuildIndex();
+    expect(library.items().map((i) => i.path)).toEqual([path]);
+    expect(library.questions().duplicates).toEqual([]);
+    expect((await read(path)).albums).toContain("Trip");
+    expect((await deleted()).at(-1)).toMatchObject({ sha256: record.sha256 });
+  });
+
   it("recognises it by its look, and tells which copy is better", async () => {
     const a = (await dhash(images.original as Buffer)) as string;
     const b = (await dhash(images.saver as Buffer)) as string;
