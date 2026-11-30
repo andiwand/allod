@@ -68,10 +68,13 @@ formats in the specs.
    again and again, only what is new (the backup merges, media by name and size); then the
    camera roll, Signal's backup, voice memos. Run by the desktop helper or the server with the
    phone plugged in; the Android app could read the same folder through a folder grant.
-   - **And back:** media deleted from the phone put back from Allod; a whole history (exports
-     and backups merged) written as a backup WhatsApp restores on a new phone. Open: whether
-     WhatsApp takes a backup it didn't write (its database changes with its versions), and
-     how to keep that safe to try.
+   - **And back:** media deleted from the phone put back from Allod; a history (exports and
+     backups merged) written as a backup the messenger restores (WhatsApp's, Signal's), on a
+     new phone or the same one. Also trimmed: only a time span (the last two years, or from a
+     date on), only some chats, or without old media, so the phone stays small while Allod
+     keeps everything. Open: whether the messengers take a backup they didn't write (their
+     databases change with their versions; Signal's format is documented and versioned,
+     WhatsApp's isn't), and how to keep that safe to try.
 
 
 Parked: the browser extension (reading Google Photos' website). Not possible: Google Photos'
