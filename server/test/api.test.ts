@@ -1039,6 +1039,57 @@ describe("tags and questions", () => {
     ).toBe(404);
   });
 
+  it("takes a wrong tag away from chosen photos for good, and gives one", async () => {
+    const { photos } = await libraries(admin);
+    const items = (await admin.call("GET", `/api/photos/${photos}/items?tag=landscape`)).data
+      .items as { path: string }[];
+    expect(items.length).toBeGreaterThan(0);
+    const paths = items.map((i) => i.path);
+    const off = await admin.call("POST", `/api/photos/${photos}/tags`, {
+      paths,
+      tag: "landscape",
+      fits: false,
+    });
+    expect(off.status).toBe(200);
+    expect(
+      (await admin.call("GET", `/api/photos/${photos}/items?tag=landscape`)).data.items,
+    ).toEqual([]);
+    const summary = (await admin.call("GET", `/api/photos/${photos}/summary`)).data as unknown as {
+      tags: { name: string }[];
+    };
+    expect(summary.tags.map((t) => t.name)).not.toContain("landscape");
+    // Looking again doesn't give it back.
+    const again = await admin.call("POST", `/api/photos/${photos}/tag`);
+    await waitForJob(admin, (again.data.job as { id: number }).id);
+    expect(
+      (await admin.call("GET", `/api/photos/${photos}/items?tag=landscape`)).data.items,
+    ).toEqual([]);
+
+    const on = await admin.call("POST", `/api/photos/${photos}/tags`, {
+      paths: [paths[0]],
+      tag: "food",
+      fits: true,
+    });
+    expect(on.status).toBe(200);
+    const food = (await admin.call("GET", `/api/photos/${photos}/items?tag=food`)).data.items as {
+      path: string;
+    }[];
+    expect(food.map((i) => i.path)).toContain(paths[0]);
+    expect(
+      (await admin.call("POST", `/api/photos/${photos}/tags`, { paths, tag: "No!", fits: true }))
+        .status,
+    ).toBe(400);
+    expect(
+      (
+        await admin.call("POST", `/api/photos/${photos}/tags`, {
+          paths: ["nope"],
+          tag: "food",
+          fits: true,
+        })
+      ).status,
+    ).toBe(404);
+  });
+
   it("tags new photos after an import when automatic tags are on", async () => {
     expect((await admin.call("GET", "/api/admin/settings")).data.autoTags).toBe(false);
     await admin.call("PUT", "/api/admin/settings", { autoTags: true });

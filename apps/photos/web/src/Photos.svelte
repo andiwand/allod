@@ -3,6 +3,7 @@ import { decryptBytes } from "@allod/seal";
 import {
   count,
   Dialog,
+  del,
   decryptsOnServer,
   downloadZip,
   Empty,
@@ -25,6 +26,7 @@ import {
 import { untrack } from "svelte";
 import { addEncrypted } from "./add-encrypted.ts";
 import {
+  deleteEncrypted,
   encrypted,
   encryptedAlbumName,
   encryptedHashes,
@@ -38,7 +40,7 @@ import {
 } from "./encrypted.svelte.ts";
 import Gallery from "./Gallery.svelte";
 import Review from "./Review.svelte";
-import { fileUrl, type Summary, tagName, thumbUrl } from "./types.ts";
+import { fileUrl, type Summary, TAG_NAMES, tagName, thumbUrl } from "./types.ts";
 
 type View = "timeline" | "albums" | "undated" | "received" | "album" | "tag" | "review" | "search";
 
@@ -121,6 +123,81 @@ async function setDate() {
     await refresh();
   } catch (e) {
     dateError = (e as Error).message;
+  }
+}
+// Tags for chosen photos: given, or taken away for good (a wrong automatic one).
+let tagging = $state(false);
+let tagChoice = $state("");
+let tagError = $state("");
+let tagBusy = $state(false);
+/** Encrypted photos keep their tags in their encrypted details: not changed here. */
+const plainChosen = $derived(chosen.filter((p) => !isEncryptedPath(p)));
+/** Choosing: asked for, or a photo chosen from its circle. */
+const selectingNow = $derived(choosing || chosen.length > 0);
+
+let confirmDeleteChosen = $state(false);
+let deleteError = $state("");
+let deletingChosen = $state(false);
+/** Deletes the chosen photos for good (each with its pair: Live Photo video, RAW, edit). */
+async function deleteChosen() {
+  deleteError = "";
+  deletingChosen = true;
+  const gone: string[] = [];
+  try {
+    for (const path of chosen) {
+      if (gone.includes(path)) continue;
+      if (isEncryptedPath(path)) gone.push(...(await deleteEncrypted(library.id, path)));
+      else
+        gone.push(
+          ...(
+            await del<{ deleted: string[] }>(
+              `/api/photos/${library.id}/item?path=${encodeURIComponent(path)}`,
+            )
+          ).deleted,
+        );
+    }
+    confirmDeleteChosen = false;
+    choosing = false;
+    chosen = [];
+  } catch (e) {
+    deleteError = (e as Error).message;
+  } finally {
+    deletingChosen = false;
+    if (gone.length) {
+      galleryKey++;
+      await refresh();
+    }
+  }
+}
+
+$effect(() => {
+  if (!selectingNow) return;
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && !tagging && !dating && !confirmDeleteChosen) {
+      choosing = false;
+      chosen = [];
+    }
+  };
+  window.addEventListener("keydown", onKey);
+  return () => window.removeEventListener("keydown", onKey);
+});
+
+async function tagChosen(name: string, fits: boolean) {
+  if (!name || !plainChosen.length) return;
+  tagError = "";
+  tagBusy = true;
+  try {
+    await post(`/api/photos/${library.id}/tags`, { paths: plainChosen, tag: name, fits });
+    tagging = false;
+    choosing = false;
+    chosen = [];
+    galleryKey++;
+    await refresh();
+  } catch (e) {
+    tagError = (e as Error).message;
+    error = tagError;
+  } finally {
+    tagBusy = false;
   }
 }
 let draftQ = $state("");
@@ -435,8 +512,8 @@ let linkingAlbum = $state(false);
         <Icon name="search" size={16} />
         <input class="input" type="search" bind:value={draftQ} placeholder="Search photos" title="What is in them: a dog on the beach, a red car, a birthday cake" aria-label="Search photos" />
       </form>
-      {#if !choosing && view !== "albums" && view !== "review" && view !== "undated"}
-        <button class="icon-btn" onclick={() => (choosing = true)} aria-label="Choose photos" title="Choose photos (to download, encrypt…)"><Icon name="check" size={18} /></button>
+      {#if !selectingNow && view !== "albums" && view !== "review" && view !== "undated"}
+        <button class="icon-btn" onclick={() => (choosing = true)} aria-label="Choose photos" title="Choose photos (to download, tag, encrypt…)"><Icon name="check" size={18} /></button>
       {/if}
       {#if canWrite}
         <button class="icon-btn" onclick={openEncryption} aria-label="Encryption" title="Encryption"><Icon name={encrypted.count ? "lock" : "unlock"} size={18} /></button>
@@ -548,22 +625,32 @@ let linkingAlbum = $state(false);
         </p>
       </div>
     {/if}
-    {#if choosing || (canWrite && view === "undated")}
-      <div class="choose" class:on={choosing}>
-        {#if choosing}
-          <strong>{plural(chosen.length, "photo")} chosen</strong>
-          <button class="btn quiet small" onclick={() => (chosen = chosen.length === shown.length ? [] : [...shown])}>{chosen.length === shown.length && shown.length ? "None" : "All"}</button>
-          <span class="grow"></span>
-          <button class="btn ghost small" onclick={() => { choosing = false; chosen = []; }}>Cancel</button>
-          <button class="btn ghost small" disabled={chosen.length === 0 || zipping} onclick={downloadChosen}><Icon name="download" size={16} /> {zipping ? "Making the zip…" : "Download"}</button>
-          {#if canWrite && seal.setUp && !inPlace}
-            <button class="btn ghost small" disabled={!chosen.some((p) => !isEncryptedPath(p)) || !!encrypting} onclick={encryptChosen}><Icon name="lock" size={16} /> {encrypting || "Encrypt"}</button>
-          {/if}
-          {#if view === "undated" && canWrite}
+    {#if canWrite && view === "undated" && !selectingNow}
+      <div class="choose">
+        <button class="btn small" onclick={() => (choosing = true)}><Icon name="check" size={16} /> Choose photos to date</button>
+      </div>
+    {/if}
+    {#if selectingNow}
+      <div class="choosebar" role="toolbar" aria-label="Chosen photos">
+        <button class="icon-btn" onclick={() => { choosing = false; chosen = []; }} aria-label="Cancel" title="Cancel (Esc)"><Icon name="close" size={18} /></button>
+        <strong>{chosen.length ? `${count(chosen.length)} chosen` : "Choose photos"}</strong>
+        <button class="btn quiet small" onclick={() => (chosen = chosen.length === shown.length ? [] : [...shown])}>{chosen.length === shown.length && shown.length ? "None" : "All"}</button>
+        <span class="grow"></span>
+        {#if canWrite}
+          {#if view === "undated"}
             <button class="btn small" disabled={chosen.length === 0} onclick={() => { dateError = ""; dating = true; }}><Icon name="undated" size={16} /> Set the date…</button>
           {/if}
-        {:else}
-          <button class="btn small" onclick={() => (choosing = true)}><Icon name="check" size={16} /> Choose photos to date</button>
+          {#if view === "tag" && tag}
+            <button class="btn ghost small" disabled={!plainChosen.length || tagBusy} onclick={() => tagChosen(tag, false)} title="These aren't {tagName(tag)}: the tag goes, and isn't given again"><Icon name="close" size={16} /> Not {tagName(tag)}</button>
+          {/if}
+          <button class="btn ghost small" disabled={!plainChosen.length} onclick={() => { tagError = ""; tagChoice = ""; tagging = true; }}><Icon name="tag" size={16} /> Tag…</button>
+        {/if}
+        <button class="btn ghost small" disabled={chosen.length === 0 || zipping} onclick={downloadChosen}><Icon name="download" size={16} /> {zipping ? "Making the zip…" : "Download"}</button>
+        {#if canWrite && seal.setUp && !inPlace}
+          <button class="btn ghost small" disabled={!plainChosen.length || !!encrypting} onclick={encryptChosen}><Icon name="lock" size={16} /> {encrypting || "Encrypt"}</button>
+        {/if}
+        {#if canWrite}
+          <button class="btn ghost small" disabled={chosen.length === 0} onclick={() => { deleteError = ""; confirmDeleteChosen = true; }}><Icon name="trash" size={16} /> Delete</button>
         {/if}
       </div>
     {/if}
@@ -571,6 +658,7 @@ let linkingAlbum = $state(false);
     <Gallery
       library={library.id}
       selecting={choosing}
+      choosable
       bind:selected={chosen}
       bind:loaded={shown}
       area={view === "album" || view === "tag" || view === "search" ? undefined : view === "timeline" ? "library" : view}
@@ -659,6 +747,33 @@ let linkingAlbum = $state(false);
   {/snippet}
 </Dialog>
 
+<Dialog bind:open={confirmDeleteChosen} title="Delete {plural(chosen.length, 'photo')}?" width={440}>
+  <p>{chosen.length === 1 ? "It goes" : "They go"} for good, with {chosen.length === 1 ? "its" : "their"} Live Photo videos, RAWs and edits, from every album. {inPlace && !inPlace.write ? "Files in your folder that Allod may not change are only hidden." : "An import doesn't bring them back."}</p>
+  {#if deleteError}<p class="error-box">{deleteError}</p>{/if}
+  {#snippet actions()}
+    <button class="btn ghost" onclick={() => (confirmDeleteChosen = false)}>Cancel</button>
+    <button class="btn danger" disabled={deletingChosen} onclick={deleteChosen}><Icon name="trash" size={16} /> {deletingChosen ? "Deleting…" : "Delete"}</button>
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={tagging} title="Tag {plural(plainChosen.length, 'photo')}" width={420}>
+  <div class="dateform">
+    <label class="field"><span>Tag</span>
+      <select class="input" bind:value={tagChoice}>
+        <option value="" disabled>Choose a tag</option>
+        {#each Object.keys(TAG_NAMES) as t (t)}<option value={t}>{tagName(t)}</option>{/each}
+      </select>
+    </label>
+    <p class="muted">A tag taken away stays away: automatic tagging doesn't give it to these photos again.</p>
+    {#if tagError}<p class="error-box">{tagError}</p>{/if}
+  </div>
+  {#snippet actions()}
+    <button class="btn ghost" onclick={() => (tagging = false)}>Cancel</button>
+    <button class="btn ghost" disabled={!tagChoice || tagBusy} onclick={() => tagChosen(tagChoice, false)}>Take it away</button>
+    <button class="btn" disabled={!tagChoice || tagBusy} onclick={() => tagChosen(tagChoice, true)}>Give it</button>
+  {/snippet}
+</Dialog>
+
 {#if view === "album" && album && !album.startsWith("#")}
   <ShareLink library={library.id} album={album} title={albumTitle(album)} bind:open={linkingAlbum} />
 {/if}
@@ -671,17 +786,30 @@ let linkingAlbum = $state(false);
     flex-wrap: wrap;
     margin: -4px 0 14px;
   }
-  .choose.on {
-    position: sticky;
-    top: 0;
-    z-index: 6;
-    padding: 10px 12px;
-    border-radius: 14px;
+  .choosebar {
+    position: fixed;
+    left: 50%;
+    bottom: 20px;
+    transform: translateX(-50%);
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    width: max-content;
+    max-width: calc(100vw - 32px);
+    padding: 8px 10px 8px 6px;
+    border-radius: 18px;
     background: var(--surface);
+    border: 1px solid var(--line);
     box-shadow: var(--shadow-lg);
   }
-  .choose .grow {
+  .choosebar strong {
+    white-space: nowrap;
+  }
+  .choosebar .grow {
     flex: 1;
+    min-width: 8px;
   }
   .dateform {
     display: grid;

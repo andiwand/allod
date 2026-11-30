@@ -573,6 +573,23 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     job: jobView(ctx.startTagging(userOf(req), libraryId(req))),
   }));
 
+  /**
+   * Gives photos a tag, or takes it away (fits: false): the user's word, written into each
+   * sidecar; a tag taken away is never given again, by rules or a model.
+   */
+  router.post("/api/photos/:id/tags", async (req) => {
+    const lib = ctx.access(userOf(req), libraryId(req), true);
+    const library = await ctx.photoLibrary(lib);
+    const body = await readJson<{ paths?: string[]; tag?: string; fits?: boolean }>(req);
+    const tag = String(body.tag ?? "");
+    if (!/^[a-z][a-z0-9-]{0,39}$/.test(tag)) throw new HttpError(400, "tag: a tag like landscape");
+    if (typeof body.fits !== "boolean") throw new HttpError(400, "fits: true or false");
+    const paths = strings(body.paths).slice(0, 5000);
+    for (const p of paths) itemOrThrow(library, p);
+    for (const p of paths) await library.answerTag(p, tag, body.fits);
+    return { paths };
+  });
+
   router.delete("/api/photos/:id/item", async (req) => {
     const user = userOf(req);
     const lib = ctx.access(user, libraryId(req), true);

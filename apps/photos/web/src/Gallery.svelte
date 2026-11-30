@@ -15,6 +15,7 @@ let {
   search,
   onCoverage,
   selecting = false,
+  choosable = false,
   selected = $bindable([]),
   loaded = $bindable([]),
   years = [],
@@ -30,6 +31,8 @@ let {
   onCoverage?: (coverage: { vectors: number; photos: number }) => void;
   /** Clicks choose photos (into `selected`, their paths) instead of opening them. */
   selecting?: boolean;
+  /** Photos can be chosen: a circle on each, shown on hover; once one is chosen, clicks choose. */
+  choosable?: boolean;
   selected?: string[];
   /** The paths shown so far (for choosing all of them). */
   loaded?: string[];
@@ -192,6 +195,12 @@ function jump(year: number) {
 /** The years on the right, to jump to; the photos make room for them. */
 const showYears = $derived(years.length > 1 && !album && (area ?? "library") === "library");
 
+/** Choosing: asked for, or a photo chosen already. */
+const choosing = $derived(selecting || selected.length > 0);
+function toggle(path: string) {
+  selected = selected.includes(path) ? selected.filter((p) => p !== path) : [...selected, path];
+}
+
 function removed(paths: string[]) {
   items = items.filter((i) => !paths.includes(i.path));
   const left = shownItems.filter((i) => !paths.includes(i.path)).length;
@@ -214,20 +223,22 @@ function removed(paths: string[]) {
       {#each group.rows as row, r (r)}
         <div class="row" style:height="{row.height}px">
           {#each row.tiles as tile (tile.item.path)}
-            <button
-              class="tile"
-              style:width="{tile.width}px"
-              class:chosen={selecting && selected.includes(tile.item.path)}
-              aria-pressed={selecting ? selected.includes(tile.item.path) : undefined}
-              onclick={() => {
-                if (!selecting) open = tile.index;
-                else if (selected.includes(tile.item.path)) selected = selected.filter((p) => p !== tile.item.path);
-                else selected = [...selected, tile.item.path];
-              }}
-              aria-label="{tile.item.kind === 'video' ? 'Video' : 'Photo'}, {tile.item.taken ? formatDateTime(tile.item.taken) : 'no date'}"
-            >
-              <img src={thumbUrl(library, tile.item.path)} alt="" loading="lazy" decoding="async" />
-              {#if selecting}<span class="tick" aria-hidden="true">{#if selected.includes(tile.item.path)}<Icon name="check" size={14} stroke={2.6} />{/if}</span>{/if}
+            {@const isChosen = selected.includes(tile.item.path)}
+            <div class="tile" class:chosen={isChosen} class:choosing={choosing} style:width="{tile.width}px">
+              <button
+                class="open"
+                aria-pressed={choosing ? isChosen : undefined}
+                onclick={() => {
+                  if (!choosing) open = tile.index;
+                  else toggle(tile.item.path);
+                }}
+                aria-label="{tile.item.kind === 'video' ? 'Video' : 'Photo'}, {tile.item.taken ? formatDateTime(tile.item.taken) : 'no date'}"
+              >
+                <img src={thumbUrl(library, tile.item.path)} alt="" loading="lazy" decoding="async" />
+              </button>
+              {#if choosable}
+                <button class="tick" aria-label={isChosen ? "Unchoose" : "Choose"} aria-pressed={isChosen} onclick={() => toggle(tile.item.path)}>{#if isChosen}<Icon name="check" size={14} stroke={2.6} />{/if}</button>
+              {/if}
               {#if tile.item.encrypted}<span class="lockmark" title="Encrypted"><Icon name="lock" size={12} stroke={2.2} /></span>{/if}
               {#if tile.item.stackSize}
                 <span class="badge count" title="{tile.item.stackSize} versions"><Icon name="stack" size={13} stroke={2} />{tile.item.stackSize}</span>
@@ -236,7 +247,7 @@ function removed(paths: string[]) {
               {:else if tile.item.pair}
                 <span class="badge"><Icon name="live" size={14} stroke={2} /></span>
               {/if}
-            </button>
+            </div>
           {/each}
         </div>
       {/each}
@@ -271,6 +282,7 @@ function removed(paths: string[]) {
     {canWrite}
     onClose={() => (open = null)}
     onDeleted={removed}
+    onTagged={() => onChange?.()}
     onStacked={() => {
       load(true);
       onChange?.();
@@ -291,14 +303,30 @@ function removed(paths: string[]) {
     position: absolute;
     top: 8px;
     left: 8px;
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
+    padding: 0;
     border-radius: 50%;
     border: 2px solid #fff;
     background: rgb(0 0 0 / 0.25);
     color: #fff;
     display: grid;
     place-items: center;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.15s;
+    box-shadow: 0 1px 4px rgb(0 0 0 / 0.3);
+  }
+  .tile:hover .tick,
+  .tick:focus-visible,
+  .tile.choosing .tick {
+    opacity: 1;
+  }
+  /* A touch screen has no hover: the circles stay in sight. */
+  @media (hover: none) {
+    .tick {
+      opacity: 0.85;
+    }
   }
   .tile.chosen .tick {
     background: var(--accent);
@@ -337,12 +365,24 @@ function removed(paths: string[]) {
     position: relative;
     flex: none;
     height: 100%;
-    padding: 0;
-    border: 0;
     overflow: hidden;
     border-radius: 6px;
     background: var(--surface-2);
+  }
+  .open {
+    display: block;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    background: none;
     cursor: zoom-in;
+  }
+  .tile.choosing .open {
+    cursor: pointer;
+  }
+  .open:focus-visible {
+    outline-offset: -3px;
   }
   .tile img {
     width: 100%;
@@ -354,9 +394,6 @@ function removed(paths: string[]) {
   .tile:hover img {
     transform: scale(1.035);
     filter: brightness(1.04);
-  }
-  .tile:focus-visible {
-    outline-offset: 2px;
   }
   .badge {
     position: absolute;

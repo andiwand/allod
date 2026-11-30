@@ -324,6 +324,10 @@ Where tags come from:
 | `screenshot`, `internet` (downloads), `video` | origin and kind |
 | `people`, `animal`, `landscape`, `city`, `plant`, `food`, `document`, `meme`, `internet`, `vehicle`, `art`, `night`, `sport` | an image-text model (CLIP ViT-B/32, run on the server with ONNX Runtime) comparing the picture with a few phrases per tag; a tag's score is the sum of its phrases' shares |
 
+The user changes them: a tag taken away from a photo (in the viewer, or from photos chosen in
+the gallery: "Not <tag>" in a tag's view, or "Tag…") goes into `allod:tagsRejected` and is never
+given again, by rules or a model; one given goes into `allod:tags`.
+
 Rules always apply. The model runs when an admin turns on automatic tags (after each photo
 import) or when someone asks for it ("Look for tags now"); it is downloaded once (about 160 MB)
 into the server's config folder, and pictures never leave the server. From a score of 0.45 a

@@ -14,6 +14,7 @@ import {
   fileUrl,
   type GalleryItem,
   type PhotoRecord,
+  TAG_NAMES,
   tagName,
   thumbUrl,
   viewUrl,
@@ -27,6 +28,7 @@ let {
   canWrite = false,
   onClose,
   onStacked = () => {},
+  onTagged = () => {},
   onDeleted,
   onNeedMore,
 }: {
@@ -39,6 +41,8 @@ let {
   onClose: () => void;
   /** A stack changed (another version on top, one taken out): the gallery shows other files. */
   onStacked?: () => void;
+  /** A tag was given or taken away: counts change. */
+  onTagged?: () => void;
   onDeleted: (paths: string[]) => void;
   onNeedMore: () => void;
 } = $props();
@@ -75,6 +79,28 @@ const shown = $derived(
 const target = $derived(versions.find((v) => v.path === version)?.path ?? item.path);
 /** In a folder read in place, a file Allod may not change is only hidden, not deleted. */
 const hiding = $derived(detail?.writable === false);
+
+let tagError = $state("");
+
+/** Tags are the user's to change on a plain photo (an encrypted one keeps its own). */
+const tagsEditable = $derived(canWrite && !isEncryptedPath(item.path));
+
+/** Gives the photo a tag or takes it away; one taken away isn't given again. */
+async function setTag(tag: string, fits: boolean) {
+  if (!detail || !tag) return;
+  const record = detail.record;
+  const current = item.path;
+  tagError = "";
+  try {
+    await post(`/api/photos/${library}/tags`, { paths: [current], tag, fits });
+    if (item.path !== current) return;
+    const others = (record.tags ?? []).filter((t) => t !== tag);
+    record.tags = fits ? [...others, tag] : others;
+    onTagged();
+  } catch (e) {
+    tagError = (e as Error).message;
+  }
+}
 
 // The details of the item shown; only when the item changes, not when more items load.
 const path = $derived(item.path);
@@ -351,8 +377,34 @@ async function stackAction(action: "cover" | "unstack") {
           {#if r.subjects.length}
             <div><dt><Icon name="users" size={16} /> People</dt><dd>{r.subjects.join(", ")}</dd></div>
           {/if}
-          {#if r.tags?.length}
-            <div><dt><Icon name="tag" size={16} /> Tags</dt><dd class="tagrow">{#each r.tags as t (t)}<span class="chip">{tagName(t)}</span>{/each}</dd></div>
+          {#if r.tags?.length || tagsEditable}
+            <div>
+              <dt><Icon name="tag" size={16} /> Tags</dt>
+              <dd class="tagrow">
+                {#each r.tags ?? [] as t (t)}
+                  <span class="chip">
+                    {tagName(t)}
+                    {#if tagsEditable}<button class="untag" onclick={() => setTag(t, false)} aria-label="Not {tagName(t)}" title="Doesn't fit: take it away"><Icon name="close" size={12} /></button>{/if}
+                  </span>
+                {/each}
+                {#if tagsEditable}
+                  <select
+                    class="addtag"
+                    aria-label="Add a tag"
+                    value=""
+                    onchange={(e) => {
+                      const el = e.currentTarget as HTMLSelectElement;
+                      setTag(el.value, true);
+                      el.value = "";
+                    }}
+                  >
+                    <option value="" disabled>+ Tag</option>
+                    {#each Object.keys(TAG_NAMES).filter((t) => !(r.tags ?? []).includes(t)) as t (t)}<option value={t}>{tagName(t)}</option>{/each}
+                  </select>
+                {/if}
+                {#if tagError}<small>{tagError}</small>{/if}
+              </dd>
+            </div>
           {/if}
           {#if r.albums.length}
             <div><dt><Icon name="album" size={16} /> Albums</dt><dd>{r.albums.map((a) => encryptedAlbumName(a) ?? a).join(", ")}</dd></div>
@@ -654,7 +706,44 @@ async function stackAction(action: "cover" | "unstack") {
   .tagrow {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 6px;
+  }
+  .tagrow .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .untag {
+    display: inline-grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    margin-right: -4px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: inherit;
+    opacity: 0.7;
+    cursor: pointer;
+  }
+  .untag:hover {
+    opacity: 1;
+    background: rgb(255 255 255 / 0.15);
+  }
+  .addtag {
+    font: inherit;
+    font-size: 12.5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px dashed rgb(243 237 228 / 0.35);
+    background: transparent;
+    color: #e9e1d4;
+    cursor: pointer;
+  }
+  .addtag option {
+    color: initial;
   }
   .prov {
     display: block;

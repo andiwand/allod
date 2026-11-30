@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Photos: tags are yours to fix.** In the viewer's details a wrong tag goes with its ✕ and
+  another comes from "+ Tag"; for many photos at once, choose them and use "Not <tag>" (in a
+  tag's view) or "Tag…". A tag taken away is never given again.
+- **Photos: choose straight from the gallery.** Each photo has a circle on hover; once one is
+  chosen all circles show and a click chooses. The chosen photos' bar floats at the bottom, with
+  Tag…, Download, Encrypt, Delete and (undated) Set the date. Esc lets go.
+
 - **Contacts: importing Google's contacts again no longer doubles them.** Google's cards have
   no UID; each import made new ones. Now a card's UID comes from what it says, and a card the
   same as one already there isn't added again.
