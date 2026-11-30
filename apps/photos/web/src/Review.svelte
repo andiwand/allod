@@ -110,7 +110,7 @@ const empty = $derived(
         <article class="card pair">
           {#each [["a", q.a], ["b", q.b]] as const as [side, copy] (side)}
             <div class="copy" class:suggested={q.suggest === side}>
-              <img src={thumbUrl(library, copy.item.path, "l")} alt="" loading="lazy" />
+              <img src={thumbUrl(library, copy.item.path, "l", copy.item.rotation)} alt="" loading="lazy" />
               {#if q.suggest === side}<span class="chip accent badge">Looks better</span>{/if}
               <div class="facts">
                 <strong>{pixels(copy)} · {bytes(copy.bytes)}</strong>
@@ -145,7 +145,7 @@ const empty = $derived(
       <div class="tags">
         {#each questions.tags as t (t.item.path)}
           <article class="card tagq">
-            <img src={thumbUrl(library, t.item.path)} alt="" loading="lazy" />
+            <img src={thumbUrl(library, t.item.path, "s", t.item.rotation)} alt="" loading="lazy" />
             <div class="asks">
               {#each t.asks as tag (tag)}
                 {@const key = `${t.item.path}:${tag}`}

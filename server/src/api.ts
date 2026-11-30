@@ -372,7 +372,13 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const { photos: library } = await photos(req);
     const item = itemOrThrow(library, pathParam(req));
     const size = req.query.get("size") === "l" ? "l" : "s";
-    const thumb = await thumbnail(library.root, library.resolve(item.path), item.sha256, size);
+    const thumb = await thumbnail(
+      library.root,
+      library.resolve(item.path),
+      item.sha256,
+      size,
+      item.rotation,
+    );
     if (!thumb) throw new HttpError(404, "no preview for this file");
     await sendFile(req, thumb, {
       cache: "private, max-age=31536000, immutable",
@@ -590,6 +596,18 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     return { paths };
   });
 
+  /** Turns photos clockwise (by: 90, 180, 270, or -90 for back); the files stay as they are. */
+  router.post("/api/photos/:id/rotate", async (req) => {
+    const lib = ctx.access(userOf(req), libraryId(req), true);
+    const library = await ctx.photoLibrary(lib);
+    const body = await readJson<{ paths?: string[]; by?: number }>(req);
+    if (![90, 180, 270, -90].includes(Number(body.by)))
+      throw new HttpError(400, "by: 90, 180, 270 or -90");
+    const paths = strings(body.paths).slice(0, 5000);
+    for (const p of paths) itemOrThrow(library, p);
+    return { rotation: await library.rotate(paths, Number(body.by)) };
+  });
+
   /** Tags whose photos stay out of the timeline (found by their tag, albums and search). */
   router.put("/api/photos/:id/timeline", async (req) => {
     const lib = ctx.access(userOf(req), libraryId(req), true);
@@ -624,17 +642,24 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   });
 
   router.get("/api/photos/:id/view", async (req) => {
-    // What the viewer shows: the original if browsers can show it, else the large preview.
+    // What the viewer shows: the original if browsers can show it (and it isn't turned), else
+    // the large preview.
     const { photos: library } = await photos(req);
     const item = itemOrThrow(library, pathParam(req));
-    if (item.kind === "video" || BROWSER_IMAGE.test(item.path)) {
+    if (item.kind === "video" || (BROWSER_IMAGE.test(item.path) && !item.rotation)) {
       await sendFile(req, library.resolve(item.path), {
         cache: "private, max-age=86400",
         untrusted: true,
       });
       return;
     }
-    const preview = await thumbnail(library.root, library.resolve(item.path), item.sha256, "l");
+    const preview = await thumbnail(
+      library.root,
+      library.resolve(item.path),
+      item.sha256,
+      "l",
+      item.rotation,
+    );
     if (!preview) throw new HttpError(404, "no preview for this file");
     await sendFile(req, preview, {
       cache: "private, max-age=31536000, immutable",

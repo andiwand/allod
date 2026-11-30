@@ -116,6 +116,8 @@ export interface PhotoRecord {
   description?: string;
   gps?: Gps;
   rating?: number;
+  /** Turned clockwise by the user, on top of how the file says it stands: 90, 180 or 270. */
+  rotation?: number;
   subjects: string[];
   albums: string[];
   archived?: boolean;

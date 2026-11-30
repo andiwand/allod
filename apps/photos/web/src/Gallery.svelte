@@ -234,7 +234,7 @@ function removed(paths: string[]) {
                 }}
                 aria-label="{tile.item.kind === 'video' ? 'Video' : 'Photo'}, {tile.item.taken ? formatDateTime(tile.item.taken) : 'no date'}"
               >
-                <img src={thumbUrl(library, tile.item.path)} alt="" loading="lazy" decoding="async" />
+                <img src={thumbUrl(library, tile.item.path, "s", tile.item.rotation)} alt="" loading="lazy" decoding="async" />
               </button>
               {#if choosable}
                 <button class="tick" aria-label={isChosen ? "Unchoose" : "Choose"} aria-pressed={isChosen} onclick={() => toggle(tile.item.path)}>{#if isChosen}<Icon name="check" size={14} stroke={2.6} />{/if}</button>
@@ -283,6 +283,7 @@ function removed(paths: string[]) {
     onClose={() => (open = null)}
     onDeleted={removed}
     onTagged={() => onChange?.()}
+    onRotated={() => onChange?.()}
     onStacked={() => {
       load(true);
       onChange?.();

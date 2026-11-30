@@ -151,6 +151,7 @@ const WRITES = [
   "answerDuplicate",
   "answerTag",
   "setHiddenTags",
+  "rotate",
   "pruneLinked",
   "setModelTags",
   "setHash",
@@ -605,6 +606,31 @@ export class PhotoLibrary {
     this.index.remove(path);
     await rm(this.sidecarPath(path), { force: true });
     return undefined;
+  }
+
+  /**
+   * Turns photos clockwise by 90, 180 or 270 degrees (with their pair). Kept in the sidecar; the
+   * file stays as it is. Answers each photo's rotation now.
+   */
+  async rotate(paths: string[], by: number): Promise<Record<string, number>> {
+    if (![90, 180, 270, -90].includes(by)) throw new Error("by: 90, 180, 270 or -90");
+    const out: Record<string, number> = {};
+    const done = new Set<string>();
+    for (const path of paths) {
+      const item = this.index.item(path);
+      if (!item || item.kind !== "photo" || done.has(item.path)) continue;
+      for (const member of [item, ...this.index.pairOf(item)]) {
+        if (done.has(member.path) || member.kind !== "photo") continue;
+        done.add(member.path);
+        const record = await this.readSidecar(member.path);
+        const turned = ((((record.rotation ?? 0) + by) % 360) + 360) % 360;
+        if (turned) record.rotation = turned;
+        else delete record.rotation;
+        await this.writeSidecar(member.path, record);
+        out[member.path] = turned;
+      }
+    }
+    return out;
   }
 
   /** Tags whose photos stay out of the timeline (still found by their tag, albums, search). */
@@ -1871,6 +1897,8 @@ function carryOver(from: PhotoRecord, to: PhotoRecord, oldAlbum: string | undefi
   if (from.stack) to.stack = from.stack;
   // The same content (moved): what a model saw in it still holds.
   if (from.sha256 === to.sha256 && from.tagScores) to.tagScores = from.tagScores;
+  // How the user turned it holds for the same content, not for one edited since.
+  if (from.sha256 === to.sha256 && from.rotation && !to.rotation) to.rotation = from.rotation;
   for (const key of ["title", "description", "rating", "gps", "archived", "hidden"] as const) {
     if (from[key] !== undefined && to[key] === undefined)
       (to as unknown as Record<string, unknown>)[key] = from[key];

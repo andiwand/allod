@@ -82,6 +82,7 @@ export function formatXmp(record: PhotoRecord): string {
     }
   }
   simple("xmp:Rating", record.rating);
+  if (record.rotation) simple("allod:rotation", record.rotation);
   simple("exif:PixelXDimension", record.width);
   simple("exif:PixelYDimension", record.height);
   alt("dc:title", record.title);
@@ -213,6 +214,8 @@ export function parseXmp(text: string): PhotoRecord {
   }
   const rating = str("xmp:Rating");
   if (rating !== undefined && rating !== "") record.rating = Number(rating);
+  const rotation = Number(str("allod:rotation"));
+  if (rotation === 90 || rotation === 180 || rotation === 270) record.rotation = rotation;
   if (str("allod:archived") === "true") record.archived = true;
   if (str("allod:hidden") === "true") record.hidden = true;
   if (str("allod:mono") === "true") record.mono = true;

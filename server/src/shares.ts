@@ -254,7 +254,7 @@ export function shareRoutes(router: Router, ctx: Context, userOf: (req: Request)
   /** A file of the link: the shared file, one in the shared folder, or a photo of the album. */
   const fileOf = async (
     req: Request,
-  ): Promise<{ abs: string; name: string; key: string; cacheRoot: string }> => {
+  ): Promise<{ abs: string; name: string; key: string; cacheRoot: string; rotation?: number }> => {
     const { share, owner, lib } = await opened(req);
     const rel = req.query.get("path") ?? "";
     if (share.kind === "album") {
@@ -266,6 +266,7 @@ export function shareRoutes(router: Router, ctx: Context, userOf: (req: Request)
         name: basename(item.path),
         key: item.sha256,
         cacheRoot: photos.root,
+        ...(item.rotation ? { rotation: item.rotation } : {}),
       };
     }
     const { space } = await ctx.space(owner, lib.id);
@@ -303,6 +304,7 @@ export function shareRoutes(router: Router, ctx: Context, userOf: (req: Request)
       f.abs,
       f.key,
       req.query.get("size") === "l" ? "l" : "s",
+      f.rotation,
     );
     if (!thumb) throw new HttpError(404, "no preview for this file");
     await sendFile(req, thumb, { cache: "private, max-age=86400", type: "image/webp" });

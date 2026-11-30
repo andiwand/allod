@@ -15,7 +15,12 @@ export interface Row {
 }
 
 export function aspect(item: GalleryItem): number {
-  if (item.width && item.height) return Math.min(3, Math.max(0.4, item.width / item.height));
+  if (item.width && item.height) {
+    // Turned a quarter: it stands the other way.
+    const quarter = item.rotation === 90 || item.rotation === 270;
+    const ratio = quarter ? item.height / item.width : item.width / item.height;
+    return Math.min(3, Math.max(0.4, ratio));
+  }
   return item.kind === "video" ? 16 / 9 : 1;
 }
 

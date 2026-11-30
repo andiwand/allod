@@ -165,6 +165,9 @@ describe("capture time", () => {
       ["signal-2024-05-01-143012.jpg", "2024-05-01 14:30:12", true],
       ["2024-05-01 14.30.12.jpg", "2024-05-01 14:30:12", true],
       ["IMG-20240501-WA0003.jpg", "2024-05-01 12:00:00", false],
+      // When it was sent, not taken: its time, but only a date's worth.
+      ["WhatsApp Image 2025-02-07 at 20.14.55.jpeg", "2025-02-07 20:14:55", false],
+      ["00003IMG_00003_BURST20181018191011.jpg", "2018-10-18 19:10:11", true],
       ["IMG_1234.jpg", undefined],
     ];
     for (const [name, expected, hasTime] of cases) {
@@ -178,6 +181,9 @@ describe("capture time", () => {
 describe("origins", () => {
   it("tells own photos from received media", () => {
     expect(classifyOrigin({ originalName: "IMG-20240501-WA0003.jpg" })).toBe("messenger");
+    expect(classifyOrigin({ originalName: "WhatsApp Image 2025-02-07 at 20.14.55.jpeg" })).toBe(
+      "messenger",
+    );
     expect(classifyOrigin({ originalName: "x.jpg", folders: ["WhatsApp Images"] })).toBe(
       "messenger",
     );

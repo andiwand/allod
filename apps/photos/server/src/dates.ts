@@ -75,6 +75,15 @@ const NAME_DATE_TIME = [
   /(?<!\d)(?<y>(?:19|20)\d{2})(?<mo>\d{2})(?<d>\d{2})[_-](?<h>\d{2})(?<mi>\d{2})(?<s>\d{2})(?<ms>\d{3})?(?!\d)/,
   // Screenshot_2024-05-01-14-30-12, signal-2024-05-01-143012, 2024-05-01 14.30.12
   /(?<!\d)(?<y>(?:19|20)\d{2})-(?<mo>\d{2})-(?<d>\d{2})[ _T-](?<h>\d{2})[.:-]?(?<mi>\d{2})[.:-]?(?<s>\d{2})(?!\d)/,
+  // 00003IMG_00003_BURST20181018191011.jpg (bursts): the date and time run on.
+  /BURST(?<y>(?:19|20)\d{2})(?<mo>\d{2})(?<d>\d{2})(?<h>\d{2})(?<mi>\d{2})(?<s>\d{2})(?!\d)/,
+];
+/**
+ * Names that say when a picture was sent or saved, not taken: "WhatsApp Image 2025-02-07 at
+ * 20.14.55.jpeg" (WhatsApp on a computer). Their time is used, but only as a date's worth.
+ */
+const NAME_SENT = [
+  /WhatsApp (?:Image|Video) (?<y>(?:19|20)\d{2})-(?<mo>\d{2})-(?<d>\d{2}) at (?<h>\d{1,2})\.(?<mi>\d{2})\.(?<s>\d{2})/,
 ];
 const NAME_DATE_ONLY = [
   // IMG-20240501-WA0003.jpg (WhatsApp), Screenshot_20240501
@@ -83,6 +92,23 @@ const NAME_DATE_ONLY = [
 ];
 
 export function dateFromName(name: string, zone: string): NameDate | undefined {
+  for (const pattern of NAME_SENT) {
+    const g = pattern.exec(name)?.groups;
+    if (!g) continue;
+    const time = DateTime.fromObject(
+      {
+        year: Number(g.y),
+        month: Number(g.mo),
+        day: Number(g.d),
+        hour: Number(g.h),
+        minute: Number(g.mi),
+        second: Number(g.s),
+      },
+      { zone },
+    );
+    // When it was sent: a date at best for when it was taken.
+    if (time.isValid) return { time, hasTime: false };
+  }
   for (const pattern of NAME_DATE_TIME) {
     const g = pattern.exec(name)?.groups;
     if (!g) continue;

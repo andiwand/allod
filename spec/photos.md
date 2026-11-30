@@ -225,6 +225,7 @@ name) for the rest:
 | `allod:device`       | camera make and model |
 | `allod:origin`       | `camera`, `messenger`, `screenshot`, `download` or `unknown` |
 | `allod:albums`       | the albums the photo is in (paths below `albums/`) |
+| `allod:rotation`     | turned clockwise by the user: `90`, `180` or `270`, on top of the file's own orientation; the file isn't changed. Thumbnails and the viewer show it turned, a download is the original |
 | `allod:pair`         | base name shared with its Live Photo video, RAW or edit |
 | `allod:role`         | `original`, `edited`, `live-video`, `raw` |
 | `allod:provenance`   | list of (source id, id at the source, time of intake) |

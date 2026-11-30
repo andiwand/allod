@@ -32,6 +32,8 @@ export interface GalleryItem {
   stack?: string;
   /** How many versions its stack has (in gallery listings). */
   stackSize?: number;
+  /** Turned clockwise by the user (90, 180, 270); width and height are the file's own. */
+  rotation?: number;
 }
 
 /** A question for the user: two files that look like the same picture. */
@@ -60,7 +62,7 @@ export interface ItemQuery {
 }
 
 /** Bump when the tables change: the index is then dropped and rebuilt from the sidecars. */
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 /** Which file of a pair the gallery shows: the lowest rank in the pair. */
 const RANK: Record<Role, number> = { original: 0, edited: 1, raw: 2, "live-video": 3 };
@@ -124,6 +126,7 @@ interface ItemRow {
   scored: number;
   stack: string | null;
   stack_size?: number;
+  rotation: number;
 }
 
 function fromRow(r: ItemRow): GalleryItem {
@@ -150,6 +153,7 @@ function fromRow(r: ItemRow): GalleryItem {
   if (r.phash) item.phash = r.phash;
   if (r.stack) item.stack = r.stack;
   if (r.stack_size && r.stack_size > 1) item.stackSize = r.stack_size;
+  if (r.rotation) item.rotation = r.rotation;
   item.tags = JSON.parse(r.tags) as string[];
   item.asks = JSON.parse(r.asks) as string[];
   return item;
@@ -210,7 +214,8 @@ export class PhotoIndex {
         tags TEXT NOT NULL,
         asks TEXT NOT NULL,
         scored INTEGER NOT NULL,
-        stack TEXT
+        stack TEXT,
+        rotation INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS review (
         key TEXT PRIMARY KEY,
@@ -230,8 +235,8 @@ export class PhotoIndex {
     this.putItemStmt = db.prepare(
       `INSERT OR REPLACE INTO items
          (path, dir, sha256, taken, sort_ms, kind, area, origin, confidence, role, rank, pair, albums,
-          width, height, phash, tags, asks, scored, stack)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          width, height, phash, tags, asks, scored, stack, rotation)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
   }
 
@@ -281,6 +286,7 @@ export class PhotoIndex {
       JSON.stringify(openQuestions(record)),
       record.tagScores ? 1 : 0,
       record.stack ?? null,
+      record.rotation ?? 0,
     );
   }
 
@@ -504,7 +510,14 @@ export class PhotoIndex {
   summary(hideTags: string[] = []): {
     areas: Record<string, number>;
     years: { year: number; count: number }[];
-    albums: { name: string; count: number; cover: string; newest: number }[];
+    albums: {
+      name: string;
+      count: number;
+      cover: string;
+      newest: number;
+      /** The cover's rotation, for its thumbnail's address. */
+      coverRotation?: number;
+    }[];
     tags: { name: string; count: number }[];
     questions: number;
   } {
@@ -532,12 +545,13 @@ export class PhotoIndex {
       (
         this.db
           .prepare(
-            `SELECT j.value AS name, items.path AS cover, MAX(items.sort_ms)
+            `SELECT j.value AS name, items.path AS cover, items.rotation AS rotation,
+               MAX(items.sort_ms)
              FROM items, json_each(items.albums) j WHERE items.kind = 'photo' AND ${PRIMARY}
              GROUP BY j.value`,
           )
-          .all() as { name: string; cover: string }[]
-      ).map((r) => [r.name, r.cover]),
+          .all() as { name: string; cover: string; rotation: number }[]
+      ).map((r) => [r.name, r]),
     );
     const tags = this.db
       .prepare(
@@ -552,7 +566,14 @@ export class PhotoIndex {
     return {
       areas: Object.fromEntries(areas.map((a) => [a.area, a.n])),
       years,
-      albums: albums.map((a) => ({ ...a, cover: covers.get(a.name) ?? "" })),
+      albums: albums.map((a) => {
+        const c = covers.get(a.name);
+        return {
+          ...a,
+          cover: c?.cover ?? "",
+          ...(c?.rotation ? { coverRotation: c.rotation } : {}),
+        };
+      }),
       tags,
       questions: asked.n + dupes.n,
     };

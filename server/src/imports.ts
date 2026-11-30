@@ -718,7 +718,14 @@ export const importKinds: ImportKind[] = [
             done,
             message: item.path.split("/").at(-1) ?? "",
           });
-          const preview = await thumbnail(photos.root, photos.resolve(item.path), item.sha256, "s");
+          // As the user turned it: a model sees people upright.
+          const preview = await thumbnail(
+            photos.root,
+            photos.resolve(item.path),
+            item.sha256,
+            "s",
+            item.rotation,
+          );
           // Files from before fingerprints existed get one from their preview; a photo no tool can
           // read gets an empty fingerprint and scores, so it isn't tried again and again.
           if (!item.phash) {

@@ -12,6 +12,7 @@ export interface OriginInput {
 
 const MESSENGER_NAME = [
   /^(IMG|VID|AUD|PTT|STK|DOC)-\d{8}-WA\d+/i, // WhatsApp
+  /^WhatsApp (Image|Video) \d{4}-\d{2}-\d{2} at /i, // WhatsApp on a computer
   /^signal-\d{4}-\d{2}-\d{2}/i, // Signal
   /^photo_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}/i, // Telegram Desktop
 ];

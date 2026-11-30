@@ -1117,6 +1117,47 @@ describe("tags and questions", () => {
   });
 });
 
+describe("turning photos", () => {
+  it("turns a photo, shows it turned, and keeps the file", async () => {
+    const { photos } = await libraries(admin);
+    const items = (await admin.call("GET", `/api/photos/${photos}/items?limit=50`)).data.items as {
+      path: string;
+      kind: string;
+    }[];
+    const photo = items.find(
+      (i) => i.kind === "photo" && i.path.startsWith("library/") && /\.jpe?g$/i.test(i.path),
+    );
+    if (!photo) throw new Error("no photo to turn");
+    const q = `path=${encodeURIComponent(photo.path)}`;
+    const before = await admin.call("GET", `/api/photos/${photos}/view?${q}`);
+    const turned = await admin.call("POST", `/api/photos/${photos}/rotate`, {
+      paths: [photo.path],
+      by: 90,
+    });
+    expect(turned.data).toEqual({ rotation: { [photo.path]: 90 } });
+    const item = (await admin.call("GET", `/api/photos/${photos}/item?${q}`)).data.item as {
+      rotation?: number;
+    };
+    expect(item.rotation).toBe(90);
+    // The viewer gets the turned preview; the original stays the original.
+    const view = await admin.call("GET", `/api/photos/${photos}/view?${q}`);
+    expect([view.status, view.headers.get("content-type"), view.data]).toEqual([
+      200,
+      "image/webp",
+      expect.anything(),
+    ]);
+    expect((await admin.call("GET", `/api/photos/${photos}/thumb?${q}&size=s&r=90`)).status).toBe(
+      200,
+    );
+    expect((await admin.call("GET", `/api/photos/${photos}/file?${q}`)).data).toEqual(before.data);
+    expect(
+      (await admin.call("POST", `/api/photos/${photos}/rotate`, { paths: [photo.path], by: 45 }))
+        .status,
+    ).toBe(400);
+    await admin.call("POST", `/api/photos/${photos}/rotate`, { paths: [photo.path], by: -90 });
+  });
+});
+
 describe("chats' pictures in Photos", () => {
   it("shows them tagged by app, out of the timeline until asked, gone with their message", async () => {
     const { photos, messages } = await libraries(anna);

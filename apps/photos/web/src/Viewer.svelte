@@ -29,6 +29,7 @@ let {
   onClose,
   onStacked = () => {},
   onTagged = () => {},
+  onRotated = () => {},
   onDeleted,
   onNeedMore,
 }: {
@@ -43,6 +44,8 @@ let {
   onStacked?: () => void;
   /** A tag was given or taken away: counts change. */
   onTagged?: () => void;
+  /** A photo was turned: album covers change. */
+  onRotated?: () => void;
   onDeleted: (paths: string[]) => void;
   onNeedMore: () => void;
 } = $props();
@@ -84,6 +87,38 @@ let tagError = $state("");
 
 /** Tags are the user's to change on a plain photo (an encrypted one keeps its own). */
 const tagsEditable = $derived(canWrite && !isEncryptedPath(item.path));
+
+/** Turning is for plain photos; the file stays as it is, the turn is kept in its details. */
+const rotatable = $derived(canWrite && shown.kind === "photo" && !isEncryptedPath(shown.path));
+let rotating = $state(false);
+async function rotate(by: 90 | -90) {
+  if (rotating) return;
+  const target = shown;
+  rotating = true;
+  try {
+    const r = await post<{ rotation: Record<string, number> }>(`/api/photos/${library}/rotate`, {
+      paths: [target.path],
+      by,
+    });
+    // Its pair turns with it; the gallery's and the stack's copies of each learn it.
+    for (const it of [...items, ...versions, ...(detail?.pair ?? [])]) {
+      const turned = r.rotation[it.path];
+      if (turned === undefined) continue;
+      if (turned) it.rotation = turned;
+      else delete it.rotation;
+    }
+    if (detail) {
+      const mine = r.rotation[target.path];
+      if (mine) detail.record.rotation = mine;
+      else delete detail.record.rotation;
+    }
+    onRotated();
+  } catch (e) {
+    error = (e as Error).message;
+  } finally {
+    rotating = false;
+  }
+}
 
 /** Gives the photo a tag or takes it away; one taken away isn't given again. */
 async function setTag(tag: string, fits: boolean) {
@@ -139,7 +174,7 @@ $effect(() => {
   // Warm the neighbours.
   for (const n of [index - 1, index + 1]) {
     const next = items[n];
-    if (next && next.kind === "photo") new Image().src = viewUrl(library, next.path);
+    if (next && next.kind === "photo") new Image().src = viewUrl(library, next.path, next.rotation);
   }
 });
 
@@ -172,6 +207,7 @@ function key(e: KeyboardEvent) {
   else if (e.key === "ArrowLeft") go(-1);
   else if (e.key === "Escape") onClose();
   else if (e.key === "i") info = !info;
+  else if (e.key === "r" && rotatable) rotate(e.shiftKey ? -90 : 90);
   else if ((e.key === "Delete" || e.key === "Backspace") && canWrite) {
     e.preventDefault();
     openDelete();
@@ -286,6 +322,11 @@ async function stackAction(action: "cover" | "unstack") {
       <a class="icon-btn" href={fileUrl(library, shown.path, true)} aria-label="Download the original" title="Download the original">
         <Icon name="download" />
       </a>
+      {#if rotatable}
+        <button class="icon-btn" onclick={() => rotate(90)} disabled={rotating} aria-label="Turn right (R)" title="Turn right (R; Shift+R turns left)">
+          <Icon name="rotate" />
+        </button>
+      {/if}
       <button class="icon-btn" class:on={info} aria-pressed={info} onclick={() => (info = !info)} aria-label="Info (i)" title="Info (i)">
         <Icon name="info" />
       </button>
@@ -304,12 +345,12 @@ async function stackAction(action: "cover" | "unstack") {
         <video src={fileUrl(library, live.path)} autoplay playsinline onended={() => (playingLive = false)}></video>
       {:else if shown.kind === "video"}
         <!-- svelte-ignore a11y_media_has_caption -->
-        <video src={fileUrl(library, shown.path)} poster={thumbUrl(library, shown.path, "l")} controls autoplay playsinline></video>
+        <video src={fileUrl(library, shown.path)} poster={thumbUrl(library, shown.path, "l", shown.rotation)} controls autoplay playsinline></video>
       {:else}
         <img
-          src={viewUrl(library, shown.path)}
+          src={viewUrl(library, shown.path, shown.rotation)}
           alt=""
-          style:background-image="url({thumbUrl(library, shown.path)})"
+          style:background-image="url({thumbUrl(library, shown.path, "s", shown.rotation)})"
         />
       {/if}
     {/key}
@@ -317,7 +358,7 @@ async function stackAction(action: "cover" | "unstack") {
       <div class="versions" role="group" aria-label="Versions" onpointerdown={(e) => e.stopPropagation()}>
         {#each versions as v, n (v.path)}
           <button class:on={v.path === shown.path} onclick={() => (version = v.path === item.path ? undefined : v.path)} aria-label="Version {n + 1}" title={n === 0 ? "Shown in the gallery" : `Version ${n + 1}`}>
-            <img src={thumbUrl(library, v.path)} alt="" />
+            <img src={thumbUrl(library, v.path, "s", v.rotation)} alt="" />
           </button>
         {/each}
         {#if canWrite}

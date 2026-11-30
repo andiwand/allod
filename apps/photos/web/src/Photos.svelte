@@ -113,7 +113,7 @@ async function setDate() {
   try {
     await post(`/api/photos/${library.id}/date`, {
       // Encrypted photos keep their dates in their encrypted details: not changed here.
-      paths: chosen.filter((p) => !isEncryptedPath(p)),
+      paths: datable,
       local: at ? `${day}T${at}` : day,
     });
     dating = false;
@@ -132,6 +132,23 @@ let tagError = $state("");
 let tagBusy = $state(false);
 /** Encrypted photos keep their tags in their encrypted details: not changed here. */
 const plainChosen = $derived(chosen.filter((p) => !isEncryptedPath(p)));
+/** Encrypted photos keep their dates in their encrypted details: not changed here. */
+const datable = $derived(chosen.filter((p) => !isEncryptedPath(p)));
+/** Plain photos turn (videos don't). */
+const turnable = $derived(plainChosen);
+let turning = $state(false);
+async function rotateChosen() {
+  turning = true;
+  try {
+    await post(`/api/photos/${library.id}/rotate`, { paths: turnable, by: 90 });
+    galleryKey++;
+    await refresh();
+  } catch (e) {
+    error = (e as Error).message;
+  } finally {
+    turning = false;
+  }
+}
 /** A chat's pictures stay the chat's: they aren't encrypted here, and deleting only hides them. */
 const isChats = (p: string) => p.startsWith("linked/");
 const encryptable = $derived(plainChosen.filter((p) => !isChats(p)));
@@ -614,7 +631,7 @@ let linkingAlbum = $state(false);
       {#each summary?.albums ?? [] as a (a.name)}
         <button class="album" onclick={() => navigate(`${base}/album/${encodeURIComponent(a.name)}`)}>
           <span class="cover">
-            {#if a.cover}<img src={thumbUrl(library.id, a.cover)} alt="" loading="lazy" />{/if}
+            {#if a.cover}<img src={thumbUrl(library.id, a.cover, "s", a.coverRotation)} alt="" loading="lazy" />{/if}
           </span>
           <strong title={a.title ?? a.name}>{a.title ?? a.name.split("/").at(-1)}</strong>
           <small>{plural(a.count, "item")}</small>
@@ -662,9 +679,8 @@ let linkingAlbum = $state(false);
         <button class="btn quiet small" onclick={() => (chosen = chosen.length === shown.length ? [] : [...shown])}>{chosen.length === shown.length && shown.length ? "None" : "All"}</button>
         <span class="grow"></span>
         {#if canWrite}
-          {#if view === "undated"}
-            <button class="btn small" disabled={chosen.length === 0} onclick={() => { dateError = ""; dating = true; }}><Icon name="undated" size={16} /> Set the date…</button>
-          {/if}
+          <button class={view === "undated" ? "btn small" : "btn ghost small"} disabled={!datable.length} onclick={() => { dateError = ""; dating = true; }}><Icon name="undated" size={16} /> Set the date…</button>
+          <button class="btn ghost small" disabled={!turnable.length || turning} onclick={rotateChosen} title="Turn right"><Icon name="rotate" size={16} /> Turn</button>
           {#if view === "tag" && tag}
             <button class="btn ghost small" disabled={!plainChosen.length || tagBusy} onclick={() => tagChosen(tag, false)} title="These aren't {tagName(tag)}: the tag goes, and isn't given again"><Icon name="close" size={16} /> Not {tagName(tag)}</button>
           {/if}
@@ -761,7 +777,7 @@ let linkingAlbum = $state(false);
 
 <Dialog bind:open={dating} title="When were they taken?" width={420}>
   <form id="date-form" class="dateform" onsubmit={(e) => { e.preventDefault(); setDate(); }}>
-    <p class="muted">{chosen.length === 1 ? "It gets" : `${plural(chosen.length, "photo")} get`} this date and join your timeline. The date is written into the photo's details, marked as yours.</p>
+    <p class="muted">{datable.length === 1 ? "It gets" : `${plural(datable.length, "photo")} get`} this date{view === "undated" ? " and join your timeline" : ""}. The date is written into the photo's details, marked as yours.</p>
     <label class="field"><span>Day</span><input class="input" type="date" bind:value={day} required max={new Date().toISOString().slice(0, 10)} /></label>
     <label class="field"><span>Time (if you know it)</span><input class="input" type="time" bind:value={at} /></label>
     {#if dateError}<p class="error-box">{dateError}</p>{/if}

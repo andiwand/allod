@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Photos: turn photos.** In the viewer (the turn button, or R; Shift+R turns left) or for
+  chosen photos ("Turn"). The turn is kept in the photo's details; the file stays as it is, and
+  a download is the original.
+- **Photos: set the date of any chosen photos,** not only undated ones: for old pictures that
+  came through WhatsApp and carry only the day they were sent.
+- Photos: dates from more file names: bursts (`…BURST20181018191011.jpg`) and WhatsApp on a
+  computer ("WhatsApp Image 2025-02-07 at 20.14.55", the day it was sent, and counted as from a
+  messenger).
+
 ## 0.14.0 — 2026-11-30
 
 - **Photos shows your chats' pictures.** The pictures and videos of your WhatsApp, Telegram,

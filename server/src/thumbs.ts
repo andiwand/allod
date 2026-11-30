@@ -67,8 +67,12 @@ export function thumbnail(
   file: string,
   sha256: string,
   size: ThumbSize,
+  /** Turned clockwise by the user (90, 180, 270), on top of the file's own orientation. */
+  rotation = 0,
 ): Promise<string | undefined> {
-  const target = join(libraryRoot, ".allod", "thumbs", size, sha256.slice(0, 2), `${sha256}.webp`);
+  const turn = [90, 180, 270].includes(rotation) ? rotation : 0;
+  const name = `${sha256}${turn ? `-r${turn}` : ""}.webp`;
+  const target = join(libraryRoot, ".allod", "thumbs", size, sha256.slice(0, 2), name);
   if (failed.has(target)) return Promise.resolve(undefined);
   const existing = inflight.get(target);
   if (existing) return existing;
@@ -77,7 +81,7 @@ export function thumbnail(
       await stat(target);
       return target;
     } catch {}
-    const made = await limited(() => make(file, target, size));
+    const made = await limited(() => make(file, target, size, turn));
     if (!made) failed.add(target);
     return made;
   })().finally(() => inflight.delete(target));
@@ -85,16 +89,25 @@ export function thumbnail(
   return promise;
 }
 
-async function make(file: string, target: string, size: ThumbSize): Promise<string | undefined> {
+async function make(
+  file: string,
+  target: string,
+  size: ThumbSize,
+  turn = 0,
+): Promise<string | undefined> {
   await mkdir(dirname(target), { recursive: true });
   const tmp = join(tmpdir(), `allod-${randomUUID()}`);
   try {
     const source = VIDEO.test(file) ? await videoFrame(file, tmp) : await readable(file, tmp);
     if (!source) return undefined;
     const out = `${target}.${randomUUID()}.tmp`;
-    await sharp(source, { failOn: "none" })
+    // Upright by the file's own orientation first, then as the user turned it.
+    const upright = await sharp(source, { failOn: "none" })
       .rotate()
       .resize(EDGE[size], EDGE[size], { fit: "inside", withoutEnlargement: true })
+      .toBuffer();
+    await sharp(upright)
+      .rotate(turn)
       .webp({ quality: size === "s" ? 72 : 82 })
       .toFile(out);
     await rename(out, target);

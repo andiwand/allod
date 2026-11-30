@@ -22,13 +22,22 @@ export interface GalleryItem {
   stackSize?: number;
   /** Encrypted (its path is "encrypted/<id>"): shown only while unlocked, opened on the device. */
   encrypted?: boolean;
+  /** Turned clockwise by the user (90, 180, 270); width and height are the file's own. */
+  rotation?: number;
 }
 
 export interface Summary {
   areas: Record<string, number>;
   years: { year: number; count: number }[];
   /** `title`: a name given in the app (the folder keeps its own). */
-  albums: { name: string; title?: string; count: number; cover: string; newest: number }[];
+  albums: {
+    name: string;
+    title?: string;
+    count: number;
+    cover: string;
+    newest: number;
+    coverRotation?: number;
+  }[];
   tags: { name: string; count: number }[];
   /** A folder of the user's read in place: nothing in it renamed or moved. */
   inPlace?: { folder: string; imports: string; write: boolean };
@@ -96,6 +105,8 @@ export interface Questions {
 }
 
 export interface PhotoRecord {
+  /** Turned clockwise by the user (90, 180, 270). */
+  rotation?: number;
   sha256: string;
   originalName: string;
   taken?: string;
@@ -121,14 +132,16 @@ export interface PhotoRecord {
 }
 
 // Encrypted photos ("encrypted/<id>") are decrypted on the device: see encrypted.svelte.ts.
-export const thumbUrl = (lib: number, path: string, size: "s" | "l" = "s") =>
+/** The rotation in an address: a picture turned anew is fetched anew, not taken from the cache. */
+const turned = (rotation?: number) => (rotation ? `&r=${rotation}` : "");
+export const thumbUrl = (lib: number, path: string, size: "s" | "l" = "s", rotation?: number) =>
   isEncryptedPath(path)
     ? encryptedThumbUrl(lib, path, size)
-    : `/api/photos/${lib}/thumb?size=${size}&path=${encodeURIComponent(path)}`;
-export const viewUrl = (lib: number, path: string) =>
+    : `/api/photos/${lib}/thumb?size=${size}&path=${encodeURIComponent(path)}${turned(rotation)}`;
+export const viewUrl = (lib: number, path: string, rotation?: number) =>
   isEncryptedPath(path)
     ? encryptedThumbUrl(lib, path, "l")
-    : `/api/photos/${lib}/view?path=${encodeURIComponent(path)}`;
+    : `/api/photos/${lib}/view?path=${encodeURIComponent(path)}${turned(rotation)}`;
 export const fileUrl = (lib: number, path: string, download = false) =>
   isEncryptedPath(path)
     ? encryptedFileUrl(lib, path, download)
