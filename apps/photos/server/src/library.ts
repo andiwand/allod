@@ -968,8 +968,13 @@ export class PhotoLibrary {
         status: "worse",
       };
     }
-    // The same picture with its details rewritten (Google Photos does): the one here stays.
+    // The same picture with its details rewritten (Google Photos does): the one here stays,
+    // unless that is a chat's copy (the library keeps its own).
     if (await samePicture(this.resolve(path), this.resolve(other.path))) {
+      if (inLinked(other.path)) {
+        await this.supersede(other.path, path);
+        return result("added", path, await this.readSidecar(path));
+      }
       await this.supersede(path, other.path);
       return result("duplicate", other.path, await this.readSidecar(other.path));
     }
@@ -1169,7 +1174,7 @@ export class PhotoLibrary {
         }
         // The same picture with its details rewritten: the one here first stays, no question.
         if (await samePicture(this.resolve(a.path), this.resolve(b.path))) {
-          const [keep, drop] = (await this.cameFirst(a, b)) ? [a, b] : [b, a];
+          const [keep, drop] = (await this.keeperFirst(a, b)) ? [a, b] : [b, a];
           await this.supersede(drop.path, keep.path);
           this.index.dropQuestion(questionKey(a.sha256, b.sha256));
           if (drop === a) break;
@@ -1187,8 +1192,12 @@ export class PhotoLibrary {
     return asked;
   }
 
-  /** True if `a` came into the library before `b` (by when each was first imported). */
-  private async cameFirst(a: GalleryItem, b: GalleryItem): Promise<boolean> {
+  /**
+   * True if `a` is the copy to keep over `b`: the library's own over a chat's (the chat's is only
+   * hidden), else the one that came into the library first.
+   */
+  private async keeperFirst(a: GalleryItem, b: GalleryItem): Promise<boolean> {
+    if (inLinked(a.path) !== inLinked(b.path)) return inLinked(b.path);
     const at = async (i: GalleryItem) =>
       (await this.readSidecar(i.path).catch(() => undefined))?.provenance[0]?.at ?? "";
     const [ta, tb] = [await at(a), await at(b)];

@@ -203,11 +203,13 @@ const go = (step: number) => {
 
 function key(e: KeyboardEvent) {
   if (confirmDelete || e.metaKey || e.ctrlKey || e.altKey) return;
+  // Typing or choosing in a field (the tag menu) isn't a shortcut.
+  if ((e.target as Element | null)?.closest?.("input, select, textarea")) return;
   if (e.key === "ArrowRight") go(1);
   else if (e.key === "ArrowLeft") go(-1);
   else if (e.key === "Escape") onClose();
   else if (e.key === "i") info = !info;
-  else if (e.key === "r" && rotatable) rotate(e.shiftKey ? -90 : 90);
+  else if (e.key.toLowerCase() === "r" && rotatable) rotate(e.shiftKey ? -90 : 90);
   else if ((e.key === "Delete" || e.key === "Backspace") && canWrite) {
     e.preventDefault();
     openDelete();

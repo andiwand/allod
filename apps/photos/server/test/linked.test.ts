@@ -2,7 +2,7 @@
 // nothing written there; dated by when they were sent; out of the timeline by their tag; a
 // picture the library has already is shown once; one deleted here stays out.
 
-import { copyFile, mkdir, mkdtemp, readdir, readFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -155,4 +155,45 @@ it("keeps its own copy of a picture imported after a chat had it, and drops the 
   expect(await library.rebuildIndex()).toBe(2);
   const all = [...library.items({ tag: "whatsapp" }), ...library.items({ area: "received" })];
   expect(all.filter((i) => i.sha256 === library.item(r?.path as string)?.sha256)).toHaveLength(1);
+});
+
+it("keeps its own copy over a chat's when only the details differ", async () => {
+  // A chat's picture with a camera date, and the same picture from elsewhere, details rewritten.
+  const { ExifTool } = await import("exiftool-vendored");
+  const exiftool = new ExifTool();
+  const chat = join(chats, FILES[0]?.rel as string);
+  // A picture with something in it (a flat one has no fingerprint to compare).
+  await sharp({
+    create: {
+      width: 120,
+      height: 80,
+      channels: 3,
+      background: "#000",
+      noise: { type: "gaussian", mean: 128, sigma: 60 },
+    },
+  })
+    .jpeg()
+    .toFile(chat);
+  await exiftool.write(chat, { DateTimeOriginal: "2024:04:30 10:00:00" } as never, {
+    writeArgs: ["-overwrite_original"],
+  });
+  await exiftool.end();
+  await library.scanLinked("messages-1", FILES);
+  const linked = `linked/messages-1/${FILES[0]?.rel}`;
+  expect(library.item(linked)).toBeDefined();
+  const bytes = await readFile(chat);
+  const comment = Buffer.from([0xff, 0xfe, 0x00, 0x06, ...Buffer.from("Gpho")]);
+  const rewritten = Buffer.concat([bytes.subarray(0, 2), comment, bytes.subarray(2)]);
+  await writeFile(join(work, "rewritten.jpg"), rewritten);
+  const file = await library.stage(Readable.from([rewritten]));
+  const [r] = await library.ingest(
+    { members: [{ role: "original", file, hints: { originalName: "DSC_0001.jpg" } }] },
+    "phone",
+  );
+  expect(r?.status).toBe("added");
+  expect(r?.path?.startsWith("library/")).toBe(true);
+  expect(library.item(linked)).toBeUndefined();
+  expect(library.item(r?.path as string)).toBeDefined();
+  // The chat keeps its file.
+  expect(await readFile(chat)).toEqual(bytes);
 });

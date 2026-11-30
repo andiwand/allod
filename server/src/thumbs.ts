@@ -101,15 +101,18 @@ async function make(
     const source = VIDEO.test(file) ? await videoFrame(file, tmp) : await readable(file, tmp);
     if (!source) return undefined;
     const out = `${target}.${randomUUID()}.tmp`;
-    // Upright by the file's own orientation first, then as the user turned it.
-    const upright = await sharp(source, { failOn: "none" })
+    const scaled = sharp(source, { failOn: "none" })
       .rotate()
-      .resize(EDGE[size], EDGE[size], { fit: "inside", withoutEnlargement: true })
-      .toBuffer();
-    await sharp(upright)
-      .rotate(turn)
-      .webp({ quality: size === "s" ? 72 : 82 })
-      .toFile(out);
+      .resize(EDGE[size], EDGE[size], { fit: "inside", withoutEnlargement: true });
+    // Upright by the file's own orientation first, then as the user turned it: the step between
+    // stays raw pixels, so the picture is compressed once.
+    const upright = turn
+      ? await scaled
+          .raw()
+          .toBuffer({ resolveWithObject: true })
+          .then(({ data, info }) => sharp(data, { raw: info }).rotate(turn))
+      : scaled;
+    await upright.webp({ quality: size === "s" ? 72 : 82 }).toFile(out);
     await rename(out, target);
     return target;
   } catch {
