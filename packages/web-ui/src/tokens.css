@@ -349,6 +349,25 @@ code,
   background: var(--accent);
   transition: width 0.4s var(--ease);
 }
+/* How far isn't known: a piece moves along, so it doesn't look stuck. */
+.bar.moving > i {
+  width: 30% !important;
+  animation: bar-moving 1.4s var(--ease) infinite;
+}
+@keyframes bar-moving {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bar.moving > i {
+    animation: none;
+    opacity: 0.5;
+  }
+}
 
 /* Tabs as pills */
 .tabs {

@@ -312,6 +312,20 @@ export class PhotoIndex {
    * Photos a model hasn't looked at yet: no scores, no fingerprint, or (with `model`) no vector
    * of that model. Newest first.
    */
+  /** How many photos `unscored` has to give, all told. */
+  unscoredCount(model?: string): number {
+    const noVector = model
+      ? "OR NOT EXISTS (SELECT 1 FROM vectors v WHERE v.sha256 = items.sha256 AND v.model = ?)"
+      : "";
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM items WHERE kind = 'photo' AND (scored = 0 OR phash IS NULL ${noVector})
+         AND ${PRIMARY}`,
+      )
+      .get(...(model ? [model] : [])) as { n: number };
+    return row.n;
+  }
+
   unscored(limit: number, model?: string): GalleryItem[] {
     const noVector = model
       ? "OR NOT EXISTS (SELECT 1 FROM vectors v WHERE v.sha256 = items.sha256 AND v.model = ?)"

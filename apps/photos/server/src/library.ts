@@ -1116,6 +1116,11 @@ export class PhotoLibrary {
   }
 
   /** Photos a model hasn't looked at yet (no scores, no fingerprint, no vector of `model`). */
+  /** How many photos are still to look at. */
+  unscoredCount(model?: string): number {
+    return this.index.unscoredCount(model);
+  }
+
   unscored(limit = 500, model?: string): GalleryItem[] {
     return this.index.unscored(limit, model);
   }

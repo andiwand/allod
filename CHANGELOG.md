@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **"Looking at photos" shows how far it is.** It counts the photos to look at first; a job
+  that can't tell how far it is shows a moving bar instead of one that stands still.
+
 ## 0.15.0 — 2026-11-30
 
 - **Photos: the same photo from Google Photos and from elsewhere is kept once.** Google gives

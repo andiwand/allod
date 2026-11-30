@@ -976,7 +976,7 @@ function onDrop(e: DragEvent) {
     </div>
     <small class="inputs">{j.inputs.slice(0, 5).join(", ")}{j.inputs.length > 5 ? ` and ${count(j.inputs.length - 5)} more` : ""}</small>
     {#if j.status === "running" || j.status === "queued"}
-      <div class="bar"><i style:width="{pc ?? 4}%"></i></div>
+      <div class="bar" class:moving={j.status === "running" && pc === null}><i style:width="{pc ?? 0}%"></i></div>
       <small class="muted">{j.progress?.phase ?? "Waiting"}{pc !== null ? ` · ${pc}%` : ""}{j.progress?.message ? ` · ${j.progress.message}` : ""}</small>
     {:else if j.status === "done" && j.summary}
       <p class="facts">{facts(j.summary).join(" · ") || "Nothing new"}</p>

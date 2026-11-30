@@ -709,6 +709,8 @@ export const importKinds: ImportKind[] = [
       const photos = library as PhotoLibrary;
       let done = 0;
       let tagged = 0;
+      // How many there are to look at, for the progress (one no tool can read still counts once).
+      const total = photos.unscoredCount(vision.model);
       for (;;) {
         const batch = photos.unscored(100, vision.model);
         if (batch.length === 0) break;
@@ -716,6 +718,7 @@ export const importKinds: ImportKind[] = [
           onProgress({
             phase: "Looking at photos",
             done,
+            total: Math.max(total, done + 1),
             message: item.path.split("/").at(-1) ?? "",
           });
           // As the user turned it: a model sees people upright.
