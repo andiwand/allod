@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Faster uploads over a VPN or a long way.** A file now goes up in up to four pieces at once
+  (over all files being uploaded), each over its own connection, and the server takes them in
+  any order: one connection through a VPN often gets only a few MB/s, however fast the line is.
+  A piece that breaks off is sent again on its own. Over HTTP/2 the pieces share one connection
+  again: the README says how to set up the proxy.
+- **Import: the speed on a line of its own.** The note below it no longer moves as the speed and
+  the time left change.
+
 ## 0.13.1 — 2026-11-30
 
 - **Review and fixes:** a Takeout part with Google Photos and Contacts or Drive no longer puts

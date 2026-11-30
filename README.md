@@ -44,7 +44,11 @@ docker compose logs allod | grep code      # the setup code for the first admin
   rsync `-H`, restic, Borg and Time Machine do.
 - Set `TZ` before the first import (times in exports that carry no zone).
 - **HTTPS:** put it behind a reverse proxy (Caddy: `example.org { reverse_proxy localhost:8080 }`)
-  and set `ALLOD_TRUST_PROXY: "1"`. Allow large bodies (uploads come in 8 MB pieces).
+  and set `ALLOD_TRUST_PROXY: "1"`. Allow large bodies (uploads come in 8 MB pieces, up to four
+  at once). Over a VPN, serve Allod over HTTP/1.1, not HTTP/2: then each piece gets a connection
+  of its own, where over HTTP/2 they share one and one connection is often slow. With nginx and
+  `proxy_request_buffering off`, also raise `client_body_buffer_size` (e.g. `1m`): the 16k default
+  holds an upload to 16k per round trip.
 - **Existing photo folders:** mount them, then Admin → Libraries → "An existing photo folder".
   Nothing in them is renamed or moved.
 - **File ownership** of mounted folders: run as one user (`PUID`/`PGID`), as root (new files take

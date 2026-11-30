@@ -72,6 +72,7 @@ import {
   type User,
   uploadComplete,
   verifyPassword,
+  withPiece,
 } from "./state.ts";
 import { BROWSER_IMAGE, previewTools, thumbnail } from "./thumbs.ts";
 import { diskSpace } from "./usage.ts";
@@ -79,6 +80,8 @@ import { offerZip, uniqueNames, type ZipEntry, zipName, zipRoutes } from "./zip.
 
 export const SESSION_COOKIE = "allod_session";
 const MAX_CHUNK = 64 * 1024 * 1024;
+/** How far past the contiguous start pieces may arrive (the browser sends a few at once). */
+const UPLOAD_AHEAD = 256 * 1024 * 1024;
 const QUIET = 15 * 60_000;
 
 interface Auth {
@@ -149,8 +152,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   const clientAddress = (req: Request) => clientAddressOf(req, ctx.trustProxy);
   const router = new Router();
   const guard = new LoginGuard();
-  /** Uploads with a chunk on its way: one at a time each. */
-  const writing = new Set<string>();
+  /** The pieces on their way, by upload: a piece already being written isn't taken twice. */
+  const writing = new Map<string, [number, number][]>();
   const auth = new WeakMap<Request, Auth>();
 
   const userOf = (req: Request): User => {
@@ -1422,12 +1425,23 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       throw new HttpError(400, "range doesn't fit the upload");
     }
     if (end - start + 1 > MAX_CHUNK) throw new HttpError(413, "chunk too large");
-    if (start !== upload.received) {
+    const stop = end + 1;
+    if (start < upload.received) {
       // The client lost track (a retry after a dropped connection): tell it where to go on.
       throw new HttpError(409, `expected offset ${upload.received}`);
     }
-    if (writing.has(upload.id)) throw new HttpError(409, "a chunk is being written already");
-    writing.add(upload.id);
+    // Arrived already (a retry whose answer got lost): nothing to write.
+    if (upload.ahead.some(([a, b]) => a <= start && stop <= b))
+      return { upload: uploadView(upload) };
+    if (start > upload.received + UPLOAD_AHEAD) {
+      throw new HttpError(409, `too far ahead: expected offset ${upload.received}`);
+    }
+    const busy = writing.get(upload.id) ?? [];
+    if (busy.some(([a, b]) => start < b && a < stop)) {
+      throw new HttpError(409, "this piece is being written already");
+    }
+    const piece: [number, number] = [start, stop];
+    writing.set(upload.id, [...busy, piece]);
     try {
       const length = end - start + 1;
       let written = 0;
@@ -1438,23 +1452,30 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
           yield chunk;
         }
       };
-      // Only complete chunks count: cut off what a broken one left behind.
-      if (start > 0) await truncate(upload.path, start);
-      await pipeline(
-        req.raw,
-        counter,
-        createWriteStream(upload.path, { flags: start === 0 ? "w" : "a" }),
-      );
-      if (written !== length) throw new HttpError(400, "the chunk was cut short; send it again");
-      ctx.state.setUploadReceived(upload.id, end + 1);
-      // The file's own date from the browser: a hint for photos that carry none.
-      const modified = Number(req.raw.headers["x-allod-modified"]);
-      if (end + 1 === upload.size && Number.isFinite(modified) && modified > 0) {
-        const at = new Date(modified);
-        await utimes(upload.path, at, at).catch(() => {});
+      // Pieces come in any order, each written at its place; only complete ones count, so what a
+      // broken one left behind is written over when it comes again.
+      await (await open(upload.path, "a")).close();
+      await pipeline(req.raw, counter, createWriteStream(upload.path, { flags: "r+", start }));
+      if (written !== length) throw new HttpError(400, "the piece was cut short; send it again");
+      // Read again: other pieces may have arrived meanwhile (nothing awaits from here on).
+      const now = ctx.state.upload(upload.id);
+      if (!now) throw new HttpError(404, "no such upload");
+      const next = withPiece(now.received, now.ahead, start, stop);
+      ctx.state.setUploadReceived(upload.id, next.received, next.ahead);
+      if (next.received >= upload.size) {
+        // Whatever an earlier try left past the end goes.
+        await truncate(upload.path, upload.size);
+        // The file's own date from the browser: a hint for photos that carry none.
+        const modified = Number(req.raw.headers["x-allod-modified"]);
+        if (Number.isFinite(modified) && modified > 0) {
+          const at = new Date(modified);
+          await utimes(upload.path, at, at).catch(() => {});
+        }
       }
     } finally {
-      writing.delete(upload.id);
+      const left = (writing.get(upload.id) ?? []).filter((p) => p !== piece);
+      if (left.length) writing.set(upload.id, left);
+      else writing.delete(upload.id);
       ctx.usage.invalidate(`user:${user.id}`);
     }
     return { upload: uploadView(ctx.state.upload(upload.id) as Upload) };

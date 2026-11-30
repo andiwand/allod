@@ -76,6 +76,11 @@ export interface Upload {
   name: string;
   size: number;
   received: number;
+  /**
+   * Pieces past `received` that have arrived already (start, end exclusive), sorted: the browser
+   * sends a few pieces at once, and they finish in any order.
+   */
+  ahead: [number, number][];
   path: string;
   createdAt: string;
   /** Fetched by the server from this link, not sent by the browser. */
@@ -96,6 +101,29 @@ export interface Upload {
  */
 export const uploadComplete = (u: Upload): boolean =>
   u.size > 0 && u.received >= u.size && !u.error;
+
+/**
+ * Where an upload stands once the piece `start`..`end` (exclusive) has arrived: `received` moves
+ * on over every piece that now joins up with it; the others wait in `ahead`, merged and sorted.
+ */
+export function withPiece(
+  received: number,
+  ahead: [number, number][],
+  start: number,
+  end: number,
+): { received: number; ahead: [number, number][] } {
+  const pieces = [...ahead, [start, end] as [number, number]].sort((a, b) => a[0] - b[0]);
+  const merged: [number, number][] = [];
+  for (const [a, b] of pieces) {
+    const last = merged.at(-1);
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else merged.push([a, b]);
+  }
+  while (merged[0] && merged[0][0] <= received) {
+    received = Math.max(received, (merged.shift() as [number, number])[1]);
+  }
+  return { received, ahead: merged };
+}
 
 export interface AppPassword {
   id: number;
@@ -230,6 +258,7 @@ interface UploadRow {
   name: string;
   size: number;
   received: number;
+  ahead: string | null;
   path: string;
   created_at: string;
   url: string | null;
@@ -246,6 +275,7 @@ function upload(r: UploadRow): Upload {
     name: r.name,
     size: r.size,
     received: r.received,
+    ahead: r.ahead ? (JSON.parse(r.ahead) as [number, number][]) : [],
     path: r.path,
     createdAt: r.created_at,
     url: r.url,
@@ -395,6 +425,7 @@ export class State {
     if (!has("uploads", "url")) this.db.exec("ALTER TABLE uploads ADD COLUMN url TEXT");
     if (!has("uploads", "error")) this.db.exec("ALTER TABLE uploads ADD COLUMN error TEXT");
     if (!has("uploads", "paused")) this.db.exec("ALTER TABLE uploads ADD COLUMN paused INTEGER");
+    if (!has("uploads", "ahead")) this.db.exec("ALTER TABLE uploads ADD COLUMN ahead TEXT");
     if (!has("uploads", "done_at")) this.db.exec("ALTER TABLE uploads ADD COLUMN done_at TEXT");
     if (!has("uploads", "expires_at"))
       this.db.exec("ALTER TABLE uploads ADD COLUMN expires_at TEXT");
@@ -638,7 +669,7 @@ export class State {
   createUpload(
     input: Omit<
       Upload,
-      "received" | "createdAt" | "url" | "error" | "paused" | "doneAt" | "expiresAt"
+      "received" | "ahead" | "createdAt" | "url" | "error" | "paused" | "doneAt" | "expiresAt"
     > & { url?: string },
   ): Upload {
     this.db
@@ -664,8 +695,10 @@ export class State {
     ).map(upload);
   }
 
-  setUploadReceived(id: string, received: number): void {
-    this.db.prepare("UPDATE uploads SET received = ? WHERE id = ?").run(received, id);
+  setUploadReceived(id: string, received: number, ahead: [number, number][] = []): void {
+    this.db
+      .prepare("UPDATE uploads SET received = ?, ahead = ? WHERE id = ?")
+      .run(received, ahead.length ? JSON.stringify(ahead) : null, id);
   }
 
   /** Links: their name and size once known, how far they came, why they stopped. */

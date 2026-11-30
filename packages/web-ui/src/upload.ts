@@ -1,5 +1,5 @@
-// Uploads in chunks, resuming where the server says it is (after a dropped connection or a
-// reload with the same file chosen again).
+// Uploads in pieces, a few at once, resuming where the server says it is (after a dropped
+// connection or a reload with the same file chosen again).
 
 import { ApiError, api, post } from "./api.ts";
 
@@ -22,6 +22,8 @@ export interface UploadInfo {
   /** For a link of unknown size: 0 until it is all there. */
   size: number;
   received: number;
+  /** Pieces past `received` there already (start, end exclusive): they arrive in any order. */
+  ahead?: [number, number][];
   /** Fetched by the server from this link. */
   url?: string | null;
   /** Why fetching the link stopped. */
@@ -49,63 +51,202 @@ export async function createUpload(file: UploadSource, folder = ""): Promise<Upl
   ).upload;
 }
 
-/** Sends the rest of `file` to the upload `info`, from where the server is. */
+type Piece = [number, number];
+
+/**
+ * Pieces on their way at once, over all uploads of the page. Each goes over a connection of its
+ * own (over a VPN one connection is slow however fast the line is), and browsers open six to a
+ * site: two stay for the rest of the page.
+ */
+const SLOTS = 4;
+/** How far past the contiguous start pieces go (the server takes up to 256 MiB). */
+const AHEAD = 128 * 1024 * 1024;
+
+let free = SLOTS;
+const queue: (() => void)[] = [];
+
+/** Waits for a free slot; the function it gives frees it again. */
+async function slot(): Promise<() => void> {
+  if (free > 0) free--;
+  else await new Promise<void>((resolve) => queue.push(resolve));
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = queue.shift();
+    if (next) next();
+    else free++;
+  };
+}
+
+/** `received` and the pieces past it, with `more` added: what joins up moves `received` on. */
+export function joinPieces(
+  received: number,
+  ahead: readonly Piece[],
+  more: readonly Piece[],
+): { received: number; ahead: Piece[] } {
+  const pieces = [...ahead, ...more].map((p): Piece => [p[0], p[1]]).sort((a, b) => a[0] - b[0]);
+  const merged: Piece[] = [];
+  for (const [a, b] of pieces) {
+    const last = merged.at(-1);
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else merged.push([a, b]);
+  }
+  while (merged[0] && merged[0][0] <= received) {
+    received = Math.max(received, (merged.shift() as Piece)[1]);
+  }
+  return { received, ahead: merged };
+}
+
+const sleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
+
+/**
+ * Sends the rest of `file` to the upload `info`, from where the server is: a few pieces at once,
+ * each tried again on its own after a dropped connection. `onProgress` gets the bytes there.
+ */
 export async function upload(
   file: UploadSource,
   info: UploadInfo,
   onProgress: (received: number) => void,
   signal?: AbortSignal,
 ): Promise<UploadInfo> {
-  let current = info;
-  let offset = info.received;
-  let failures = 0;
-  while (offset < file.size) {
-    if (signal?.aborted) throw new DOMException("cancelled", "AbortError");
-    const end = Math.min(offset + CHUNK, file.size) - 1;
-    try {
-      const res = await api<{ upload: UploadInfo }>(
-        "PUT",
-        `/api/uploads/${encodeURIComponent(current.id)}`,
-        undefined,
-        {
-          headers: {
-            "content-range": `bytes ${offset}-${end}/${file.size}`,
-            // The file's own date: a hint for photos that carry none.
-            "x-allod-modified": String(file.lastModified),
-          },
-          body: (await file.slice(offset, end + 1)) as BodyInit,
-          ...(signal ? { signal } : {}),
+  let current: UploadInfo = { ...info, ahead: info.ahead ?? [] };
+  // One piece failing for good stops the others.
+  const stop = new AbortController();
+  const onAbort = () => stop.abort();
+  signal?.addEventListener("abort", onAbort, { once: true });
+  let failure: unknown;
+  let next = current.received;
+  const again: Piece[] = [];
+  const tries = new Map<number, number>();
+  // Wakes the pieces waiting for others to arrive first.
+  let waiting: (() => void)[] = [];
+  const changed = () => {
+    for (const wake of waiting) wake();
+    waiting = [];
+  };
+  const someChange = () =>
+    new Promise<void>((resolve) => {
+      waiting.push(resolve);
+      stop.signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+
+  const there = (a: number, b: number) =>
+    b <= current.received || (current.ahead ?? []).some(([x, y]) => x <= a && b <= y);
+  const arrived = () =>
+    current.received + (current.ahead ?? []).reduce((sum, [a, b]) => sum + (b - a), 0);
+  const learn = (from: UploadInfo, piece?: Piece) => {
+    const joined = joinPieces(
+      Math.max(current.received, from.received),
+      [...(current.ahead ?? []), ...(from.ahead ?? [])],
+      piece ? [piece] : [],
+    );
+    current = { ...from, ...joined };
+  };
+
+  /** The next piece to send, "wait" while the pieces before it are still on their way. */
+  const take = (): Piece | "wait" | undefined => {
+    while (again.length) {
+      const piece = again.shift() as Piece;
+      if (!there(piece[0], piece[1])) return piece;
+    }
+    while (next < file.size) {
+      if (next >= current.received + AHEAD) return "wait";
+      const piece: Piece = [next, Math.min(next + CHUNK, file.size)];
+      next = piece[1];
+      if (!there(piece[0], piece[1])) return piece;
+    }
+    return undefined;
+  };
+
+  const send = async ([start, end]: Piece) => {
+    const res = await api<{ upload: UploadInfo }>(
+      "PUT",
+      `/api/uploads/${encodeURIComponent(current.id)}`,
+      undefined,
+      {
+        headers: {
+          "content-range": `bytes ${start}-${end - 1}/${file.size}`,
+          // The file's own date: a hint for photos that carry none.
+          "x-allod-modified": String(file.lastModified),
         },
-      );
-      current = res.upload;
-      offset = current.received;
-      failures = 0;
-      onProgress(offset);
-    } catch (error) {
-      if ((error as Error).name === "AbortError") throw error;
-      if (error instanceof ApiError && error.status === 409) {
-        // The server has a different offset: continue from there.
-        const expected = Number(/expected offset (\d+)/i.exec(error.message)?.[1]);
-        if (Number.isFinite(expected)) {
-          offset = expected;
+        body: (await file.slice(start, end)) as BodyInit,
+        signal: stop.signal,
+      },
+    );
+    learn(res.upload, [start, end]);
+  };
+
+  const worker = async () => {
+    while (!stop.signal.aborted) {
+      const piece = take();
+      if (piece === undefined) return;
+      if (piece === "wait") {
+        await someChange();
+        continue;
+      }
+      const release = await slot();
+      try {
+        if (stop.signal.aborted) return;
+        await send(piece);
+        tries.delete(piece[0]);
+        onProgress(arrived());
+      } catch (error) {
+        if (stop.signal.aborted || (error as Error).name === "AbortError") return;
+        const status = error instanceof ApiError ? error.status : 0;
+        const expected = Number(/expected offset (\d+)/i.exec((error as Error).message)?.[1]);
+        if (status === 409 && Number.isFinite(expected)) {
+          // The server is elsewhere: past this piece (it came), or not yet near it (wait).
+          if (expected > current.received) learn({ ...current, received: expected });
+          if (!there(piece[0], piece[1])) {
+            again.push(expected > piece[0] ? [expected, piece[1]] : piece);
+            release();
+            await Promise.race([someChange(), sleep(1000, stop.signal)]);
+          }
           continue;
         }
+        if (status >= 400 && status < 500 && status !== 408 && status !== 409) {
+          failure = error;
+          stop.abort();
+          return;
+        }
+        // A dropped connection, a busy server, or a piece still being written (409): try again,
+        // a little later each time.
+        const tried = (tries.get(piece[0]) ?? 0) + 1;
+        tries.set(piece[0], tried);
+        if (tried > 8) {
+          failure = error;
+          stop.abort();
+          return;
+        }
+        again.push(piece);
+        release();
+        await sleep(Math.min(30_000, 1000 * 2 ** tried), stop.signal);
+      } finally {
+        release();
+        changed();
       }
-      if (
-        error instanceof ApiError &&
-        error.status >= 400 &&
-        error.status < 500 &&
-        error.status !== 408 &&
-        error.status !== 409
-      )
-        throw error;
-      // A dropped connection, a busy server, or a chunk still being written (409): try again.
-      failures++;
-      if (failures > 8) throw error;
-      // Wait a little longer each time, then ask again.
-      await new Promise((r) => setTimeout(r, Math.min(30_000, 1000 * 2 ** failures)));
     }
+  };
+
+  try {
+    await Promise.all(Array.from({ length: SLOTS }, worker));
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
   }
+  if (signal?.aborted) throw new DOMException("cancelled", "AbortError");
+  if (failure) throw failure;
   return current;
 }
 

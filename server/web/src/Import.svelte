@@ -764,12 +764,16 @@ function onDrop(e: DragEvent) {
             <span class="grow">
               <strong>{plural(pending.length, "file")} · {bytes(totalBytes)}</strong>
               <small>
-                {#if uploading && paused}Paused, {count(uploaded.length)} of {count(pending.length)} done. What came stays; it goes on from there.
-                {:else if uploading}{pending.some((p) => p.file && !p.done) ? "Uploading" : "Fetching"}, {count(uploaded.length)} of {count(pending.length)} done{#if rate !== null}&ensp;·&ensp;<b class="speed">{bytes(rate)}/s</b>{#if left !== null}, {duration(left)} left{/if}{/if}. Big files go in pieces and resume if the connection drops.
+                {#if uploading && paused}Paused, {count(uploaded.length)} of {count(pending.length)} done.
+                {:else if uploading}{pending.some((p) => p.file && !p.done) ? "Uploading" : "Fetching"}, {count(uploaded.length)} of {count(pending.length)} done{#if rate !== null}&ensp;·&ensp;<b class="speed">{bytes(rate)}/s</b>{#if left !== null}, {duration(left)} left{/if}{/if}
                 {:else if failed.length}{plural(failed.length, "file")} didn't make it.
                 {:else if waiting.length}{plural(waiting.length, "upload")} from before, half done: choose the same files again to go on.
                 {:else}All uploaded.{/if}
               </small>
+              {#if uploading}
+                <!-- A line of its own: the one above changes length with the speed. -->
+                <small>{paused ? "What came stays; it goes on from there." : "Big files go in pieces and resume if the connection drops."}</small>
+              {/if}
               <div class="bar"><i style:width="{totalBytes ? (sentBytes / totalBytes) * 100 : 0}%"></i></div>
             </span>
             {#if uploading}

@@ -1188,6 +1188,48 @@ describe("hardening", () => {
     await setQuota(50_000);
   });
 
+  it("takes the pieces of an upload in any order", async () => {
+    const bytes = Buffer.from("0123456789abcdefghijklmnopqrstuv");
+    const created = await anna.call("POST", "/api/uploads", { name: "d.zip", size: bytes.length });
+    const upload = created.data.upload as { id: string };
+    const put = (start: number, end: number) =>
+      anna.call(
+        "PUT",
+        `/api/uploads/${upload.id}`,
+        new Uint8Array(bytes.subarray(start, end + 1)),
+        { "content-range": `bytes ${start}-${end}/${bytes.length}` },
+      );
+    // The last piece first, then the third: they wait past what is there from the start.
+    expect((await put(24, 31)).data.upload).toMatchObject({ received: 0, ahead: [[24, 32]] });
+    expect((await put(16, 23)).data.upload).toMatchObject({ received: 0, ahead: [[16, 32]] });
+    // One that came already (its answer lost) is taken again without writing.
+    expect((await put(16, 23)).status).toBe(200);
+    expect((await put(0, 7)).data.upload).toMatchObject({ received: 8, ahead: [[16, 32]] });
+    // The gap closes: all there.
+    expect((await put(8, 15)).data.upload).toMatchObject({ received: 32, ahead: [] });
+    const path = server.context.state.upload(upload.id)?.path as string;
+    const { readFile } = await import("node:fs/promises");
+    expect((await readFile(path)).equals(bytes)).toBe(true);
+    await anna.call("DELETE", `/api/uploads/${upload.id}`);
+
+    // Not further ahead than the server keeps room for.
+    const me = (await anna.call("GET", "/api/me")).data as unknown as { user: { id: number } };
+    await admin.call("PATCH", `/api/admin/users/${me.user.id}`, { quotaBytes: 2 ** 40 });
+    const big = await anna.call("POST", "/api/uploads", { name: "e.zip", size: 512 * 1024 * 1024 });
+    const far = await anna.call(
+      "PUT",
+      `/api/uploads/${(big.data.upload as { id: string }).id}`,
+      new Uint8Array(4),
+      {
+        "content-range": `bytes ${300 * 1024 * 1024}-${300 * 1024 * 1024 + 3}/${512 * 1024 * 1024}`,
+      },
+    );
+    expect(far.status).toBe(409);
+    expect(far.data.error).toContain("expected offset 0");
+    await anna.call("DELETE", `/api/uploads/${(big.data.upload as { id: string }).id}`);
+    await admin.call("PATCH", `/api/admin/users/${me.user.id}`, { quotaBytes: 50_000 });
+  });
+
   it("never stores or shows an import's secret options", async () => {
     const created = await admin.call("POST", "/api/uploads", { name: "backup.zip", size: 4 });
     const upload = created.data.upload as { id: string };
