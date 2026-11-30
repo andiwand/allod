@@ -625,7 +625,11 @@ export class Context {
   /** Throws if adding `bytes` would go over the user's quota, counting what open uploads still add. */
   async checkQuota(user: User, bytes: number): Promise<void> {
     if (user.quotaBytes === null) return;
-    const left = (await this.quotaLeft(user)) as number;
+    let left = (await this.quotaLeft(user)) as number;
+    if (bytes > left) {
+      await this.freeKeptUploads(user, bytes);
+      left = (await this.quotaLeft(user)) as number;
+    }
     if (bytes > left) {
       throw new QuotaError(
         `this needs ${formatBytes(bytes)}, but only ${formatBytes(left)} of the quota of ${formatBytes(user.quotaBytes)} is left`,
@@ -1042,9 +1046,17 @@ export class Context {
     try {
       for (const input of inputs)
         jobs.push(await this.startImport(user, { ...input, later: true }));
-    } finally {
-      for (const job of jobs) this.enqueue(job.id);
+    } catch (error) {
+      // All or none: what was queued before the one that was refused goes again.
+      for (const job of jobs) {
+        this.secrets.delete(job.id);
+        this.state.deleteJob(job.id);
+        const dropDir = job.options.dropDir;
+        if (typeof dropDir === "string") await rm(dropDir, { recursive: true, force: true });
+      }
+      throw error;
     }
+    for (const job of jobs) this.enqueue(job.id);
     return jobs;
   }
 
@@ -1186,14 +1198,7 @@ export class Context {
    * with Contacts and Calendar goes into two).
    */
   private uploadsDone(jobId: number, ids: string[]): void {
-    const pendingUse = new Set(
-      [
-        ...this.state.jobs({ status: "queued", limit: 1000 }),
-        ...this.state.jobs({ status: "running", limit: 1000 }),
-      ]
-        .filter((j) => j.id !== jobId)
-        .flatMap((j) => (j.options.uploads as string[] | undefined) ?? []),
-    );
+    const pendingUse = this.uploadsInUse(jobId);
     const now = new Date();
     const expires = new Date(now.getTime() + UPLOAD_DAYS * 86_400_000).toISOString();
     for (const id of ids) {
@@ -1204,11 +1209,42 @@ export class Context {
     }
   }
 
-  /** Removes uploads whose time is up; run with the bins, once a day. */
+  /** Uploads that imports still to run (or running) read, but for `except`. */
+  private uploadsInUse(except?: number): Set<string> {
+    return new Set(
+      [
+        ...this.state.jobs({ status: "queued", limit: 1000 }),
+        ...this.state.jobs({ status: "running", limit: 1000 }),
+      ]
+        .filter((j) => j.id !== except)
+        .flatMap((j) => (j.options.uploads as string[] | undefined) ?? []),
+    );
+  }
+
+  /** Removes uploads whose time is up (not ones an import is about to read); once a day. */
   async purgeUploads(now = new Date()): Promise<number> {
-    const expired = this.state.expiredUploads(now);
+    const inUse = this.uploadsInUse();
+    const expired = this.state.expiredUploads(now).filter((u) => !inUse.has(u.id));
     for (const upload of expired) await this.deleteUpload(upload.id);
     return expired.length;
+  }
+
+  /**
+   * Makes room for `bytes` of the user's quota by letting kept uploads go before their time,
+   * the oldest first (only imported ones, kept to import again; never what is set aside).
+   */
+  private async freeKeptUploads(user: User, bytes: number): Promise<void> {
+    const inUse = this.uploadsInUse();
+    const kept = this.state
+      .uploadsFor(user.id)
+      .filter((u) => u.expiresAt && !inUse.has(u.id))
+      .sort((a, b) => (a.doneAt ?? "").localeCompare(b.doneAt ?? ""));
+    let left = (await this.quotaLeft(user)) ?? Number.POSITIVE_INFINITY;
+    for (const upload of kept) {
+      if (bytes <= left) break;
+      await this.deleteUpload(upload.id);
+      left = (await this.quotaLeft(user)) ?? Number.POSITIVE_INFINITY;
+    }
   }
 
   async deleteUpload(id: string): Promise<void> {

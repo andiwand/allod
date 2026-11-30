@@ -31,7 +31,8 @@ for (const [net, prefix] of [
 ] as const)
   local.addSubnet(net, prefix, "ipv4");
 for (const [net, prefix] of [
-  ["::", 127],
+  // Unspecified, loopback and the old IPv4-compatible form (::127.0.0.1).
+  ["::", 96],
   ["fc00::", 7],
   ["fe80::", 10],
   ["ff00::", 8],
@@ -42,6 +43,15 @@ for (const [net, prefix] of [
 export function publicAddress(address: string): boolean {
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
   if (mapped) return publicAddress(mapped[1] as string);
+  // NAT64 (64:ff9b::/96): an IPv4 address in its last 32 bits, which must be public itself.
+  const nat64 = /^64:ff9b::(?:([\da-f]{1,4}):([\da-f]{1,4})|(\d+\.\d+\.\d+\.\d+))$/i.exec(address);
+  if (nat64) {
+    if (nat64[3]) return publicAddress(nat64[3]);
+    const hi = Number.parseInt(nat64[1] as string, 16);
+    const lo = Number.parseInt(nat64[2] as string, 16);
+    return publicAddress(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+  }
+  if (/^64:ff9b:/i.test(address)) return false;
   const family = isIP(address);
   if (family === 4) return !local.check(address, "ipv4");
   if (family === 6) return !local.check(address, "ipv6");
@@ -153,16 +163,16 @@ export async function openLink(
         },
         resolve,
       );
-      req.on("timeout", () =>
-        req.destroy(new LinkError("the server of the link stopped answering")),
-      );
+      // Not a LinkError: a server that stalls is tried again, like a dropped connection.
+      req.on("timeout", () => req.destroy(new Error("the server of the link stopped answering")));
       req.on("error", reject);
       req.end();
     });
     const status = res.statusCode ?? 0;
     const location = res.headers.location;
-    if (status >= 300 && status < 400 && location) {
+    if (status >= 300 && status < 400) {
       res.resume();
+      if (!location) throw new LinkError(`the link answered ${status} without saying where to`);
       url = new URL(location, url);
       continue;
     }
@@ -230,7 +240,8 @@ function nameIn(url: URL): string {
 
 /** A name safe as one file name, as the browser's uploads are made safe. */
 export function safeName(name: string): string {
-  const safe = basename(name.replace(/[\\/\0]/g, "_"))
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what goes
+  const safe = basename(name.replace(/[\\/\x00-\x1f\x7f]/g, "_"))
     .trim()
     .slice(0, 200);
   return safe && safe !== "." && safe !== ".." ? safe : "download";

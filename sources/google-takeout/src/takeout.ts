@@ -7,7 +7,7 @@
 import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
-import { type ArchiveEntry, type ArchivePart, openPart } from "@allod/archive";
+import { type ArchiveEntry, type ArchivePart, inTakeoutDrive, openPart } from "@allod/archive";
 import {
   type AlbumRef,
   type IngestResult,
@@ -102,6 +102,8 @@ interface Folder {
   name: string;
   media: MediaFile[];
   json: Map<string, unknown>;
+  /** Holds a vCard: its pictures are contacts' photos (Takeout/Contacts), not Photos. */
+  contacts?: boolean;
 }
 
 interface PlannedMember {
@@ -218,8 +220,11 @@ async function scan(parts: ArchivePart[], options: TakeoutOptions) {
     let files = 0;
     await part.forEach(async (entry: ArchiveEntry, open) => {
       files++;
+      // A part may hold other things of the Takeout too: Drive's files go into Files.
+      if (inTakeoutDrive(entry.path)) return;
       const { folder, name } = folderOf(entry.path);
-      if (name.toLowerCase().endsWith(".json")) {
+      if (name.toLowerCase().endsWith(".vcf")) folderFor(folder).contacts = true;
+      else if (name.toLowerCase().endsWith(".json")) {
         try {
           const json: unknown = JSON.parse(
             (await readAll(open(), MAX_JSON_BYTES)).toString("utf8"),
@@ -277,7 +282,7 @@ function plan(folders: Map<string, Folder>, options: TakeoutOptions) {
   const crowded = (ms: number) => (perMinute.get(minuteKey(ms)) ?? 0) > CLUSTER_SIZE;
 
   for (const folder of folders.values()) {
-    if (folder.media.length === 0 || IGNORED_FOLDER.test(folder.name)) continue;
+    if (folder.media.length === 0 || folder.contacts || IGNORED_FOLDER.test(folder.name)) continue;
     const isTrash = TRASH_FOLDER.test(folder.name);
     const isArchive = ARCHIVE_FOLDER.test(folder.name);
     let album: AlbumRef | undefined;

@@ -4,7 +4,7 @@
 // Keep's bin are left out. A note imported before isn't imported again. See spec/notes.md.
 
 import { posix } from "node:path";
-import { type ArchivePart, openPart } from "@allod/archive";
+import { type ArchivePart, inTakeoutDrive, openPart } from "@allod/archive";
 import type { NotesLibrary } from "@allod/notes-server";
 
 interface KeepNote {
@@ -47,7 +47,7 @@ const COLOR: Record<string, string> = {
 };
 
 /** A Keep note's folder in a Takeout: ".../Keep/". */
-const inKeep = (path: string) => /(^|\/)Keep\//.test(path);
+const inKeep = (path: string) => /(^|\/)Keep\//.test(path) && !inTakeoutDrive(path);
 
 const iso = (usec: number | undefined) =>
   usec ? new Date(Math.floor(usec / 1000)).toISOString() : undefined;

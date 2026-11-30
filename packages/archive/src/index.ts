@@ -23,6 +23,12 @@ export interface ArchiveEntry {
  */
 export type Visit = (entry: ArchiveEntry, open: () => Readable) => Promise<void>;
 
+/**
+ * A file of Google Drive in a Takeout (`Takeout/Drive/…`): Drive's files are the user's own,
+ * whatever they are; imports of other things (photos, calendars, mail) leave them to Files.
+ */
+export const inTakeoutDrive = (path: string): boolean => /(^|\/)takeout\/drive\//i.test(path);
+
 /** A folder or archive to read entry by entry. */
 export interface ArchivePart {
   /** File or folder name of the part, for messages and progress. */

@@ -236,10 +236,14 @@ page lists both as Recent uploads: back into the batch (`POST /api/uploads/again
 user's Files (the Files upload route), or removed. A file chosen again with the name and size of
 a recent upload is compared by the SHA-256 of three 1 MiB pieces (start, middle, end;
 `POST /api/uploads/<id>/same`); the same, the kept upload is used and nothing is sent. They
-count towards the user's space.
+count towards the user's space; when the quota needs room, kept (imported) ones go first, the
+oldest first; set-aside ones only by the user. Expiry skips an upload an import is about to
+read.
 
 One archive may hold several of these (a Takeout part with Contacts and Calendar): it goes into
-each import, and photos count only when nothing else is found. A zip's names are read in full
+each import, and photos count only when nothing else is found. Each import takes only its own:
+anything below `Takeout/Drive/` is Drive's, and Google Photos leaves pictures in a folder with a
+vCard (contacts' photos). A zip's names are read in full
 (they cost nothing); a `.tgz` is read from start to end, so there the first thing found is what
 it is. The page starts the imports together (`POST /api/jobs/batch`), and an upload stays until
 the last import that reads it has run. A Takeout part with nothing to import says what it holds

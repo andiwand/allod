@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Review and fixes:** a Takeout part with Google Photos and Contacts or Drive no longer puts
+  contacts' pictures or Drive's files into Photos, and calendars, contacts, mail and notes in
+  Drive are left to Files. Kept uploads make room when the quota needs it (oldest first), and
+  an expiring one an import is about to read stays. The import page starts its imports all or
+  none. Links: a server that stalls is tried again, a redirect without a target is refused,
+  odd characters in file names are replaced, and older ways to write a local IPv6 address
+  (`::127.0.0.1`, NAT64 to a private address) are refused too. The Drive import refuses an
+  archive that unpacks to far more than its size.
+
 ## 0.13.0 — 2026-11-30
 
 - **Uploads are kept, to import again.** What you upload for an import stays a week after the

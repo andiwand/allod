@@ -8,12 +8,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import yazl from "yazl";
-import { directLink, dispositionName, LinkError, openLink, publicAddress } from "../src/links.ts";
+import {
+  directLink,
+  dispositionName,
+  LinkError,
+  openLink,
+  publicAddress,
+  safeName,
+} from "../src/links.ts";
 import { serve } from "../src/serve.ts";
 
 describe("links", () => {
   it("tells public addresses from the server's own network", () => {
-    for (const a of ["8.8.8.8", "1.1.1.1", "2606:4700::1111"]) expect(publicAddress(a)).toBe(true);
+    for (const a of ["8.8.8.8", "1.1.1.1", "2606:4700::1111", "64:ff9b::808:808"])
+      expect(publicAddress(a)).toBe(true);
     for (const a of [
       "127.0.0.1",
       "10.1.2.3",
@@ -28,6 +36,11 @@ describe("links", () => {
       "fe80::1",
       "::ffff:127.0.0.1",
       "::ffff:192.168.0.1",
+      "::ffff:7f00:1",
+      "::7f00:1",
+      "64:ff9b::a00:1",
+      "64:ff9b::192.168.1.1",
+      "64:ff9b:1::1",
       "not an address",
     ])
       expect(publicAddress(a)).toBe(false);
@@ -54,6 +67,8 @@ describe("links", () => {
     );
     expect(dispositionName("attachment; filename=plain.tgz; size=3")).toBe("plain.tgz");
     expect(dispositionName("inline")).toBeUndefined();
+    expect(safeName("evil\nname/../x.zip")).toBe("evil_name_.._x.zip");
+    expect(safeName("..")).toBe("download");
   });
 
   it("refuses the server's own network, also by name", async () => {
@@ -156,6 +171,10 @@ beforeAll(async () => {
       }, 20);
       res.on("close", () => clearInterval(t));
       return;
+    }
+    if (url === "/nowhere") {
+      res.writeHead(302);
+      return res.end();
     }
     if (url === "/page") {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -314,6 +333,8 @@ describe("fetching links on the server", () => {
     expect(signin.data.error).toMatch(/needs signing in/);
     const missing = await call("POST", "/api/uploads/link", { url: `${filesBase}/nothing` });
     expect(missing.data.error).toMatch(/nothing at this link/);
+    const nowhere = await call("POST", "/api/uploads/link", { url: `${filesBase}/nowhere` });
+    expect(nowhere.data.error).toMatch(/without saying where/);
     const bad = await call("POST", "/api/uploads/link", { url: "file:///etc/passwd" });
     expect(bad.data.error).toMatch(/only http/);
     // Nothing is kept of a link that was refused.

@@ -6,7 +6,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { openPart } from "@allod/archive";
+import { inTakeoutDrive, openPart } from "@allod/archive";
 import type { CalendarLibrary } from "@allod/calendar-server";
 import type { ContactsLibrary } from "@allod/contacts-server";
 import type { FileSpace } from "@allod/files-server";
@@ -147,9 +147,18 @@ async function importDrive(run: ImportRun): Promise<Record<string, unknown>> {
   try {
     for (const input of run.inputs) {
       const part = await openPart(input);
+      // An archive unpacks to at most MAX_RATIO times its size; more is a zip bomb.
+      const info = await stat(input);
+      const most = info.isDirectory()
+        ? Number.POSITIVE_INFINITY
+        : Math.max(info.size, 1e6) * MAX_RATIO;
+      let unpackedBytes = 0;
       await part.forEach(async (entry, open) => {
         const rel = /(?:^|\/)takeout\/drive\/(.+)$/i.exec(entry.path)?.[1];
         if (!rel) return;
+        unpackedBytes += entry.size;
+        if (unpackedBytes > most)
+          throw new Error(`${part.name}: unpacks to far more than its size; is it damaged?`);
         run.onProgress({ phase: "Importing files", done, message: rel.split("/").at(-1) ?? "" });
         done++;
         const tmp = join(scratch, String(done));
@@ -417,7 +426,7 @@ export const importKinds: ImportKind[] = [
         const files: { name: string; text: string }[] = [];
         if (part)
           await part.forEach(async (entry, open) => {
-            if (!entry.path.toLowerCase().endsWith(".ics")) return;
+            if (!entry.path.toLowerCase().endsWith(".ics") || inTakeoutDrive(entry.path)) return;
             const chunks: Buffer[] = [];
             for await (const c of open()) chunks.push(c as Buffer);
             files.push({ name: entry.path, text: Buffer.concat(chunks).toString("utf8") });
@@ -462,7 +471,7 @@ export const importKinds: ImportKind[] = [
         const files: { name: string; text: string }[] = [];
         if (part)
           await part.forEach(async (entry, open) => {
-            if (!entry.path.toLowerCase().endsWith(".vcf")) return;
+            if (!entry.path.toLowerCase().endsWith(".vcf") || inTakeoutDrive(entry.path)) return;
             const chunks: Buffer[] = [];
             for await (const c of open()) chunks.push(c as Buffer);
             files.push({ name: entry.path, text: Buffer.concat(chunks).toString("utf8") });

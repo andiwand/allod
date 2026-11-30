@@ -234,3 +234,80 @@ it("keeps uploads to import again, knows a file chosen again, and lets them go i
   );
   expect(after.map((u) => u.id)).toContain(id);
 });
+
+it("lets kept uploads go when the space is needed, never ones set aside", async () => {
+  const keptId = await upload("old-part.zip", Buffer.alloc(40_000, 3));
+  const asideId = await upload("unknown.bin", Buffer.alloc(10_000, 4));
+  await call("POST", "/api/uploads/aside", { uploads: [asideId] });
+  // As if imported: kept a week.
+  server.context.state.setUploadDone(
+    keptId,
+    new Date().toISOString(),
+    new Date(Date.now() + 7 * 864e5).toISOString(),
+  );
+  const user = server.context.state.userByName("anna");
+  if (!user) throw new Error("no anna");
+  const used = await server.context.usedBytes(user);
+  const tight = { ...user, quotaBytes: used + 5_000 };
+  // 30 KB more only fit when the kept 40 KB go.
+  await server.context.checkQuota(tight, 30_000);
+  const ids = ((await call("GET", "/api/uploads")).data.uploads as { id: string }[]).map(
+    (u) => u.id,
+  );
+  expect(ids).not.toContain(keptId);
+  expect(ids).toContain(asideId);
+  // Beyond that, the quota says no.
+  await expect(server.context.checkQuota(tight, 60_000)).rejects.toThrow(/quota/);
+  expect(ids).toContain(asideId);
+});
+
+it("starts all imports of the page, or none", async () => {
+  const id = await upload("chat.zip", await zipOf({ "_chat.txt": "[01.05.24, 14:30:15] Ben: Hi" }));
+  const before = ((await call("GET", "/api/jobs")).data.jobs as unknown[]).length;
+  const res = await call("POST", "/api/jobs/batch", {
+    jobs: [
+      { libraryId: await library("messages"), kind: "whatsapp", uploads: [id] },
+      { libraryId: await library("messages"), kind: "no-such-import", uploads: [id] },
+    ],
+  });
+  expect(res.status).toBe(400);
+  expect(((await call("GET", "/api/jobs")).data.jobs as unknown[]).length).toBe(before);
+});
+
+it("keeps contacts' pictures and Drive's files out of Photos", async () => {
+  const sharp = (await import("sharp")).default;
+  const jpeg = (color: string) =>
+    sharp({ create: { width: 20, height: 20, channels: 3, background: color } })
+      .jpeg()
+      .toBuffer();
+  const zip = new yazl.ZipFile();
+  zip.addBuffer(await jpeg("#a33"), "Takeout/Google Photos/Photos from 2024/IMG_1.jpg");
+  zip.addBuffer(VCARD as unknown as Buffer, "Takeout/Contacts/All Contacts/All Contacts.vcf");
+  zip.addBuffer(await jpeg("#3a3"), "Takeout/Contacts/All Contacts/ben@example.com.jpg");
+  zip.addBuffer(await jpeg("#33a"), "Takeout/Drive/Scans/receipt.jpg");
+  zip.end();
+  const chunks: Buffer[] = [];
+  for await (const c of zip.outputStream) chunks.push(c as Buffer);
+  const id = await upload("takeout-mixed.zip", Buffer.concat(chunks));
+  const found = await call("POST", "/api/imports/detect", { uploads: [id] });
+  expect((found.data.groups as { kind: string }[]).map((g) => g.kind).sort()).toEqual([
+    "google-drive",
+    "google-takeout",
+    "vcf",
+  ]);
+  const photos = await library("photos");
+  await call("POST", "/api/jobs/batch", {
+    jobs: [{ libraryId: photos, kind: "google-takeout", uploads: [id] }],
+  });
+  await server.context.idle();
+  const job = (
+    (await call("GET", "/api/jobs")).data.jobs as {
+      kind: string;
+      status: string;
+      summary: Record<string, unknown>;
+    }[]
+  ).find((j) => j.kind === "google-takeout");
+  expect(job?.status).toBe("done");
+  // The one photo of Google Photos; not Ben's picture, not the scanned receipt.
+  expect(job?.summary).toMatchObject({ mediaFiles: 1 });
+});

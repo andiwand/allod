@@ -7,7 +7,7 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { basename } from "node:path";
 import type { Readable } from "node:stream";
-import { openPart } from "@allod/archive";
+import { inTakeoutDrive, openPart } from "@allod/archive";
 import {
   type AddResult,
   accountFolder,
@@ -263,7 +263,7 @@ async function eachSource(
     // A Takeout (zip, tgz or folder): every .mbox in it, read straight from the archive.
     const part = await openPart(input);
     await part.forEach(async (entry, open) => {
-      if (!isMboxName(entry.path) || entry.size === 0) return;
+      if (!isMboxName(entry.path) || entry.size === 0 || inTakeoutDrive(entry.path)) return;
       await visit({ name: entry.path, folder: folderOfMbox(entry.path), size: entry.size }, open());
     });
   }
