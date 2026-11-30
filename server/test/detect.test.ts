@@ -34,6 +34,14 @@ it("tells sources apart by the names in them", async () => {
     [["WhatsApp/Databases/msgstore.db.crypt15", "WhatsApp/Media/x.jpg"], "whatsapp-backup"],
     [["ChatExport/result.json"], "telegram"],
     [["Signal/config.json", "Signal/sql/db.sqlite"], "signal"],
+    [
+      [
+        "SignalBackups/files/00/0028ab",
+        "SignalBackups/signal-backup-2026-11-30-21-50-30/metadata",
+        "SignalBackups/signal-backup-2026-11-30-21-50-30/main",
+      ],
+      "signal-backup",
+    ],
     [["contacts.csv", "message_ABCD1234.csv"], "threema"],
     [["Italy/IMG_1.jpg", "Italy/IMG_1.mov"], "files"],
     [["Takeout/Mail/All mail Including Spam and Trash.mbox"], "mbox"],

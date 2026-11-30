@@ -34,7 +34,8 @@ formats in the specs.
   they are, tagged by app and out of the timeline until asked (tags kept out of it in
   `[timeline]`).
 - **Messages** ([spec](spec/messages.md)): WhatsApp exports and backups merged, Telegram,
-  Signal Desktop, Threema; conversations across services; search.
+  Signal Desktop and Signal's on-device backup, Threema; conversations across services;
+  search.
 - **Mail** ([spec](spec/mail.md)): Maildir, IMAP sync (presets, Gmail labels), mbox and Takeout,
   threads and search, HTML in a sandbox.
 - **Files** ([spec](spec/files.md)) and **Documents** ([spec](spec/documents.md)): the server's
@@ -60,7 +61,7 @@ formats in the specs.
 2. **Mail, further:** flags pushed back, IMAP IDLE, Gmail over OAuth, deletes mirrored by
    choice, restore with `APPEND`, `.eml` and `.pst` imports; then questions over mail (LLM) and
    an MCP server.
-3. **More messengers:** voice-message transcripts, Signal Android backup, iMessage.
+3. **More messengers:** voice-message transcripts, reactions and polls kept as such, iMessage.
 4. **Phone app** (Swift, Kotlin): camera-roll backup.
 5. **Phone over USB** (Android, `adb`, also over Wi-Fi): a phone's own files, read where the
    phone keeps them, as a source kept in step. WhatsApp's folder (`Android/media/com.whatsapp/

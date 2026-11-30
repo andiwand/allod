@@ -356,6 +356,7 @@ describe("uploads and imports", () => {
       "whatsapp",
       "whatsapp-backup",
       "telegram",
+      "signal-backup",
       "signal",
       "threema",
       "ics",

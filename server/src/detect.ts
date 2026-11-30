@@ -14,6 +14,7 @@ export type Detected =
   | "whatsapp-backup"
   | "telegram"
   | "signal"
+  | "signal-backup"
   | "threema"
   | "mbox"
   | "google-keep"
@@ -48,6 +49,8 @@ function marker(path: string): Detected | undefined {
   if (name === "_chat.txt" || /^whatsapp[ -].*\.txt$/.test(name)) return "whatsapp";
   if (name === "result.json") return "telegram";
   if (p.endsWith("sql/db.sqlite")) return "signal";
+  // Signal's on-device backup: SignalBackups/signal-backup-<time>/main.
+  if (/(^|\/)signal-backup-[^/]+\/main$/.test(p)) return "signal-backup";
   if (/^(group_)?message_[^/]+\.csv$/.test(name)) return "threema";
   // Calendars and contacts: .ics and .vcf files (Takeout's Calendar/ and Contacts/ hold them).
   if (name.endsWith(".ics")) return "ics";

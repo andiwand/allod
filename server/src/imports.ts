@@ -20,7 +20,7 @@ import { importKeep } from "@allod/source-google-keep";
 import { importTakeout } from "@allod/source-google-takeout";
 import { type ImapConnect, syncAccount } from "@allod/source-imap";
 import { importMbox } from "@allod/source-mbox";
-import { importSignalDesktop } from "@allod/source-signal";
+import { importSignalBackup, importSignalDesktop } from "@allod/source-signal";
 import { importTelegramExport } from "@allod/source-telegram";
 import { importThreemaBackup } from "@allod/source-threema";
 import { type DateOrder, importWhatsAppBackup, importWhatsAppExport } from "@allod/source-whatsapp";
@@ -353,6 +353,32 @@ export const importKinds: ImportKind[] = [
           onProgress: (done, total, title) =>
             onProgress({ phase: "Importing", done, total, message: title }),
         });
+        chats.push(...r.chats);
+      }
+      return messageSummary(chats);
+    },
+  },
+  {
+    id: "signal-backup",
+    app: "messages",
+    label: "Signal backup",
+    hint: "Signal's on-device backup (Settings → Chats → Chat backups, Android or iPhone): the SignalBackups folder, zipped, or a folder on the server, and your recovery key (64 letters and digits).",
+    accept: ".zip",
+    options: [
+      { id: "key", label: "Recovery key", placeholder: "64 letters and digits", secret: true },
+    ],
+    async run({ library, inputs, options, tmpDir, onProgress }) {
+      const key = text(options.key);
+      if (!key) throw new Error("the recovery key is missing");
+      const chats = [];
+      for (const path of inputs) {
+        const r = await unpacked(path, tmpDir, (folder) =>
+          importSignalBackup(library as MessageLibrary, folder, {
+            key,
+            onProgress: (done, total, title) =>
+              onProgress({ phase: "Importing", done, total, message: title }),
+          }),
+        );
         chats.push(...r.chats);
       }
       return messageSummary(chats);

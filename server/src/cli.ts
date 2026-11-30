@@ -20,7 +20,7 @@ import {
 } from "@allod/source-google-takeout";
 import { syncAccount } from "@allod/source-imap";
 import { importMbox } from "@allod/source-mbox";
-import { defaultSignalFolder, importSignalDesktop } from "@allod/source-signal";
+import { defaultSignalFolder, importSignalBackup, importSignalDesktop } from "@allod/source-signal";
 import { importTelegramExport } from "@allod/source-telegram";
 import { importThreemaBackup } from "@allod/source-threema";
 import { type DateOrder, importWhatsAppBackup, importWhatsAppExport } from "@allod/source-whatsapp";
@@ -38,7 +38,7 @@ ${pc.bold("Usage")}
   allod photos import google-takeout <part>... --library <folder>
   allod photos import files <file, folder or zip>... --library <folder>
   allod photos scan --library <folder> [--folder <your photos> [--write]]
-  allod messages import telegram|signal|threema|whatsapp-backup … --library <folder>
+  allod messages import telegram|signal|signal-backup|threema|whatsapp-backup … --library <folder>
   allod photos reindex --library <folder>
   allod messages import whatsapp <export>... --library <folder>
   allod mail import mbox <file or folder>... --library <folder> [--account <name>]
@@ -97,6 +97,9 @@ ${pc.bold("Import a WhatsApp backup, Telegram, Signal and Threema")}
                      Telegram Desktop's export as JSON (all chats or one).
   allod messages import signal [<Signal folder>] --library <folder> [--key <hex>] [--only <name>]
                      Signal Desktop's data; the folder defaults to where Signal keeps it.
+  allod messages import signal-backup <SignalBackups folder> --library <folder> [--only <name>]
+                     Signal's on-device backup (Android or iPhone: Settings → Chats → Chat
+                     backups). The recovery key is asked for (or ALLOD_SIGNAL_KEY).
   --only <name>      Telegram and Signal: import only chats whose names contain this.
   allod messages import threema <backup.zip> --library <folder> --password <p> [--me <name>]
                      A Threema data backup from Android.
@@ -583,7 +586,7 @@ async function importWhatsApp(args: string[]): Promise<void> {
 }
 
 async function importMessenger(
-  service: "telegram" | "signal" | "threema" | "whatsapp-backup",
+  service: "telegram" | "signal" | "signal-backup" | "threema" | "whatsapp-backup",
   args: string[],
 ): Promise<void> {
   const { values, positionals } = parseArgs({
@@ -609,6 +612,7 @@ async function importMessenger(
   const names = {
     telegram: "Telegram",
     signal: "Signal",
+    "signal-backup": "a Signal backup",
     threema: "Threema",
     "whatsapp-backup": "a WhatsApp backup",
   };
@@ -633,6 +637,13 @@ async function importMessenger(
         ...(values.key ? { key: values.key } : {}),
         ...(values.me ? { me: values.me } : {}),
       });
+    } else if (service === "signal-backup") {
+      // The recovery key opens the account: asked for, not shown, unless it is in the environment.
+      const key =
+        values.key ??
+        process.env.ALLOD_SIGNAL_KEY ??
+        (await prompt("Signal recovery key (64 letters and digits, not shown): "));
+      summary = await importSignalBackup(library, input, { ...common, key });
     } else if (service === "signal") {
       summary = await importSignalDesktop(library, input, {
         ...common,
@@ -882,10 +893,10 @@ async function main(argv: string[]): Promise<void> {
   if (
     app === "messages" &&
     command === "import" &&
-    ["telegram", "signal", "threema", "whatsapp-backup"].includes(rest[0] ?? "")
+    ["telegram", "signal", "signal-backup", "threema", "whatsapp-backup"].includes(rest[0] ?? "")
   ) {
     return importMessenger(
-      rest[0] as "telegram" | "signal" | "threema" | "whatsapp-backup",
+      rest[0] as "telegram" | "signal" | "signal-backup" | "threema" | "whatsapp-backup",
       rest.slice(1),
     );
   }

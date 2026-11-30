@@ -222,6 +222,7 @@ The web app's import page takes anything and asks the server what it is
 | `_chat.txt`, `WhatsApp Chat …txt` | `whatsapp` (`whatsapp-export`) |
 | `result.json` | `telegram` (`telegram-export`) |
 | `sql/db.sqlite` | `signal` (`signal-desktop`) |
+| `signal-backup-…/main` | `signal-backup` |
 | `message_*.csv`, `group_message_*.csv` | `threema` (`threema-backup`) |
 | `*.mbox`, `*.mbx`, `X.mbox/mbox` (Takeout's `Takeout/Mail/`, Apple Mail, exports from Thunderbird) | `mbox` |
 | photos and videos | `files` |
@@ -374,6 +375,34 @@ The data folder of Signal Desktop (`~/Library/Application Support/Signal`, `~/.c
 - Kept: text, media, stickers, voice messages, replies (`quote`), edits, calls (as system
   lines), group changes. Left out: key changes, safety-number and profile updates, erased and
   deleted-for-everyone messages.
+
+### `signal-backup` (import)
+
+Signal's on-device backup (Signal → Settings → Chats → Chat backups, on Android or iPhone), the
+format Signal also uses for its own cloud backups: a folder `SignalBackups` with snapshots
+(`signal-backup-<time>/`: `metadata`, `main`, `files`) and the attachments in `files/<2 hex>/`.
+The newest snapshot is read. Run it again for what is new.
+
+- **The key** is the account's recovery key (the Account Entropy Pool): 64 letters and digits,
+  shown in groups when backups are turned on. It is asked for, never stored.
+- **Keys** as libsignal derives them: backup key = HKDF-SHA256(recovery key,
+  `"20240801_SIGNAL_BACKUP_KEY"`); the backup id from `metadata` (AES-256-CTR with the key
+  HKDF(backup key, `"20241011_SIGNAL_LOCAL_BACKUP_METADATA_KEY"`)); HMAC and AES keys =
+  HKDF(backup key, `"20241007_SIGNAL_BACKUP_ENCRYPT_MESSAGE_BACKUP:"` ‖ backup id, 64).
+- **`main`**: an optional forward-secrecy prefix (`SBACKUP\x01`), then IV ‖ AES-256-CBC ‖
+  HMAC-SHA256 over the rest; inside, gzip of length-delimited protobufs (`Backup.proto`):
+  `BackupInfo`, then frames with the account, recipients, chats and chat items in order.
+- **Attachments**: a file named hex(SHA-256(plaintext hash ‖ local key)), encrypted with the
+  attachment's local key (IV ‖ AES-256-CBC ‖ HMAC); checked, decrypted, padding cut to its size,
+  and its content checked against the plaintext hash. One that isn't in the backup (never
+  downloaded) or doesn't match is `omitted`.
+- **Kept:** text (long texts from their file), media, stickers, voice messages, view-once media
+  still there, contact cards and polls as text, replies, edits (marked), calls and group
+  changes as system lines. Left out: messages deleted for everyone, payments, badges, other
+  updates. Reactions are not kept yet (the archive has no place for them).
+- **Chats:** contacts by the name Signal shows (nickname, the phone's contact, the profile),
+  groups by their title, "Note to Self"; a contact's chat is found again by its ACI, a group's
+  by a hash of its master key. Message ids: the chat, the author and the time it was sent.
 
 ### `threema-backup` (import)
 

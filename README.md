@@ -69,7 +69,7 @@ pnpm allod photos import files <photos, folders or zips>... --library ~/Photos
 pnpm allod photos scan --library ~/allod-photos --folder ~/Pictures     # read a folder in place
 pnpm allod messages import whatsapp "WhatsApp Chat - Anna.zip" --library ~/Messages --me "Me"
 pnpm allod messages import whatsapp-backup ~/WhatsApp --key "…64 digits…" --library ~/Messages
-pnpm allod messages import telegram|signal|threema … --library ~/Messages
+pnpm allod messages import telegram|signal|signal-backup|threema … --library ~/Messages
 pnpm allod mail import mbox ~/Downloads/takeout-*.zip --library ~/Mail --account you@gmail.com
 ```
 
@@ -81,6 +81,9 @@ pnpm allod mail import mbox ~/Downloads/takeout-*.zip --library ~/Mail --account
 - **WhatsApp:** exports hold at most 10,000 messages with media; a phone backup has everything
   (Android: the encrypted backup and its 64-digit key; iPhone: an unencrypted Finder backup).
   Export and backup merge without doubles.
+- **Signal:** on the phone, Settings → Chats → Chat backups makes a `SignalBackups` folder; zip
+  it and import it with your recovery key (64 letters and digits). Signal Desktop's own folder
+  works too.
 - **Calendars and contacts** from iCloud, Fastmail, Nextcloud or any CalDAV/CardDAV server:
   Calendar or Contacts → Accounts, with an app password; kept in step.
 - **Mail over IMAP:** Mail → Add an account, with an app password. Everything is copied, then new
