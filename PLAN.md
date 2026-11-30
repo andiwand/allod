@@ -91,7 +91,8 @@ Known gaps of what is built, by app. Details in each spec's open points.
 - **Calendar and contacts accounts:** one way only (changes made here aren't sent there); Google
   needs its sign-in (see Next).
 - **Mail:** see Next; Gmail labels pushed back; exporting a folder as mbox.
-- **Messages:** reactions, edits and polls from backups; attachments opened as documents, as in
+- **Messages:** reactions, edits and polls from backups; Signal Desktop and Signal's backup
+  merged (now the same messages twice); attachments opened as documents, as in
   Mail.
 - **Notes:** changes shown letter by letter as typed; a rich editor.
 - **Photos:** AV1 videos get no preview (the image's small ffmpeg has no AV1 decoder); a better

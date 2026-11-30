@@ -87,7 +87,7 @@ export async function pointer(files: string, a: Attachment): Promise<Buffer> {
 export async function writeBackup(
   dir: string,
   frames: Buffer[],
-  options: { magic?: boolean } = {},
+  options: { magic?: boolean; version?: number } = {},
 ) {
   const snapshot = join(dir, "signal-backup-2026-11-30-21-50-30");
   await mkdir(snapshot, { recursive: true });
@@ -104,7 +104,7 @@ export async function writeBackup(
   await writeFile(join(snapshot, "metadata"), msg([1, 1], [2, msg([1, iv], [2, encryptedId])]));
 
   const keys = messageBackupKeys(key, backupId);
-  const info = msg([1, 1], [2, Date.UTC(2026, 10, 30)], [4, "8.37.3"]);
+  const info = msg([1, options.version ?? 1], [2, Date.UTC(2026, 10, 30)], [4, "8.37.3"]);
   const plain = gzipSync(delimited([info, ...frames]));
   const civ = randomBytes(16);
   const c = createCipheriv("aes-256-cbc", keys.aes, civ);
@@ -135,7 +135,14 @@ export function standard(
   authorId: number,
   sent: number,
   outgoing: boolean,
-  m: { text?: string; attachments?: Buffer[]; quote?: number; longText?: Buffer; voice?: boolean },
+  m: {
+    text?: string;
+    attachments?: Buffer[];
+    /** The quoted message: when it was sent, and its author. */
+    quote?: [number, number];
+    longText?: Buffer;
+    voice?: boolean;
+  },
 ): [number, Value][] {
   return [
     [1, chatId],
@@ -145,7 +152,7 @@ export function standard(
     [
       11,
       msg(
-        [1, m.quote ? msg([1, m.quote]) : undefined],
+        [1, m.quote ? msg([1, m.quote[0]], [2, m.quote[1]]) : undefined],
         [2, m.text ? msg([1, m.text]) : undefined],
         [3, m.attachments?.map((p) => msg([1, p], [2, m.voice ? 1 : undefined]))],
         [5, m.longText],

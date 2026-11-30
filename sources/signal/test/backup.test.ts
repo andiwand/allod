@@ -125,7 +125,7 @@ describe("signal backup", () => {
       item(standard(10, 2, t(10), false, { text: "Switching to Signal" })),
       // An edited reply: revisions before it.
       item([
-        ...standard(10, 1, t(11), true, { text: "Sure. Pier at 8?", quote: t(10) }),
+        ...standard(10, 1, t(11), true, { text: "Sure. Pier at 8?", quote: [t(10), 2] }),
         [6, msg([1, 10], [2, 1], [3, t(11)], [11, msg([2, msg([1, "Sure."])])])],
       ]),
       item(standard(10, 2, t(12), false, { attachments: [photo] })),
@@ -156,7 +156,9 @@ describe("signal backup", () => {
         [13, msg([1, msg([4, "👍"], [5, sticker])])],
       ]),
       item(standard(11, 3, t(20), false, { text: "Saturday?" })),
-      item(standard(11, 1, t(21), true, { text: "In!" })),
+      // Sent in the same moment by two people: the reply answers the one it names.
+      item(standard(11, 1, t(20), true, { text: "Sunday?" })),
+      item(standard(11, 1, t(21), true, { text: "In!", quote: [t(20), 3] })),
       item([
         [1, 11],
         [2, 3],
@@ -191,7 +193,7 @@ describe("signal backup", () => {
     const r = await importSignalBackup(library, work, { key: RECOVERY_KEY });
     expect(r.chats.map((c) => [c.title, c.added, c.omitted])).toEqual([
       ["Mara (Vienna)", 9, 2],
-      ["Climbing crew", 3, 0],
+      ["Climbing crew", 4, 0],
       ["Note to Self", 1, 0],
     ]);
 
@@ -232,11 +234,17 @@ describe("signal backup", () => {
     );
 
     const crew = await read("Climbing crew");
-    expect(crew.map((m) => [m.sender, m.text])).toEqual([
-      ["Lea Stein", "Saturday?"],
-      ["Jonas Berg", "In!"],
-      ["Lea Stein", "📊 Where?\n• Hall\n• Rock"],
-    ]);
+    // Sent in the same moment: in the order of their ids; the reply finds the one it names.
+    const said = (text: string) => crew.find((m) => m.text === text);
+    expect(crew.map((m) => [m.sender, m.text]).sort()).toEqual(
+      [
+        ["Lea Stein", "Saturday?"],
+        ["Jonas Berg", "Sunday?"],
+        ["Jonas Berg", "In!"],
+        ["Lea Stein", "📊 Where?\n• Hall\n• Rock"],
+      ].sort(),
+    );
+    expect(said("In!")?.replyTo).toBe(said("Saturday?")?.id);
     expect((await read("Note to Self")).map((m) => m.text)).toEqual(["remember the milk"]);
 
     // Again: nothing doubled.
@@ -257,5 +265,10 @@ describe("signal backup", () => {
     await expect(
       importSignalBackup(library, join(work, "nothing-here"), { key: RECOVERY_KEY }),
     ).rejects.toThrow(/no Signal backup here/);
+    const newer = join(work, "newer", "SignalBackups");
+    await writeBackup(newer, [], { version: 2 });
+    await expect(importSignalBackup(library, newer, { key: RECOVERY_KEY })).rejects.toThrow(
+      /newer kind \(version 2\)/,
+    );
   });
 });

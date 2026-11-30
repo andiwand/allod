@@ -98,6 +98,10 @@ export function backupIdFromMetadata(key: Buffer, metadata: Buffer): Buffer {
 }
 
 const MAGIC = Buffer.from("SBACKUP\x01", "latin1");
+/** The most a snapshot's main file may unpack to (its media are files of their own). */
+const MAX_MAIN = 2 * 1024 * 1024 * 1024 - 1;
+/** The version of Backup.proto read here; a newer one may mean something else. */
+const BACKUP_VERSION = 1n;
 
 /** The frames of a snapshot's main file, decrypted, checked and unpacked. */
 export function openMain(main: Buffer, keys: { hmac: Buffer; aes: Buffer }): Buffer[] {
@@ -113,7 +117,15 @@ export function openMain(main: Buffer, keys: { hmac: Buffer; aes: Buffer }): Buf
     throw new Error("the recovery key doesn't open this backup (or the backup is damaged)");
   const decipher = createDecipheriv("aes-256-cbc", keys.aes, body.subarray(0, 16));
   const zipped = Buffer.concat([decipher.update(body.subarray(16, -32)), decipher.final()]);
-  const plain = gunzipSync(zipped);
+  // Chats are text: a backup that unpacks to more than this is damaged, not big.
+  let plain: Buffer;
+  try {
+    plain = gunzipSync(zipped, { maxOutputLength: MAX_MAIN });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE")
+      throw new Error("the backup unpacks to far more than chats take; is it damaged?");
+    throw error;
+  }
   const frames: Buffer[] = [];
   let at = 0;
   while (at < plain.length) {
@@ -426,6 +438,11 @@ export async function importSignalBackup(
   const frames = openMain(await readFile(join(snapshot, "main")), messageBackupKeys(key, backupId));
 
   // Frame 0 is BackupInfo; then the account, recipients, chats and their items, in order.
+  const version = frames[0] ? varintOf(fields(frames[0]), 1) : undefined;
+  if (version === undefined || version > BACKUP_VERSION)
+    throw new Error(
+      `this Signal backup is of a newer kind (version ${version ?? "unknown"}) than Allod reads; an update of Allod reads it`,
+    );
   const recipients = new Map<bigint, Recipient>();
   const chats = new Map<bigint, bigint>();
   const items = new Map<bigint, Item[]>();
@@ -491,8 +508,12 @@ export async function importSignalBackup(
     // A message's id: the chat, its author and when it was sent (unique in a chat at Signal).
     const idOf = (author: bigint | undefined, dateSent: number) =>
       messageId("signal", chatKey, recipients.get(author ?? -1n)?.id ?? String(author), dateSent);
-    const bySent = new Map<number, string>();
-    for (const { f, dateSent } of list) bySent.set(dateSent, idOf(varintOf(f, 2), dateSent));
+    // Replies name the message by its author and when it was sent.
+    const bySent = new Map<string, string>();
+    for (const { f, dateSent } of list) {
+      const author = varintOf(f, 2);
+      bySent.set(`${author}:${dateSent}`, idOf(author, dateSent));
+    }
     const complete = await library.complete(info);
     const participants = new Set<string>();
     const incoming: IncomingMessage[] = [];
@@ -542,7 +563,10 @@ export async function importSignalBackup(
         if (body) message.text = body;
         const quote = sub(standard, 1);
         const target = quote ? varintOf(quote, 1) : undefined;
-        const quoted = target !== undefined ? bySent.get(Number(target)) : undefined;
+        const quoted =
+          quote && target !== undefined
+            ? bySent.get(`${varintOf(quote, 2)}:${Number(target)}`)
+            : undefined;
         if (quoted) message.replyTo = quoted;
         for (const a of allOf(standard, 3)) {
           const attachment = fields(a);

@@ -404,7 +404,13 @@ The newest snapshot is read. Run it again for what is new.
   updates. Reactions are not kept yet (the archive has no place for them).
 - **Chats:** contacts by the name Signal shows (nickname, the phone's contact, the profile),
   groups by their title, "Note to Self"; a contact's chat is found again by its ACI, a group's
-  by a hash of its master key. Message ids: the chat, the author and the time it was sent.
+  by a hash of its master key. Message ids: the chat, the author and the time it was sent;
+  a reply finds its message by the same two (the quote names both).
+- **Checked:** the backup's version (a newer one is refused, not misread), and how far it
+  unpacks.
+- **Open:** a chat imported from Signal Desktop and from a backup isn't merged yet (Desktop's
+  messages have ids of their own, its groups another id): the same messages would be there
+  twice.
 
 ### `threema-backup` (import)
 
