@@ -590,6 +590,18 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     return { paths };
   });
 
+  /** Tags whose photos stay out of the timeline (found by their tag, albums and search). */
+  router.put("/api/photos/:id/timeline", async (req) => {
+    const lib = ctx.access(userOf(req), libraryId(req), true);
+    const library = await ctx.photoLibrary(lib);
+    const body = await readJson<{ hideTags?: string[] }>(req);
+    const tags = strings(body.hideTags).slice(0, 100);
+    if (tags.some((t) => !/^[a-z][a-z0-9-]{0,39}$/.test(t)))
+      throw new HttpError(400, "hideTags: tags like whatsapp");
+    await library.setHiddenTags(tags);
+    return { hideTags: library.hiddenTags };
+  });
+
   router.delete("/api/photos/:id/item", async (req) => {
     const user = userOf(req);
     const lib = ctx.access(user, libraryId(req), true);
@@ -746,6 +758,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       archive.deleteMessages(String(body.folder), strings(body.ids), chatKey(req)),
     );
     ctx.usage.invalidate();
+    // Photos shows chats' pictures: a deleted one leaves it.
+    ctx.queueLinkChats(ctx.access(userOf(req), libraryId(req), true));
     return { deleted };
   });
 
@@ -755,6 +769,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     await chatDir(archive, folder);
     const deleted = await archive.deleteChat(String(folder));
     ctx.usage.invalidate();
+    ctx.queueLinkChats(ctx.access(userOf(req), libraryId(req), true));
     return { deleted };
   });
 

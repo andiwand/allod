@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Photos shows your chats' pictures.** The pictures and videos of your WhatsApp, Telegram,
+  Signal and Threema chats (in Messages) show in Photos where Messages keeps them, nothing
+  copied: dated when sent, tagged by app, with who sent them. A picture you have already shows
+  once. They stay out of the timeline: open their tag (WhatsApp, …) and choose "Show in the
+  timeline", or keep any other tag out the same way. Deleting one in Photos hides it there; the
+  chat keeps it.
+- Photos: a picture no tool can read no longer stops "Look at photos".
+
 ## 0.13.3 — 2026-11-30
 
 - **Photos: tags are yours to fix.** In the viewer's details a wrong tag goes with its ✕ and

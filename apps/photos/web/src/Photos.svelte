@@ -3,8 +3,8 @@ import { decryptBytes } from "@allod/seal";
 import {
   count,
   Dialog,
-  del,
   decryptsOnServer,
+  del,
   downloadZip,
   Empty,
   get,
@@ -132,6 +132,20 @@ let tagError = $state("");
 let tagBusy = $state(false);
 /** Encrypted photos keep their tags in their encrypted details: not changed here. */
 const plainChosen = $derived(chosen.filter((p) => !isEncryptedPath(p)));
+/** A tag's photos into the timeline, or out of it (chats' pictures start out of it). */
+async function toggleHidden(name: string) {
+  if (!summary) return;
+  const now = summary.hiddenTags;
+  try {
+    await put(`/api/photos/${library.id}/timeline`, {
+      hideTags: now.includes(name) ? now.filter((t) => t !== name) : [...now, name],
+    });
+    await refresh();
+  } catch (e) {
+    error = (e as Error).message;
+  }
+}
+
 /** Choosing: asked for, or a photo chosen from its circle. */
 const selectingNow = $derived(choosing || chosen.length > 0);
 
@@ -487,7 +501,12 @@ let linkingAlbum = $state(false);
           <Icon name="back" size={16} /> Timeline
         </button>
         <h1 class="title">{tagName(tag)}</h1>
-        <p class="subtitle">{plural(summary?.tags.find((t) => t.name === tag)?.count ?? 0, "photo")}</p>
+        <p class="subtitle">
+          {plural(summary?.tags.find((t) => t.name === tag)?.count ?? 0, "photo")}{#if summary?.hiddenTags.includes(tag)}, not in the timeline{/if}
+          {#if canWrite && summary}
+            <button class="btn quiet small" onclick={() => toggleHidden(tag)}>{summary.hiddenTags.includes(tag) ? "Show in the timeline" : "Keep out of the timeline"}</button>
+          {/if}
+        </p>
       {:else}
         <h1 class="title">Photos</h1>
         <p class="subtitle">
@@ -551,10 +570,11 @@ let linkingAlbum = $state(false);
 
   {#if error}<p class="error-box">{error}</p>{/if}
 
-  {#if view === "timeline" && summary && summary.tags.length > 0 && total > 0}
+  {#if view === "timeline" && summary && summary.tags.length > 0}
     <nav class="tagbar" aria-label="Tags">
       {#each summary.tags as t (t.name)}
-        <button class="chip tagchip" onclick={() => navigate(`${base}/tag/${encodeURIComponent(t.name)}`)}>
+        {@const hidden = summary.hiddenTags.includes(t.name)}
+        <button class="chip tagchip" class:hidden onclick={() => navigate(`${base}/tag/${encodeURIComponent(t.name)}`)} title={hidden ? "Not in the timeline" : undefined}>
           {tagName(t.name)} <span>{count(t.count)}</span>
         </button>
       {/each}
@@ -867,6 +887,11 @@ let linkingAlbum = $state(false);
     height: 30px;
     padding: 0 12px;
     font-size: 13px;
+  }
+  .tagchip.hidden {
+    background: transparent;
+    border: 1px dashed var(--line-strong);
+    color: var(--muted);
   }
   .tagchip:hover {
     background: var(--accent-soft);

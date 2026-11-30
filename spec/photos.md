@@ -155,9 +155,36 @@ download = "received"
 - `skip`: not taken at all. The intake still notes the hash in the source state, so the file
   is not offered again.
 
-Messenger media is best kept with its chat. Once the Messages archive exists, it holds WhatsApp
-and Telegram media together with the conversation, and Photos can leave messenger media to it
-by default.
+Messenger media is best kept with its chat: the Messages archive holds it with the
+conversation, and Photos shows it from there (below).
+
+## Chats' pictures
+
+Photos shows the pictures and videos of its owner's chats in the Messages archive where the
+archive keeps them; nothing is copied, nothing written there.
+
+- **Paths** are `linked/<source>/<chat folder>/media/<file>`, the source being the archive
+  (`messages-<id>` on the server). Their sidecars are in the library, in `linked/<source>/`,
+  mirroring them.
+- **What they get:** the time the message was sent (a picture's own capture time wins), origin
+  `messenger`, the app's tag (`whatsapp`, `telegram`, `signal`, `threema`; `chat` for others),
+  and who sent it where as the description. Stickers and encrypted chats stay in Messages.
+- **Once:** a picture the library has already (the same bytes, from the camera or another
+  chat) is shown once, from the library.
+- **Deleting** one in Photos hides it (its fingerprint goes into `deleted.jsonl`); the chat keeps
+  it. Deleting the message or the chat in Messages takes it out of Photos.
+- **When:** after every chat import, after deleting in Messages, and when the server starts.
+- A shared library shows no one's chats.
+
+## The timeline
+
+```toml
+[timeline]
+hide_tags = ["whatsapp", "telegram", "signal", "threema"]   # the default
+```
+
+Photos with one of these tags stay out of the timeline and its counts; their tag's view, albums
+and search still show them. The web sets it from a tag's view ("Keep out of the timeline").
 
 Origins are decided by the rules above, on the device or the server, with no cloud service.
 Later a local model may sort `unknown` (memes and graphics against photos), but only to suggest,
@@ -326,7 +353,8 @@ Where tags come from:
 
 The user changes them: a tag taken away from a photo (in the viewer, or from photos chosen in
 the gallery: "Not <tag>" in a tag's view, or "Tag…") goes into `allod:tagsRejected` and is never
-given again, by rules or a model; one given goes into `allod:tags`.
+given again, by rules or a model; one given goes into `allod:tags`. Chats' pictures get their
+app's tag (`whatsapp`, …; see "Chats' pictures").
 
 Rules always apply. The model runs when an admin turns on automatic tags (after each photo
 import) or when someone asks for it ("Look for tags now"); it is downloaded once (about 160 MB)

@@ -1117,6 +1117,88 @@ describe("tags and questions", () => {
   });
 });
 
+describe("chats' pictures in Photos", () => {
+  it("shows them tagged by app, out of the timeline until asked, gone with their message", async () => {
+    const { photos, messages } = await libraries(anna);
+    const dir = join(work, "data", "users", "anna", "messages", "whatsapp", "Eve");
+    await mkdir(join(dir, "media"), { recursive: true });
+    await writeFile(
+      join(dir, "chat.toml"),
+      'title = "Eve"\nservice = "whatsapp"\nkind = "direct"\n',
+    );
+    const sharp = (await import("sharp")).default;
+    await sharp({ create: { width: 30, height: 20, channels: 3, background: "#a53" } })
+      .jpeg()
+      .toFile(join(dir, "media", "IMG-20240501-WA0001.jpg"));
+    await writeFile(
+      join(dir, "messages.jsonl"),
+      `${[
+        {
+          id: "e1",
+          time: "2024-05-01T10:00:00+02:00",
+          sender: "Eve",
+          text: "look",
+          attachments: [
+            { file: "media/IMG-20240501-WA0001.jpg", sha256: "x", size: 1, kind: "image" },
+          ],
+        },
+        {
+          id: "e2",
+          time: "2024-05-01T10:01:00+02:00",
+          sender: "Eve",
+          attachments: [{ file: "media/STK-1.webp", sha256: "y", size: 1, kind: "sticker" }],
+        },
+      ]
+        .map((m) => JSON.stringify(m))
+        .join("\n")}\n`,
+    );
+    const lib = server.context.state.libraryById(messages);
+    if (!lib) throw new Error("no messages library");
+    server.context.queueLinkChats(lib);
+    await server.context.idle();
+
+    const tagged = (await anna.call("GET", `/api/photos/${photos}/items?tag=whatsapp`)).data
+      .items as { path: string; taken: string }[];
+    expect(tagged).toHaveLength(1);
+    expect(tagged[0]?.path).toBe(
+      `linked/messages-${messages}/whatsapp/Eve/media/IMG-20240501-WA0001.jpg`,
+    );
+    expect(tagged[0]?.taken).toBe("2024-05-01T10:00:00+02:00");
+    const path = tagged[0]?.path as string;
+    const thumb = await anna.call(
+      "GET",
+      `/api/photos/${photos}/thumb?path=${encodeURIComponent(path)}&size=s`,
+    );
+    expect(thumb.status).toBe(200);
+
+    const timeline = async () =>
+      (
+        (await anna.call("GET", `/api/photos/${photos}/items?area=library`)).data.items as {
+          path: string;
+        }[]
+      ).map((i) => i.path);
+    expect(await timeline()).not.toContain(path);
+    const shown = await anna.call("PUT", `/api/photos/${photos}/timeline`, { hideTags: [] });
+    expect(shown.data).toEqual({ hideTags: [] });
+    expect(await timeline()).toContain(path);
+    await anna.call("PUT", `/api/photos/${photos}/timeline`, { hideTags: ["whatsapp"] });
+    expect(await timeline()).not.toContain(path);
+    expect(
+      (await anna.call("PUT", `/api/photos/${photos}/timeline`, { hideTags: ["No!"] })).status,
+    ).toBe(400);
+
+    // The message deleted in Messages: the picture leaves Photos.
+    await anna.call("POST", `/api/messages/${messages}/delete`, {
+      folder: "whatsapp/Eve",
+      ids: ["e1"],
+    });
+    await server.context.idle();
+    expect((await anna.call("GET", `/api/photos/${photos}/items?tag=whatsapp`)).data.items).toEqual(
+      [],
+    );
+  });
+});
+
 describe("hardening", () => {
   it("serves only the web app's own files", async () => {
     const web = join(work, "web");

@@ -23,6 +23,7 @@ import { MessageLibrary } from "@allod/messages-server";
 import { NotesLibrary } from "@allod/notes-server";
 import {
   CONFIG_FILE,
+  type LinkedFile,
   loadOrCreateConfig,
   PhotoLibrary,
   parseConfig,
@@ -438,12 +439,48 @@ export class Context {
           onWarning: (w) =>
             this.log(`photos ${lib.path}: ${w.message}${w.path ? ` (${w.path})` : ""}`),
           thumbnails: thumbnailBytes,
+          linked: this.linkedRoots(lib),
         });
       })();
       open.catch(() => this.photos.delete(lib.path));
       this.photos.set(lib.path, open);
     }
     return open;
+  }
+
+  /**
+   * The Messages archives whose chats' pictures a Photos library shows: its owner's own, by
+   * source id ("messages-7"). A shared library shows none.
+   */
+  linkedRoots(lib: Library): Record<string, string> {
+    if (lib.ownerId === null) return {};
+    return Object.fromEntries(
+      this.state
+        .libraries()
+        .filter((l) => l.app === "messages" && l.ownerId === lib.ownerId)
+        .map((l) => [`messages-${l.id}`, l.path]),
+    );
+  }
+
+  /** A Photos library's linked pictures: every plain chat's pictures and videos, by archive. */
+  async linkedFiles(lib: Library): Promise<{ source: string; files: LinkedFile[] }[]> {
+    const roots = this.linkedRoots(lib);
+    (await this.photoLibrary(lib)).setLinkedSources(roots);
+    const out: { source: string; files: LinkedFile[] }[] = [];
+    for (const [source, path] of Object.entries(roots)) {
+      const messages = this.state.libraries().find((l) => l.path === path && l.app === "messages");
+      if (!messages) continue;
+      out.push({ source, files: await chatPictures(await this.messageLibrary(messages)) });
+    }
+    return out;
+  }
+
+  /** After chats changed: the owner's Photos libraries show their pictures again. */
+  queueLinkChats(messages: Library): void {
+    if (messages.ownerId === null) return;
+    for (const lib of this.state.libraries())
+      if (lib.app === "photos" && lib.ownerId === messages.ownerId)
+        this.queueJob("link-chats", messages.ownerId, lib.id);
   }
 
   async messageLibrary(lib: Library): Promise<MessageLibrary> {
@@ -861,6 +898,10 @@ export class Context {
   /** On start: every folder read in place is read again, for what changed while Allod was off. */
   async scanFolders(): Promise<void> {
     const admin = this.state.users().find((u) => u.isAdmin);
+    // Chats' pictures too (imported before Photos showed them, or changed while Allod was off).
+    for (const lib of this.state.libraries())
+      if (lib.app === "messages" && (await readdir(lib.path).catch(() => [])).length)
+        this.queueLinkChats(lib);
     for (const lib of this.state.libraries().filter((l) => l.app === "photos")) {
       const config = await readFile(join(lib.path, CONFIG_FILE), "utf8").catch(() => "");
       if (!/^\[in_place\]/m.test(config)) continue;
@@ -1146,6 +1187,7 @@ export class Context {
           password: (account) => this.vault.get(this.mailSecret(lib.id, account)),
           ...(this.imap ? { connect: this.imap } : {}),
         },
+        ...(lib.app === "photos" ? { linked: () => this.linkedFiles(lib) } : {}),
       });
       this.state.updateJob(jobId, {
         status: "done",
@@ -1154,6 +1196,8 @@ export class Context {
         finishedAt: new Date().toISOString(),
       });
       this.log(`import #${jobId}: done`);
+      // New chats' pictures show in Photos.
+      if (lib.app === "messages") this.queueLinkChats(lib);
       // New photos get their tags right after, when automatic tags are on.
       if (lib.app === "photos" && kind.id !== "tag-photos" && this.autoTags()) {
         this.queueTagging(job.userId, lib.id);
@@ -1289,4 +1333,45 @@ export function formatBytes(bytes: number): string {
     i++;
   }
   return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)} ${units[i]}`;
+}
+
+/** The tag a chat app's pictures get in Photos. */
+const SERVICE_TAGS: Record<string, string> = {
+  whatsapp: "whatsapp",
+  telegram: "telegram",
+  signal: "signal",
+  threema: "threema",
+};
+
+/**
+ * The pictures and videos of an archive's plain chats (stickers left out), as Photos shows them:
+ * dated when sent, tagged by app, with who sent them where. Encrypted chats stay in Messages.
+ */
+async function chatPictures(archive: MessageLibrary): Promise<LinkedFile[]> {
+  const files: LinkedFile[] = [];
+  for (const chat of await archive.chats()) {
+    if (chat.encrypted) continue;
+    const tag = SERVICE_TAGS[chat.service.toLowerCase()] ?? "chat";
+    for (const m of await archive.chatMessages(chat.folder)) {
+      for (const a of m.attachments ?? []) {
+        if (a.kind !== "image" && a.kind !== "video") continue;
+        const epochMs = Date.parse(m.time);
+        const who = m.fromMe ? undefined : (m.sender ?? undefined);
+        const description = m.fromMe
+          ? `Sent to ${chat.title}`
+          : chat.kind === "group" || !who
+            ? `${who ? `From ${who} in ` : "In "}${chat.title}`
+            : `From ${who}`;
+        files.push({
+          rel: `${chat.folder}/${a.file}`,
+          ...(Number.isFinite(epochMs)
+            ? { time: { epochMs, source: "source", confidence: "medium" } }
+            : {}),
+          tags: [tag],
+          description,
+        });
+      }
+    }
+  }
+  return files;
 }

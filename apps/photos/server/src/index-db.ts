@@ -52,6 +52,8 @@ export interface ItemQuery {
    * original of an edit), and of each stack its cover.
    */
   primaryOnly?: boolean;
+  /** Leaves out items with any of these tags (the timeline's hidden tags). */
+  hideTags?: string[];
   /** Keyset paging: items after this one in the order (newest first). */
   after?: { sortMs: number; path: string };
   limit?: number;
@@ -78,6 +80,11 @@ function primary(table: string): string {
         AND (o.sort_ms < ${table}.sort_ms OR (o.sort_ms = ${table}.sort_ms AND o.path < ${table}.path)))))`;
 }
 const PRIMARY = primary("items");
+
+/** SQL: the item has none of these tags (one ? per tag). */
+function notTagged(tags: string[]): string {
+  return `NOT EXISTS (SELECT 1 FROM json_each(items.tags) WHERE value IN (${tags.map(() => "?").join(", ")}))`;
+}
 
 function dirOf(path: string): string {
   return path.slice(0, path.lastIndexOf("/") + 1);
@@ -322,7 +329,9 @@ export class PhotoIndex {
     }
     this.db
       .prepare("INSERT OR REPLACE INTO vectors (sha256, model, vec) VALUES (?, ?, ?)")
-      .run(sha256, model, new Uint8Array(bytes.buffer));
+      // No vector (a picture no tool can read): an empty blob; one on an empty ArrayBuffer
+      // would be bound as NULL.
+      .run(sha256, model, bytes.length ? new Uint8Array(bytes.buffer) : Buffer.alloc(0));
     this.vectorCache = undefined;
   }
 
@@ -447,6 +456,10 @@ export class PhotoIndex {
       params.push(query.tag);
     }
     if (query.primaryOnly) where.push(PRIMARY);
+    if (query.hideTags?.length) {
+      where.push(notTagged(query.hideTags));
+      params.push(...query.hideTags);
+    }
     if (query.after) {
       where.push("(sort_ms < ? OR (sort_ms = ? AND path < ?))");
       params.push(query.after.sortMs, query.after.sortMs, query.after.path);
@@ -484,24 +497,28 @@ export class PhotoIndex {
     ).map(fromRow);
   }
 
-  /** Counts per area, photos per year, and albums with their newest item as cover. */
-  summary(): {
+  /**
+   * Counts per area, photos per year, and albums with their newest item as cover. Areas and
+   * years leave out photos with a hidden tag; albums and tags count everything.
+   */
+  summary(hideTags: string[] = []): {
     areas: Record<string, number>;
     years: { year: number; count: number }[];
     albums: { name: string; count: number; cover: string; newest: number }[];
     tags: { name: string; count: number }[];
     questions: number;
   } {
+    const shown = hideTags.length ? ` AND ${notTagged(hideTags)}` : "";
     const areas = this.db
-      .prepare(`SELECT area, COUNT(*) AS n FROM items WHERE ${PRIMARY} GROUP BY area`)
-      .all() as { area: string; n: number }[];
+      .prepare(`SELECT area, COUNT(*) AS n FROM items WHERE ${PRIMARY}${shown} GROUP BY area`)
+      .all(...hideTags) as { area: string; n: number }[];
     const years = this.db
       .prepare(
         `SELECT CAST(substr(taken, 1, 4) AS INTEGER) AS year, COUNT(*) AS count FROM items
-         WHERE area = 'library' AND taken IS NOT NULL AND ${PRIMARY}
+         WHERE area = 'library' AND taken IS NOT NULL AND ${PRIMARY}${shown}
          GROUP BY year ORDER BY year DESC`,
       )
-      .all() as { year: number; count: number }[];
+      .all(...hideTags) as { year: number; count: number }[];
     const albums = this.db
       .prepare(
         `SELECT j.value AS name, COUNT(*) AS count, MAX(items.sort_ms) AS newest

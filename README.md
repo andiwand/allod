@@ -74,8 +74,10 @@ pnpm allod mail import mbox ~/Downloads/takeout-*.zip --library ~/Mail --account
 ```
 
 - **Photos:** every photo once, named by its capture time, details in XMP sidecars; photos
-  without a trustworthy date wait in `undated/`; chat media goes to `received/`; albums are
-  folders of hard links. Imports are safe to run again.
+  without a trustworthy date wait in `undated/`; chat media in a photo import goes to
+  `received/`; albums are folders of hard links. Imports are safe to run again. The pictures of
+  your chats in Messages show in Photos too, tagged by app (WhatsApp, …) and kept out of the
+  timeline until you open their tag and choose "Show in the timeline".
 - **WhatsApp:** exports hold at most 10,000 messages with media; a phone backup has everything
   (Android: the encrypted backup and its 64-digit key; iPhone: an unencrypted Finder backup).
   Export and backup merge without doubles.

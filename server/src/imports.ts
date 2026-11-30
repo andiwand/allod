@@ -13,7 +13,7 @@ import type { FileSpace } from "@allod/files-server";
 import type { MailLibrary } from "@allod/mail-server";
 import type { MessageLibrary } from "@allod/messages-server";
 import type { NotesLibrary } from "@allod/notes-server";
-import { dhash, type PhotoLibrary, SURE } from "@allod/photos-server";
+import { dhash, type LinkedFile, type PhotoLibrary, SURE } from "@allod/photos-server";
 import { basicAuth, readAccounts, syncAccount as syncDavAccount } from "@allod/source-dav";
 import { importFiles } from "@allod/source-files";
 import { importKeep } from "@allod/source-google-keep";
@@ -60,6 +60,11 @@ export interface ImportRun {
    * file), encrypted on arrival where the folder says so. Returns where it went.
    */
   files?: { put: (source: string, into: string, rel: string) => Promise<string> };
+  /**
+   * Photos: the pictures other apps keep that this library shows (a chat's, from the owner's
+   * Messages archives), by source.
+   */
+  linked?: () => Promise<{ source: string; files: LinkedFile[] }[]>;
 }
 
 export interface ImportKind {
@@ -605,6 +610,25 @@ export const importKinds: ImportKind[] = [
         onProgress({ phase: "Reading mail", done, total }),
       );
       return { messages: count };
+    },
+  },
+  {
+    id: "link-chats",
+    app: "photos",
+    hidden: true,
+    label: "Show chats' pictures",
+    hint: "Shows the pictures and videos of the owner's chats (Messages) in Photos, where they are.",
+    accept: "",
+    async run({ library, linked, onProgress }) {
+      const photos = library as PhotoLibrary;
+      const total = { files: 0, added: 0, changed: 0, gone: 0, hidden: 0, copies: 0 };
+      for (const { source, files } of (await linked?.()) ?? []) {
+        const s = await photos.scanLinked(source, files, (done, all, name) =>
+          onProgress({ phase: "Looking at chats' pictures", done, total: all, message: name }),
+        );
+        for (const key of Object.keys(total) as (keyof typeof total)[]) total[key] += s[key];
+      }
+      return total;
     },
   },
   {

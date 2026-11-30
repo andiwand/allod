@@ -31,7 +31,7 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { DateTime } from "luxon";
 import { parse as parseToml, stringify } from "smol-toml";
-import { type LibraryConfig, loadOrCreateConfig } from "./config.ts";
+import { type LibraryConfig, loadOrCreateConfig, saveConfig } from "./config.ts";
 import { isoWithOffset, type ResolvedTime, resolveCaptureTime } from "./dates.ts";
 import { ENCRYPTED_DIR, EncryptedPhotos, encryptsEverything, mediaTypeOf } from "./encrypted.ts";
 import { folderAlbum, JUNK } from "./folders.ts";
@@ -55,6 +55,7 @@ import type {
   Origin,
   PhotoRecord,
   Role,
+  SourceTime,
   StagedFile,
 } from "./types.ts";
 import { formatXmp, parseXmp } from "./xmp.ts";
@@ -71,6 +72,25 @@ export const DELETED_FILE = "deleted.jsonl";
 export const FOLDER_TOP = "folder";
 /** The source of files read from a folder in place, in their provenance. */
 const FOLDER_SOURCE = "folder";
+/**
+ * Files another app keeps (a chat's pictures in the Messages archive), shown where they are:
+ * "linked/<source>/whatsapp/Anna/media/IMG-…jpg". Their sidecars are in linked/<source>/ in the
+ * library, mirroring them; nothing is written where they are.
+ */
+export const LINKED_TOP = "linked";
+
+/** A file another app keeps, as that app describes it: where, when, and the tags it gets. */
+export interface LinkedFile {
+  /** Path below the source's root ("whatsapp/Anna/media/IMG-20240501-WA0003.jpg"). */
+  rel: string;
+  /** When it was sent: the picture is no newer. */
+  time?: SourceTime;
+  /** Tags it always has ("whatsapp"). */
+  tags: string[];
+  /** Said about it at the source (the chat, who sent it). */
+  description?: string;
+}
+
 /** Sidecars of a folder read in place, mirroring it, so that nothing is written into it. */
 export const SIDECAR_DIR = "sidecars";
 /** Names the user gives albums in the app, by album path. Part of the data. */
@@ -108,6 +128,8 @@ export interface OpenOptions {
    * are encrypted too). Without it they get none until the browser makes them.
    */
   thumbnails?: (file: string, size: "s" | "l", name: string) => Promise<Uint8Array | undefined>;
+  /** Where linked files are, by source ("messages-7" → its archive's folder). */
+  linked?: Record<string, string>;
 }
 
 /** Where a group's files go: a folder relative to the root and a base name without extension. */
@@ -128,6 +150,7 @@ const WRITES = [
   "supersede",
   "answerDuplicate",
   "answerTag",
+  "setHiddenTags",
   "setModelTags",
   "setHash",
   "scanCopies",
@@ -187,6 +210,7 @@ export class PhotoLibrary {
       options.onWarning ?? (() => {}),
     );
     library.thumbnails = options.thumbnails;
+    library.setLinkedSources(options.linked ?? {});
     if (index.isEmpty()) await library.rebuildIndex();
     await library.loadDeleted();
     await library.loadAlbumNames();
@@ -246,6 +270,7 @@ export class PhotoLibrary {
    */
   writable(path: string, record: PhotoRecord | undefined): boolean {
     const posix = toPosix(path);
+    if (inLinked(posix)) return false;
     if (!inFolder(posix)) return true;
     const inPlace = this.config.inPlace;
     if (!inPlace) return false;
@@ -440,6 +465,129 @@ export class PhotoLibrary {
     return summary;
   }
 
+  // ---------- files another app keeps (a chat's pictures) ----------
+
+  private linkedRoots = new Map<string, string>();
+
+  /** Where linked files are, by source; a source no longer given is left out of the gallery. */
+  setLinkedSources(roots: Record<string, string>): void {
+    this.linkedRoots = new Map(
+      Object.entries(roots).filter(([id]) => /^[a-z0-9][a-z0-9-]*$/.test(id)),
+    );
+  }
+
+  /**
+   * Shows the files a source keeps where they are: new and changed ones get a sidecar (in
+   * linked/<source>/), files no longer listed leave the gallery. A picture the library has
+   * already (the same bytes) is shown once, from the library; one deleted here stays out.
+   */
+  async scanLinked(
+    source: string,
+    files: LinkedFile[],
+    onProgress?: (done: number, total: number, name: string) => void,
+  ): Promise<ScanSummary> {
+    const base = this.linkedRoots.get(source);
+    if (!base) throw new Error(`no linked source ${source}`);
+    const prefix = `${LINKED_TOP}/${source}/`;
+    const known = this.index.withPrefix(prefix);
+    const summary: ScanSummary = {
+      files: files.length,
+      added: 0,
+      changed: 0,
+      moved: 0,
+      gone: 0,
+      hidden: 0,
+      copies: 0,
+    };
+    const at = isoWithOffset(DateTime.now());
+    const seen = new Set<string>();
+    let done = 0;
+    for (const f of files) {
+      const relPath = `${prefix}${toPosix(f.rel)}`;
+      if (!isMediaName(relPath)) continue;
+      seen.add(relPath);
+      onProgress?.(++done, files.length, basename(f.rel));
+      let abs: string;
+      try {
+        abs = this.resolve(relPath);
+      } catch {
+        continue;
+      }
+      const info = await stat(abs).catch(() => undefined);
+      if (!info?.isFile()) continue;
+      const sidecar = await stat(this.sidecarPath(relPath)).catch(() => undefined);
+      if (sidecar && sidecar.mtimeMs >= info.mtimeMs && this.index.item(relPath)) continue;
+      const sha256 = await hashFile(abs).catch(() => undefined);
+      if (!sha256) continue;
+      if (this.deleted.has(sha256)) {
+        summary.hidden++;
+        continue;
+      }
+      // The same picture is there already (from the camera, or another chat): shown once.
+      const other = this.index.get(sha256);
+      if (other && other !== relPath && (await stat(this.resolve(other)).catch(() => undefined))) {
+        this.index.remove(relPath);
+        summary.copies++;
+        continue;
+      }
+      await this.writes.run(async () => {
+        const before = sidecar ? await this.readSidecar(relPath).catch(() => undefined) : undefined;
+        if (before?.sha256 === sha256) {
+          this.index.put(sha256, relPath);
+          this.index.putItem(relPath, before);
+          return;
+        }
+        const name = basename(f.rel);
+        const member: ItemMember = {
+          role: "original",
+          file: { path: abs, sha256, size: info.size },
+          hints: {
+            originalName: name,
+            ...(f.time ? { time: f.time } : {}),
+            ...(f.description ? { description: f.description } : {}),
+          },
+        };
+        const facts = await this.metadata.read(abs, name);
+        const record = buildRecord(
+          member,
+          facts,
+          this.resolveTime(member, facts),
+          "messenger",
+          source,
+          at,
+          [],
+        );
+        record.tags = [...new Set([...record.tags, ...f.tags])];
+        if (before) {
+          this.index.dropQuestions(relPath);
+          carryOver(before, record, undefined);
+        }
+        await this.writeSidecar(relPath, record);
+        this.index.put(sha256, relPath);
+        if (before) summary.changed++;
+        else summary.added++;
+      });
+    }
+    await this.writes.run(async () => {
+      for (const path of known) {
+        if (seen.has(path) || !this.index.item(path)) continue;
+        this.index.remove(path);
+        summary.gone++;
+      }
+    });
+    return summary;
+  }
+
+  /** Tags whose photos stay out of the timeline (still found by their tag, albums, search). */
+  get hiddenTags(): string[] {
+    return this.config.timeline.hideTags;
+  }
+
+  async setHiddenTags(tags: string[]): Promise<void> {
+    this.config.timeline.hideTags = [...new Set(tags)];
+    await saveConfig(this.root, this.config);
+  }
+
   private deleted = new Set<string>();
 
   private async loadDeleted(): Promise<void> {
@@ -485,7 +633,7 @@ export class PhotoLibrary {
       // Album links: files in its album folders with the same inode, or copies of it (on file
       // systems without hard links).
       const info = await stat(abs).catch(() => undefined);
-      if (info && !inFolder(target.path)) {
+      if (info && !inFolder(target.path) && !inLinked(target.path)) {
         for (const album of record?.albums ?? []) {
           const dir = join(this.root, ALBUMS_DIR, ...album.split("/"));
           for (const name of await listDir(dir)) {
@@ -1355,6 +1503,7 @@ export class PhotoLibrary {
   /** Where a file's sidecar is: next to it, or (in a folder read in place) in sidecars/. */
   private sidecarPath(relPath: string): string {
     const posix = toPosix(relPath);
+    if (inLinked(posix)) return join(this.root, ...`${posix}.xmp`.split("/"));
     if (inFolder(posix)) {
       return join(
         this.root,
@@ -1371,7 +1520,8 @@ export class PhotoLibrary {
 
   private async writeSidecar(relPath: string, record: PhotoRecord): Promise<void> {
     const path = this.sidecarPath(relPath);
-    if (inFolder(toPosix(relPath))) await mkdir(dirname(path), { recursive: true });
+    if (inFolder(toPosix(relPath)) || inLinked(toPosix(relPath)))
+      await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.${randomUUID()}.tmp`;
     await writeFile(tmp, formatXmp(record));
     await rename(tmp, path);
@@ -1448,7 +1598,14 @@ export class PhotoLibrary {
 
   /** Gallery items, newest first. See PhotoIndex.items. */
   items(query: ItemQuery = {}): GalleryItem[] {
-    return this.index.items(query);
+    // The timeline (and undated) leave out hidden tags; a tag's or an album's view shows all.
+    const timeline =
+      (query.area === "library" || query.area === "undated") &&
+      query.album === undefined &&
+      query.tag === undefined;
+    return this.index.items(
+      timeline && !query.hideTags ? { ...query, hideTags: this.hiddenTags } : query,
+    );
   }
 
   item(path: string): GalleryItem | undefined {
@@ -1462,8 +1619,9 @@ export class PhotoLibrary {
   summary(): Omit<ReturnType<PhotoIndex["summary"]>, "albums"> & {
     albums: (ReturnType<PhotoIndex["summary"]>["albums"][number] & { title?: string })[];
     inPlace?: { folder: string; imports: string; write: boolean };
+    hiddenTags: string[];
   } {
-    const summary = this.index.summary();
+    const summary = this.index.summary(this.hiddenTags);
     const inPlace =
       this.config.inPlace && this.folder
         ? { ...this.config.inPlace, folder: this.folder }
@@ -1475,6 +1633,7 @@ export class PhotoLibrary {
         return title ? { ...a, title } : a;
       }),
       ...(inPlace ? { inPlace } : {}),
+      hiddenTags: this.hiddenTags,
     };
   }
 
@@ -1486,6 +1645,14 @@ export class PhotoLibrary {
   /** The absolute path of a file in the library, refusing anything outside it. */
   resolve(path: string): string {
     const posix = toPosix(path);
+    if (inLinked(posix)) {
+      const [, source = "", ...rest] = posix.split("/");
+      const base = this.linkedRoots.get(source);
+      if (!base || !rest.length) throw new Error("no such file");
+      const abs = join(base, ...rest);
+      if (!isInside(base, abs) || path.includes("\0")) throw new Error("path outside the library");
+      return abs;
+    }
     const inside = this.folder && (posix === FOLDER_TOP || posix.startsWith(`${FOLDER_TOP}/`));
     const base = inside ? (this.folder as string) : this.root;
     const abs = inside ? join(base, posix.slice(FOLDER_TOP.length + 1)) : join(this.root, path);
@@ -1507,7 +1674,7 @@ export class PhotoLibrary {
     sourceId: string,
   ): Promise<void> {
     // A folder read in place gets no album folders: its albums live in the sidecars.
-    if (inFolder(toPosix(relPath))) return;
+    if (inFolder(toPosix(relPath)) || inLinked(toPosix(relPath))) return;
     const dir = join(this.root, ALBUMS_DIR, ...albumPath(album).split("/"));
     await mkdir(dir, { recursive: true });
     await this.writeAlbumFile(dir, album, sourceId);
@@ -1570,6 +1737,9 @@ export class PhotoLibrary {
       ];
       // A folder read in place: its sidecars are in sidecars/, its files in the folder.
       if (this.folder) tops.push([join(this.root, SIDECAR_DIR), this.folder]);
+      // Files another app keeps: sidecars in linked/<source>/, files where that app has them.
+      for (const [source, base] of this.linkedRoots)
+        tops.push([join(this.root, LINKED_TOP, source), base]);
       for (const [top, files] of tops) {
         for await (const sidecar of walk(top)) {
           if (!sidecar.endsWith(".xmp")) continue;
@@ -1581,14 +1751,16 @@ export class PhotoLibrary {
             this.onWarning({ message: "not an Allod sidecar, skipped", path: sidecar });
             continue;
           }
+          const linked = [...this.linkedRoots].find(([, base]) => base === files)?.[0];
           if (!(await stat(file).catch(() => undefined))?.isFile()) {
             // In a folder read in place that is normal: the file was moved or is offline.
-            if (files !== this.folder)
+            if (files !== this.folder && !linked)
               this.onWarning({ message: "sidecar without its file, skipped", path: sidecar });
             continue;
           }
-          const relPath =
-            files === this.folder
+          const relPath = linked
+            ? `${LINKED_TOP}/${linked}/${toPosix(relative(files, file))}`
+            : files === this.folder
               ? `${FOLDER_TOP}/${toPosix(relative(this.folder, file))}`
               : toPosix(relative(this.root, file));
           if (this.withMetaTags(relPath, record)) await this.writeSidecar(relPath, record);
@@ -1633,6 +1805,11 @@ export interface ScanSummary {
 function isInside(base: string, abs: string): boolean {
   const rel = relative(base, abs);
   return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+/** True for a file another app keeps, shown where it is. */
+function inLinked(path: string): boolean {
+  return path.startsWith(`${LINKED_TOP}/`);
 }
 
 /** True for a path in a folder read in place. */

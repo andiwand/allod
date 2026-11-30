@@ -18,6 +18,8 @@ export {
   DELETED_FILE,
   type DeletedEntry,
   LIBRARY_DIR,
+  LINKED_TOP,
+  type LinkedFile,
   PhotoLibrary,
   RECEIVED_DIR,
   UNDATED_DIR,

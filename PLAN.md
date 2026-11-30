@@ -30,7 +30,9 @@ formats in the specs.
 
 - **Photos** ([spec](spec/photos.md)): Takeout and plain imports, folders read in place, XMP
   sidecars, albums as hard links, undated and received media apart, stacks, tags and search by
-  text (CLIP), "Needs you", phone backup over WebDAV.
+  text (CLIP), "Needs you", phone backup over WebDAV; chats' pictures shown from Messages where
+  they are, tagged by app and out of the timeline until asked (tags kept out of it in
+  `[timeline]`).
 - **Messages** ([spec](spec/messages.md)): WhatsApp exports and backups merged, Telegram,
   Signal Desktop, Threema; conversations across services; search.
 - **Mail** ([spec](spec/mail.md)): Maildir, IMAP sync (presets, Gmail labels), mbox and Takeout,
@@ -127,6 +129,5 @@ co-editing. Layout: see [AGENTS.md](AGENTS.md).
 - A shared core (maybe Rust), and when?
 - Our own sync protocol, or WebDAV + sync tokens, or Automerge's?
 - Which openly licensed models by default?
-- Should Photos also show the media the Messages archive keeps?
 
 MIT licence; OpenDocument.core keeps its own.

@@ -350,7 +350,7 @@ async function stackAction(action: "cover" | "unstack") {
                 class:good={r.dateConfidence === "high" || r.dateConfidence === "user"}
                 class:warn={r.dateConfidence === "low" || r.dateConfidence === "none"}
               >
-                {SOURCES[r.dateSource ?? ""] ?? (r.dateConfidence === "none" ? "No trustworthy date" : r.dateConfidence)}
+                {shown.path.startsWith("linked/") && r.dateSource === "source" ? "When it was sent" : SOURCES[r.dateSource ?? ""] ?? (r.dateConfidence === "none" ? "No trustworthy date" : r.dateConfidence)}
               </span>
               {#if r.dateGuess}<small>Only known: {SOURCES[r.dateGuessSource ?? ""] ?? "a guess"}, {formatDateTime(r.dateGuess)}</small>{/if}
             </dd>
@@ -421,7 +421,7 @@ async function stackAction(action: "cover" | "unstack") {
             <dt><Icon name="import" size={16} /> Came from</dt>
             <dd>
               {#each r.provenance as p, i (i)}
-                <span class="prov">{SOURCE_NAMES[p.source] ?? p.source} <small>{formatDateTime(p.at)}</small></span>
+                <span class="prov">{SOURCE_NAMES[p.source] ?? (p.source.startsWith("messages-") ? "A chat, in Messages" : p.source)} <small>{formatDateTime(p.at)}</small></span>
               {/each}
             </dd>
           </div>

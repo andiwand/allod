@@ -34,6 +34,8 @@ export interface Summary {
   inPlace?: { folder: string; imports: string; write: boolean };
   /** Questions for the user: possible copies and unsure tags. */
   questions: number;
+  /** Tags whose photos stay out of the timeline (chats' pictures, by default). */
+  hiddenTags: string[];
 }
 
 /** How tags read in the app. */
@@ -55,6 +57,11 @@ export const TAG_NAMES: Record<string, string> = {
   art: "Art",
   night: "Night",
   sport: "Sport",
+  whatsapp: "WhatsApp",
+  telegram: "Telegram",
+  signal: "Signal",
+  threema: "Threema",
+  chat: "Chats",
 };
 export const tagName = (tag: string) => TAG_NAMES[tag] ?? tag;
 

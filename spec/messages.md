@@ -189,4 +189,3 @@ messages/
 
 - Reactions, edits and polls: not in WhatsApp's text export, and not yet read from backups
   (replies are).
-- Should images from chats also appear in Photos (as `received/messenger/`), or only here?

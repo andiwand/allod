@@ -23,8 +23,18 @@ export interface InPlaceConfig {
   write: boolean;
 }
 
+/** What the timeline shows. */
+export interface TimelineConfig {
+  /** Photos with one of these tags stay out of the timeline (found by the tag, albums, search). */
+  hideTags: string[];
+}
+
+/** Chats' pictures are shown in Photos, tagged by their app; out of the timeline by default. */
+export const DEFAULT_HIDDEN_TAGS = ["whatsapp", "telegram", "signal", "threema"];
+
 export interface LibraryConfig {
   layout: LayoutConfig;
+  timeline: TimelineConfig;
   inPlace?: InPlaceConfig;
   origins: Record<Origin, Destination>;
   /** The raw TOML, so that sections we don't know (sources, later options) are kept. */
@@ -49,6 +59,7 @@ export function defaultConfig(): LibraryConfig {
   return {
     layout: { library: DEFAULT_LIBRARY_TEMPLATE, defaultTimezone: systemTimezone() },
     origins: { ...DEFAULT_ORIGINS },
+    timeline: { hideTags: [...DEFAULT_HIDDEN_TAGS] },
     raw: {},
   };
 }
@@ -106,6 +117,16 @@ export function parseConfig(text: string): LibraryConfig {
     };
   }
 
+  const timeline = raw.timeline;
+  if (timeline !== undefined) {
+    if (!isRecord(timeline)) throw new ConfigError("[timeline] must be a table");
+    const hide = timeline.hide_tags;
+    if (hide !== undefined) {
+      if (!Array.isArray(hide) || hide.some((t) => typeof t !== "string"))
+        throw new ConfigError("timeline.hide_tags: a list of tags");
+      config.timeline.hideTags = hide as string[];
+    }
+  }
   const origins = raw.origins;
   if (origins !== undefined) {
     if (!isRecord(origins)) throw new ConfigError("[origins] must be a table");
@@ -139,6 +160,10 @@ export function formatConfig(config: LibraryConfig): string {
     default_timezone: config.layout.defaultTimezone,
   };
   raw.origins = { ...config.origins };
+  raw.timeline = {
+    ...(isRecord(raw.timeline) ? raw.timeline : {}),
+    hide_tags: config.timeline.hideTags,
+  };
   if (config.inPlace) {
     raw.in_place = {
       folder: config.inPlace.folder,
