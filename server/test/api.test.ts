@@ -1468,6 +1468,47 @@ describe("hardening", () => {
     await second.close();
   });
 
+  it("starts an import again that the server stopped during, but not again and again", async () => {
+    const dataDir = join(work, "resume");
+    const first = new Context({ dataDir, runJobs: false, log: () => {} });
+    const user = await first.createUser({ username: "dora", password: "long enough" });
+    const lib = first.state.librariesFor(user.id).find((l) => l.app === "photos");
+    const drop = join(first.tmpDir(), "drop-resumed");
+    await mkdir(join(drop, "Trip"), { recursive: true });
+    const sharp = (await import("sharp")).default;
+    await sharp({ create: { width: 20, height: 20, channels: 3, background: "#753" } })
+      .jpeg()
+      .toFile(join(drop, "Trip", "a.jpg"));
+    const job = first.state.createJob({
+      userId: user.id,
+      libraryId: lib?.id as number,
+      kind: "files",
+      inputs: [join(drop, "Trip")],
+      options: { uploads: [], secrets: [], dropDir: drop },
+    });
+    // It was running when the server stopped (an update).
+    first.state.updateJob(job.id, { status: "running", startedAt: new Date().toISOString() });
+    const stuck = first.state.createJob({
+      userId: user.id,
+      libraryId: lib?.id as number,
+      kind: "files",
+      inputs: ["/nowhere"],
+      options: { uploads: [], secrets: [], resumed: 2 },
+    });
+    first.state.updateJob(stuck.id, { status: "running" });
+    await first.close();
+    const second = new Context({ dataDir, log: () => {} });
+    await second.idle();
+    expect(second.state.job(job.id)).toMatchObject({
+      status: "done",
+      summary: { added: 1 },
+      options: { resumed: 1 },
+    });
+    expect(second.state.job(stuck.id)).toMatchObject({ status: "failed" });
+    expect(second.state.job(stuck.id)?.error).toMatch(/again and again/);
+    await second.close();
+  });
+
   it("clears scratch space left by a stop, but keeps what queued jobs still need", async () => {
     const dataDir = join(work, "scratch");
     const first = new Context({ dataDir, runJobs: false, log: () => {} });

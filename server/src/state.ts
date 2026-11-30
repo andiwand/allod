@@ -807,7 +807,10 @@ export class State {
   updateJob(
     id: number,
     patch: Partial<
-      Pick<Job, "status" | "progress" | "summary" | "error" | "startedAt" | "finishedAt">
+      Pick<
+        Job,
+        "status" | "progress" | "summary" | "error" | "startedAt" | "finishedAt" | "options"
+      >
     >,
   ): void {
     const columns: Record<string, string> = {
@@ -817,6 +820,7 @@ export class State {
       error: "error",
       startedAt: "started_at",
       finishedAt: "finished_at",
+      options: "options",
     };
     for (const [key, value] of Object.entries(patch)) {
       const column = columns[key];

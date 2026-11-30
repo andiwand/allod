@@ -92,6 +92,9 @@ export interface Place {
   shared: boolean;
 }
 
+/** How often a job the server stopped during is started again before it counts as failed. */
+const RESUME_LIMIT = 2;
+
 export class Context {
   readonly dataDir: string;
   readonly configDir: string;
@@ -152,13 +155,29 @@ export class Context {
     };
     this.imap = options.imap;
     if (!this.runJobs) return;
-    // Jobs that were running when the server stopped did not finish.
+    // Jobs that were running when the server stopped (an update, a restart) start again: imports
+    // are safe to repeat. Not one that needs a password (the server keeps none), nor one that
+    // was started again twice already: it may be what stops the server.
     for (const job of this.state.jobs({ status: "running", limit: 1000 })) {
+      const needsSecret = ((job.options.secrets as string[] | undefined) ?? []).length > 0;
+      const resumed = Number(job.options.resumed ?? 0);
+      if (needsSecret || resumed >= RESUME_LIMIT) {
+        this.state.updateJob(job.id, {
+          status: "failed",
+          error: needsSecret
+            ? "the server stopped during the import; start it again (imports are safe to repeat)"
+            : "the server stopped during this import again and again; start it again to try once more",
+          finishedAt: new Date().toISOString(),
+        });
+        continue;
+      }
       this.state.updateJob(job.id, {
-        status: "failed",
-        error: "the server stopped during the import; start it again (imports are safe to repeat)",
-        finishedAt: new Date().toISOString(),
+        status: "queued",
+        startedAt: null,
+        progress: null,
+        options: { ...job.options, resumed: resumed + 1 },
       });
+      this.log(`import #${job.id} ${job.kind}: the server stopped during it; starting it again`);
     }
     // Oldest first, as they were queued; scratch space left by a stop is cleared before.
     const queued = this.state.jobs({ status: "queued", limit: 1000 }).reverse();

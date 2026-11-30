@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **An import the server stopped during starts again by itself** (after an update or a
+  restart), instead of failing; imports are safe to repeat. Not one that needs a password, and
+  not one the server stopped during twice already.
+
 - **Photos: turn photos.** In the viewer (the turn button, or R; Shift+R turns left) or for
   chosen photos ("Turn"). The turn is kept in the photo's details; the file stays as it is, and
   a download is the original.
