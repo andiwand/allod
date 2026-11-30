@@ -1,6 +1,6 @@
 {
   "name": "@allod/server",
-  "version": "0.13.2",
+  "version": "0.13.3",
   "private": true,
   "description": "The Allod server and command line",
   "type": "module",

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.3 — 2026-11-30
 
 - **Photos: tags are yours to fix.** In the viewer's details a wrong tag goes with its ✕ and
   another comes from "+ Tag"; for many photos at once, choose them and use "Not <tag>" (in a
