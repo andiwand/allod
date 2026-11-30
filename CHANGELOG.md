@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.12.0 — 2026-11-30
 
 - **Import from a link.** On the Import page, "From a link" takes download links (one per
