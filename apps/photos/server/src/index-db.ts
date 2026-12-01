@@ -448,15 +448,29 @@ export class PhotoIndex {
     this.db.prepare("DELETE FROM review WHERE a = ? OR b = ?").run(path, path);
   }
 
-  /** Photos with tags still to ask about. */
-  tagQuestions(limit = 200): GalleryItem[] {
+  /** Photos with tags still to ask about (about `tag`, if given). */
+  tagQuestions(limit = 200, tag?: string): GalleryItem[] {
+    const about = tag
+      ? " AND EXISTS (SELECT 1 FROM json_each(items.asks) j WHERE j.value = ?)"
+      : "";
     return (
       this.db
         .prepare(
-          `SELECT * FROM items WHERE asks != '[]' AND ${PRIMARY} ORDER BY sort_ms DESC LIMIT ?`,
+          `SELECT * FROM items WHERE asks != '[]' AND ${PRIMARY}${about}
+           ORDER BY sort_ms DESC LIMIT ?`,
         )
-        .all(limit) as unknown as ItemRow[]
+        .all(...(tag ? [tag] : []), limit) as unknown as ItemRow[]
     ).map(fromRow);
+  }
+
+  /** How many photos each tag still has a question about, most first. */
+  tagQuestionCounts(): { tag: string; count: number }[] {
+    return this.db
+      .prepare(
+        `SELECT j.value AS tag, COUNT(*) AS count FROM items, json_each(items.asks) j
+         WHERE ${PRIMARY} GROUP BY j.value ORDER BY count DESC, j.value`,
+      )
+      .all() as { tag: string; count: number }[];
   }
 
   /** Gallery items, newest first. */
@@ -539,7 +553,10 @@ export class PhotoIndex {
       coverRotation?: number;
     }[];
     tags: { name: string; count: number }[];
+    /** Possible copies to decide on. */
     questions: number;
+    /** Photos with tags a model wasn't sure of: to check, when the user likes. */
+    tagChecks: number;
   } {
     const shown = hideTags.length ? ` AND ${notTagged(hideTags)}` : "";
     const areas = this.db
@@ -600,7 +617,8 @@ export class PhotoIndex {
         };
       }),
       tags,
-      questions: asked.n + dupes.n,
+      questions: dupes.n,
+      tagChecks: asked.n,
     };
   }
 

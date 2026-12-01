@@ -234,6 +234,19 @@ describe("the same picture twice", () => {
     expect((await read(q?.a as string)).notSame).toHaveLength(1);
   });
 
+  it("answers all at once: as versions, or Allod's pick where it has one", async () => {
+    await add("twin", "camera-roll");
+    await add("original", "phone");
+    expect(library.summary().questions).toBe(1);
+    // Allod can't tell this pair apart: its pick leaves it asked.
+    expect(await library.answerAllDuplicates("suggested")).toBe(0);
+    expect(library.questions().duplicates).toHaveLength(1);
+    expect(await library.answerAllDuplicates("stack")).toBe(1);
+    expect(library.questions().duplicates).toEqual([]);
+    expect(library.items({})).toHaveLength(2);
+    expect(library.items({ primaryOnly: true })).toHaveLength(1);
+  });
+
   it("finds copies again after a rebuild, without replacing anything", async () => {
     await add("twin", "camera-roll");
     await add("original", "phone");
@@ -376,5 +389,25 @@ describe("tags", () => {
     await library.setModelTags(path, { landscape: 0.95 });
     expect((await read(path)).tags).toEqual(["phone"]);
     expect(library.summary().tags).toEqual([{ name: "phone", count: 1 }]);
+  });
+
+  it("asks about one tag for many photos, and takes the answers at once", async () => {
+    const a = (await add("original", "phone"))?.path as string;
+    const b = (await add("twin", "camera-roll"))?.path as string;
+    await library.setModelTags(a, { animal: 0.31, food: 0.3 });
+    await library.setModelTags(b, { animal: 0.4 });
+    expect(library.questions().tagCounts).toEqual([
+      { tag: "animal", count: 2 },
+      { tag: "food", count: 1 },
+    ]);
+    expect(library.summary().tagChecks).toBe(2);
+    expect(library.questions("food").tags.map((i) => i.path)).toEqual([a]);
+    await library.answerTags("animal", [
+      { path: a, fits: false },
+      { path: b, fits: true },
+    ]);
+    expect(library.questions().tagCounts).toEqual([{ tag: "food", count: 1 }]);
+    expect((await read(b)).tags).toContain("animal");
+    expect((await read(a)).tagsRejected).toEqual(["animal"]);
   });
 });

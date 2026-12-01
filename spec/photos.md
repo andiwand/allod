@@ -448,8 +448,13 @@ One page collects what Allod isn't sure of, for the user to decide:
 - **The same picture?** Two copies side by side, with what tells them apart (size, file size,
   camera, date, where each came from) and which one looks better. Keep one (it gets everything
   the other knew; the other is deleted for good with its fingerprint), keep both as versions (a
-  stack, see "Stacks"), or say they are different pictures (`allod:notSame`).
-- **Tags to check:** "Is this a landscape?" Yes adds the tag, no rejects it for good.
+  stack, see "Stacks"), or say they are different pictures (`allod:notSame`). A large library
+  has hundreds of these (mostly bursts), so all can be answered at once: every pair kept as
+  versions (nothing is deleted), or the better copy kept in the pairs where Allod can tell
+  (after a confirmation, since the others are deleted). Only these count in the tab's badge.
+- **Tags to check** (optional, no badge): one tag at a time ("Is this a document?"), its photos
+  in a grid, the likely ones (score from 0.35) ticked already. The user ticks or unticks and
+  saves the page: ticked ones get the tag, the others reject it for good; the next photos follow.
 - **Undated photos:** a link to them, where they can be dated (see "Fixing dates").
 
 The answers go into the sidecars and `deleted.jsonl`; the open questions themselves are a cache

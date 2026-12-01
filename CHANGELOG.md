@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Photos: "Needs you" all at once.** Possible copies can be answered together: keep every
+  pair as versions (nothing is deleted), or keep the better copy wherever Allod can tell. Tags
+  to check go one tag at a time, as a grid with the likely photos ticked already, saved a page
+  at a time. They are optional now and no longer count in the "Needs you" badge.
+
 ## 0.17.0 — 2026-12-01
 
 - **Messages: reactions.** The emoji people put on messages are kept and shown under them

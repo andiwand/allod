@@ -42,8 +42,10 @@ export interface Summary {
   tags: { name: string; count: number }[];
   /** A folder of the user's read in place: nothing in it renamed or moved. */
   inPlace?: { folder: string; imports: string; write: boolean };
-  /** Questions for the user: possible copies and unsure tags. */
+  /** Possible copies for the user to decide on. */
   questions: number;
+  /** Photos with tags a model wasn't sure of: to check when the user likes. */
+  tagChecks?: number;
   /** Tags whose photos stay out of the timeline (chats' pictures, by default). */
   hiddenTags: string[];
 }
@@ -101,8 +103,14 @@ export interface CopySide {
 }
 
 export interface Questions {
+  /** The first 100 pairs of possible copies. */
   duplicates: { key: string; suggest: "a" | "b" | "unsure"; a: CopySide; b: CopySide }[];
-  tags: { item: GalleryItem; asks: string[] }[];
+  /** How many pairs there are, and in how many Allod knows which copy is better. */
+  duplicateCount: number;
+  suggested: number;
+  /** Photos asked about (the tag asked for), with the model's score for it. */
+  tags: { item: GalleryItem; asks: string[]; score?: number }[];
+  tagCounts: { tag: string; count: number }[];
 }
 
 export interface PhotoRecord {

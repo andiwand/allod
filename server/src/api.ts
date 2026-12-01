@@ -449,7 +449,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   /** What Allod isn't sure of: possible copies (with what tells them apart) and unsure tags. */
   router.get("/api/photos/:id/questions", async (req) => {
     const { photos: library } = await photos(req);
-    const { duplicates, tags } = library.questions();
+    const tag = req.query.get("tag") ?? undefined;
+    const { duplicates, tags, tagCounts } = library.questions(tag);
     const side = async (path: string) => {
       const item = library.item(path);
       if (!item) return undefined;
@@ -469,7 +470,22 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       const b = await side(q.b);
       if (a && b) pairs.push({ key: q.key, suggest: q.suggest, a, b });
     }
-    return { duplicates: pairs, tags: tags.map((item) => ({ item, asks: item.asks })) };
+    // About one tag: how sure the model was, so that the likely ones can be ticked already.
+    const scored = await Promise.all(
+      tags.map(async (item) => {
+        const score = tag
+          ? (await library.record(item.path).catch(() => undefined))?.tagScores?.[tag]
+          : undefined;
+        return { item, asks: item.asks, ...(score !== undefined ? { score } : {}) };
+      }),
+    );
+    return {
+      duplicates: pairs,
+      duplicateCount: duplicates.length,
+      suggested: duplicates.filter((q) => q.suggest !== "unsure").length,
+      tags: scored,
+      tagCounts,
+    };
   });
 
   router.post("/api/photos/:id/answer", async (req) => {
@@ -479,12 +495,33 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const body = await readJson<{
       duplicate?: string;
       keep?: "a" | "b" | "stack" | "both";
+      /** All copy questions at once: keep both as versions, or Allod's pick where it has one. */
+      duplicates?: "stack" | "suggested";
       path?: string;
       tag?: string;
       fits?: boolean;
+      /** One tag for many photos: these fit, those don't. */
+      yes?: string[];
+      no?: string[];
     }>(req);
     try {
-      if (body.duplicate !== undefined) {
+      if (body.duplicates !== undefined) {
+        if (body.duplicates !== "stack" && body.duplicates !== "suggested") {
+          throw new HttpError(400, "duplicates: stack or suggested");
+        }
+        const answered = await library.answerAllDuplicates(body.duplicates, user.username);
+        ctx.usage.invalidate();
+        return { ok: true, answered };
+      }
+      if (body.tag !== undefined && (Array.isArray(body.yes) || Array.isArray(body.no))) {
+        const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+        const answers = [
+          ...list(body.yes).map((path) => ({ path, fits: true })),
+          ...list(body.no).map((path) => ({ path, fits: false })),
+        ];
+        if (answers.length > 1000) throw new HttpError(400, "at most 1000 photos at once");
+        await library.answerTags(String(body.tag), answers);
+      } else if (body.duplicate !== undefined) {
         if (!["a", "b", "stack", "both"].includes(String(body.keep))) {
           throw new HttpError(400, "keep: a, b, stack or both");
         }

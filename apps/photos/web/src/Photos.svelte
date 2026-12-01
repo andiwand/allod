@@ -624,9 +624,10 @@ let linkingAlbum = $state(false);
               Undated <span class="count">{count(summary.areas.undated)}</span>
             </button>
           {/if}
-          {#if summary?.questions}
+          {#if summary?.questions || summary?.tagChecks}
             <button role="tab" aria-selected={view === "review"} onclick={() => navigate(`${base}/review`)}>
-              Needs you <span class="count attention">{count(summary.questions)}</span>
+              Needs you
+              {#if summary.questions}<span class="count attention">{count(summary.questions)}</span>{/if}
             </button>
           {/if}
           {#if summary?.areas.received}

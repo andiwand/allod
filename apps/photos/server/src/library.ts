@@ -1034,9 +1034,41 @@ export class PhotoLibrary {
     await this.delete(loserPath, { supersededBy: keeper.sha256, ...(by ? { by } : {}) });
   }
 
-  /** Questions for the user: possible copies, and tags a model wasn't sure of. */
-  questions(): { duplicates: DuplicateQuestion[]; tags: GalleryItem[] } {
-    return { duplicates: this.index.questions(), tags: this.index.tagQuestions() };
+  /**
+   * Questions for the user: possible copies, and tags a model wasn't sure of (the photos asked
+   * about `tag`, if given, else about any), with how many photos each tag asks about.
+   */
+  questions(tag?: string): {
+    duplicates: DuplicateQuestion[];
+    tags: GalleryItem[];
+    tagCounts: { tag: string; count: number }[];
+  } {
+    return {
+      duplicates: this.index.questions(),
+      tags: this.index.tagQuestions(200, tag),
+      tagCounts: this.index.tagQuestionCounts(),
+    };
+  }
+
+  /**
+   * Answers all copy questions at once: "stack" keeps both of every pair as versions (nothing
+   * is deleted; the better one, where Allod has a view, on top), "suggested" keeps the better
+   * one where Allod has a view and leaves the others asked. Returns how many were answered.
+   */
+  async answerAllDuplicates(how: "stack" | "suggested", by?: string): Promise<number> {
+    let done = 0;
+    for (const q of this.index.questions()) {
+      // An earlier answer may have dealt with it (a stack, a deleted copy).
+      if (!this.index.item(q.a) || !this.index.item(q.b)) {
+        this.index.dropQuestion(q.key);
+        continue;
+      }
+      if (how === "suggested" && q.suggest === "unsure") continue;
+      if (how === "stack") await this.answerDuplicate(q.key, "stack", by);
+      else await this.answerDuplicate(q.key, q.suggest as "a" | "b", by);
+      done++;
+    }
+    return done;
   }
 
   /**
@@ -1062,6 +1094,13 @@ export class PhotoLibrary {
       await this.writeSidecar(q.b, b);
       // Only this question: the two may still look like a third file.
       this.index.dropQuestion(q.key);
+    }
+  }
+
+  /** Answers about one tag for many photos at once. */
+  async answerTags(tag: string, answers: { path: string; fits: boolean }[]): Promise<void> {
+    for (const a of answers) {
+      if (this.index.item(a.path)) await this.answerTag(a.path, tag, a.fits);
     }
   }
 
