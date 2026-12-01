@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.18.0 — 2026-12-01
 
 - **Photos: "Needs you" all at once.** Possible copies can be answered together: keep every
   pair as versions (nothing is deleted), or keep the better copy wherever Allod can tell. Tags
