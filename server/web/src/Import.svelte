@@ -132,9 +132,12 @@ const totalBytes = $derived(pending.reduce((n, p) => n + p.size, 0));
 const sentBytes = $derived(pending.reduce((n, p) => n + p.received, 0));
 const failed = $derived(pending.filter((p) => p.error));
 const waiting = $derived(pending.filter((p) => !p.done && !p.file && !p.url && !p.error));
-const active = $derived(jobs.some((j) => j.status === "queued" || j.status === "running"));
+/** Imports still going, also those started elsewhere or before this page was opened. */
+const active = $derived(jobs.filter((j) => j.status === "queued" || j.status === "running"));
 const mine = $derived(jobs.filter((j) => started.includes(j.id)));
-const earlier = $derived(jobs.filter((j) => !started.includes(j.id)));
+const earlier = $derived(
+  jobs.filter((j) => !started.includes(j.id) && !(step === "drop" && active.includes(j))),
+);
 const allDone = $derived(
   mine.length > 0 && mine.every((j) => j.status === "done" || j.status === "failed"),
 );
@@ -271,8 +274,9 @@ async function removeRecent(g: RecentGroup) {
   await Promise.all(Array.from({ length: PARALLEL * 2 }, next));
 }
 
+const going = $derived(active.length > 0);
 $effect(() => {
-  if (!active) return;
+  if (!going) return;
   const t = setInterval(() => refreshJobs().catch(() => {}), 1500);
   return () => clearInterval(t);
 });
@@ -644,6 +648,12 @@ async function start() {
   }
 }
 
+/** The imports going on now, on step 3, wherever they were started. */
+function watch() {
+  started = [...new Set([...started, ...active.map((j) => j.id)])];
+  step = "running";
+}
+
 function again() {
   step = "drop";
   started = [];
@@ -709,7 +719,11 @@ function onDrop(e: DragEvent) {
     <ol class="steps" aria-label="Steps">
       <li class:on={step === "drop"} class:past={step !== "drop"}><span>1</span> Bring it in</li>
       <li class:on={step === "found"} class:past={step === "running"}><span>2</span> Check</li>
-      <li class:on={step === "running"}><span>3</span> Import</li>
+      {#if step !== "running" && active.length}
+        <li><button class="step" onclick={watch}><span>3</span> Import</button></li>
+      {:else}
+        <li class:on={step === "running"}><span>3</span> Import</li>
+      {/if}
     </ol>
   </header>
 
@@ -717,6 +731,16 @@ function onDrop(e: DragEvent) {
 
   {#if step === "drop"}
     <section class="stage">
+      {#if active.length}
+        <button class="card going" onclick={watch}>
+          <Icon name="import" size={20} />
+          <span class="grow">
+            <strong>{active.length === 1 ? `${kindName(active[0]?.kind ?? "")} is importing` : `${count(active.length)} imports are going on`}</strong>
+            <small class="muted">{active.some((j) => j.status === "running") ? "Running on the server" : active.length === 1 ? "Waiting its turn" : "Waiting their turn"}</small>
+          </span>
+          <span class="see">See them <Icon name="right" size={16} /></span>
+        </button>
+      {/if}
       <label class="drop" class:dragging={dragging > 0}>
         <input class="sr-only" type="file" multiple onchange={(e) => { const i = e.currentTarget as HTMLInputElement; if (i.files) add(pickedFiles(i.files)); i.value = ""; }} />
         <span class="mark"><Icon name="upload" size={34} /></span>
@@ -937,9 +961,13 @@ function onDrop(e: DragEvent) {
     </section>
   {:else}
     <section class="stage">
-      <h2>{allDone ? "Done" : "Importing"}</h2>
-      {#if !allDone}<p class="muted">You can leave this page; imports go on on the server.</p>{/if}
-      <p class="muted">What you uploaded stays a week under Recent uploads, to import again without sending it again.</p>
+      <div class="intro">
+        <h2>{allDone ? "Done" : "Importing"}</h2>
+        <p class="muted">
+          {#if !allDone}You can leave this page; imports go on on the server, and come back here to see them.{/if}
+          What you uploaded stays a week under Recent uploads, to import again without sending it again.
+        </p>
+      </div>
       <ul class="jobs">
         {#each mine as j (j.id)}{@render job(j)}{/each}
       </ul>
@@ -1312,6 +1340,54 @@ function onDrop(e: DragEvent) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .intro {
+    display: grid;
+    gap: 6px;
+  }
+  .intro p {
+    margin: 0;
+    max-width: 62ch;
+  }
+  .going {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 16px;
+    font: inherit;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    width: 100%;
+  }
+  .going:hover {
+    border-color: var(--accent);
+  }
+  .going .grow {
+    display: grid;
+    gap: 2px;
+  }
+  .going .see {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--accent);
+    font-weight: 600;
+    font-size: 14px;
+  }
+  .step {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: var(--accent);
+    cursor: pointer;
+  }
+  .step:hover {
+    text-decoration: underline;
   }
   .facts {
     margin: 0;

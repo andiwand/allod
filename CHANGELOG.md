@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Import: back to imports that are going on.** The import page shows the imports still
+  running or waiting ("See them", or step 3), also those started earlier or elsewhere, instead
+  of only under "Earlier imports". Its notes are spaced as they should be.
+
 ## 0.16.0 — 2026-12-01
 
 - **Messages: Signal's on-device backup.** Signal → Settings → Chats → Chat backups (Android or
