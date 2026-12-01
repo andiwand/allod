@@ -80,6 +80,7 @@ One JSON object per line, sorted by `time`, then `id`:
 | `replyTo`     | id of the message this one replies to, in the same chat |
 | `edited`      | `true` when the message was edited |
 | `forwardedFrom` | who the message was forwarded from |
+| `reactions`   | emoji people put on it: `emoji`, `sender`, `fromMe`, `time`; a later backup's replace them (an encrypted chat keeps the ones it was written with) |
 
 ## Exports and backups
 
@@ -199,5 +200,6 @@ messages/
 
 ## Open points
 
-- Reactions, edits and polls: not in WhatsApp's text export, and not yet read from backups
-  (replies are).
+- Reactions: read from WhatsApp's Android backup and Signal's on-device backup; not yet from
+  an iPhone's WhatsApp, Signal Desktop or Telegram's export. Edits and polls: not in
+  WhatsApp's text export, and not yet read from its backups.

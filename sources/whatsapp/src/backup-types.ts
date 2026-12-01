@@ -25,6 +25,8 @@ export interface BackupMessage {
   media?: { path?: string; name: string; kind: AttachmentKind };
   /** Key id of the message this one replies to. */
   quotedKeyId?: string;
+  /** Emoji put on it: by whom (a name or "+number", none for the user), and when. */
+  reactions?: { emoji: string; fromMe: boolean; sender?: string; ms?: number }[];
 }
 
 export interface BackupReader {

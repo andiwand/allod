@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Messages: reactions.** The emoji people put on messages are kept and shown under them
+  (how many, and who in the tooltip), from a WhatsApp backup from Android and from Signal's
+  on-device backup. Chats imported before get theirs when the same backup is imported again.
+
 - **Messages: names from your contacts.** Chats from a backup know many people only by their
   number; Messages now shows the name your contacts give that number, in the chat list, as the
   sender and in notes like "… added you" (the number is in the tooltip), and a search for the

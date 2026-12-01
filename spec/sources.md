@@ -400,8 +400,9 @@ The newest snapshot is read. Run it again for what is new.
   downloaded) or doesn't match is `omitted`.
 - **Kept:** text (long texts from their file), media, stickers, voice messages, view-once media
   still there, contact cards and polls as text, replies, edits (marked), calls and group
-  changes as system lines. Left out: messages deleted for everyone, payments, badges, other
-  updates. Reactions are not kept yet (the archive has no place for them).
+  changes as system lines, reactions (`Reaction{emoji, author, sent, sortOrder}` in a standard
+  message's field 6, a contact's, sticker's or view-once message's field 2, in Signal's order).
+  Left out: messages deleted for everyone, payments, badges, other updates.
 - **Chats:** contacts by the name Signal shows (nickname, the phone's contact, the profile),
   groups by their title, "Note to Self"; a contact's chat is found again by its ACI, a group's
   by a hash of its master key. Message ids: the chat, the author and the time it was sent;
@@ -459,8 +460,11 @@ is in [`messages.md`](messages.md) ("Exports and backups").
   the chat (`ZPARTNERNAME`), the group member or the push name.
 - Kept: text, captions, media (images, video, voice and other audio, documents, stickers),
   replies, locations, contacts (as a line), group events with a readable text (created,
-  renamed, added, removed, left …). Left out: deleted messages, status updates, broadcasts and
-  channels, security-code and encryption notices, reactions, edits, polls, calls.
+  renamed, added, removed, left …), and on Android reactions (`message_add_on` with
+  `message_add_on_reaction`: the emoji, who, when; an empty one was taken back). Left out:
+  deleted messages, status updates, broadcasts and channels, security-code and encryption
+  notices, edits, polls, calls, and reactions from an iPhone (kept in a protobuf blob not read
+  yet).
 - Message ids from the chat's jid and WhatsApp's key id (`key_id` on Android, `ZSTANZAID` on
   iPhone): the same on both, stable across backups. The chat's jid is its `id` in `chat.toml`.
 - Times: Android has milliseconds since 1970, iPhone seconds since 2001 (UTC).

@@ -610,6 +610,32 @@ export async function importSignalBackup(
         const options = allOf(poll, 3).map((o) => textOf(fields(o), 1) ?? "");
         message.text = [`📊 ${textOf(poll, 1) ?? ""}`, ...options.map((o) => `• ${o}`)].join("\n");
       }
+      // Reactions: in a standard message field 6, in a contact, sticker or view-once one 2;
+      // Reaction{emoji 1, author 2, sent 3, sortOrder 4}.
+      const reacted = [
+        ...(standard ? allOf(standard, 6) : []),
+        ...[contact, sticker, viewOnce].flatMap((m) => (m ? allOf(m, 2) : [])),
+      ]
+        .map(fields)
+        .map((r) => ({
+          emoji: textOf(r, 1) ?? "",
+          author: varintOf(r, 2),
+          sent: varintOf(r, 3),
+          order: varintOf(r, 4) ?? 0n,
+        }))
+        .filter((r) => r.emoji)
+        .sort((a, b) => (a.order < b.order ? -1 : a.order > b.order ? 1 : 0));
+      if (reacted.length)
+        message.reactions = reacted.map((r) => {
+          const by = recipients.get(r.author ?? -1n);
+          const mine = by?.kind === "self";
+          return {
+            emoji: r.emoji,
+            sender: mine ? me : (by?.name ?? (recipient.kind === "group" ? "Unknown" : title)),
+            ...(mine ? { fromMe: true } : {}),
+            ...(r.sent ? { time: isoTime(Number(r.sent), zone) } : {}),
+          };
+        });
 
       const done = complete(message.id);
       // A long text is in a file of its own: it replaces the cut-off text.

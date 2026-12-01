@@ -174,11 +174,24 @@ export function foldIntoExisting(
   for (const m of incoming) {
     const c = match.get(m);
     const replyTo = m.replyTo ? (renamed.get(m.replyTo) ?? m.replyTo) : undefined;
+    // The user's own reactions under the export's name for them.
+    const reactions = m.reactions?.length
+      ? {
+          reactions: m.reactions.map((r) =>
+            exportMe && r.fromMe ? { ...r, sender: exportMe } : r,
+          ),
+        }
+      : {};
     if (!c) {
       const sender = exportMe && m.fromMe ? exportMe : m.sender;
       messages.push(
-        replyTo !== m.replyTo || sender !== m.sender
-          ? { ...m, ...(replyTo ? { replyTo } : {}), ...(sender ? { sender } : {}) }
+        replyTo !== m.replyTo || sender !== m.sender || (exportMe && m.reactions?.length)
+          ? {
+              ...m,
+              ...(replyTo ? { replyTo } : {}),
+              ...(sender ? { sender } : {}),
+              ...reactions,
+            }
           : m,
       );
       continue;
@@ -193,11 +206,12 @@ export function foldIntoExisting(
     // The message there stays; it gains the incoming media when it lacked it, and the reply an
     // export can't show.
     const reply = replyTo && !had.replyTo && replyTo !== had.id ? { replyTo } : {};
+    // Reactions, which an export doesn't have.
     if (had.omitted && m.attachments?.length) {
       const { attachments: _old, omitted: _omitted, ...kept } = had;
-      messages.push({ ...kept, ...reply, attachments: m.attachments });
-    } else if (reply.replyTo) {
-      messages.push({ id: had.id, time: had.time, ...reply });
+      messages.push({ ...kept, ...reply, ...reactions, attachments: m.attachments });
+    } else if (reply.replyTo || reactions.reactions) {
+      messages.push({ id: had.id, time: had.time, ...reply, ...reactions });
     }
   }
   return { messages, matched, ...(deleted ? { deleted } : {}) };

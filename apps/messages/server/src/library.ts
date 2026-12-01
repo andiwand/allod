@@ -58,6 +58,16 @@ export interface Attachment {
   name?: string;
 }
 
+/** An emoji someone put on a message. */
+export interface Reaction {
+  emoji: string;
+  /** Who: a name or number as the service shows it. */
+  sender?: string;
+  fromMe?: boolean;
+  /** When, ISO 8601, if known. */
+  time?: string;
+}
+
 export interface Message {
   id: string;
   time: string;
@@ -72,6 +82,8 @@ export interface Message {
   edited?: boolean;
   /** Who the message was forwarded from. */
   forwardedFrom?: string;
+  /** Emoji people put on it, as the newest import knew them. */
+  reactions?: Reaction[];
 }
 
 export interface StagedFile {
@@ -111,7 +123,8 @@ export interface ImportOptions {
    * incoming ones: a source uses it to drop (or fold into the existing message) what is already
    * there under another id, e.g. a backup's copy of a message imported from a chat export.
    * Staged media of messages it drops is discarded. A message it returns under a known id only
-   * adds what that one lacks: its left-out media, or its reply.
+   * adds what that one lacks: its left-out media, or its reply; its reactions replace those
+   * there (the newer backup knows them best).
    */
   reconcile?: (
     existing: Message[],
@@ -1182,9 +1195,16 @@ export class MessageLibrary {
     for (const message of wanted) {
       const old = byId.get(message.id);
       // A known message stays as it is, unless the export it came from lacked its media (or
-      // the reply, which a backup knows and an export doesn't).
+      // the reply and reactions, which a backup knows and an export doesn't).
       if (old && !(old.omitted && message.attachments?.length)) {
-        if (message.replyTo && !old.replyTo) byId.set(old.id, { ...old, replyTo: message.replyTo });
+        let now = old;
+        if (message.replyTo && !old.replyTo) now = { ...now, replyTo: message.replyTo };
+        if (
+          message.reactions?.length &&
+          JSON.stringify(message.reactions) !== JSON.stringify(old.reactions)
+        )
+          now = { ...now, reactions: message.reactions };
+        if (now !== old) byId.set(old.id, now);
         continue;
       }
       const attachments: Attachment[] = [...(old?.attachments ?? [])];
@@ -1207,7 +1227,11 @@ export class MessageLibrary {
         const sha256 = stored.sha256;
         if (!attachments.some((x) => x.sha256 === sha256)) attachments.push(stored);
       }
-      const { attachments: _staged, ...rest } = message;
+      const { attachments: _staged, ...incoming } = message;
+      const rest =
+        old?.reactions && !incoming.reactions
+          ? { ...incoming, reactions: old.reactions }
+          : incoming;
       byId.set(message.id, attachments.length > 0 ? { ...rest, attachments } : rest);
       if (!old) added++;
     }

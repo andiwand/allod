@@ -111,6 +111,8 @@ export function makeMsgstore(path: string): void {
     CREATE TABLE message_system_group (message_row_id INTEGER PRIMARY KEY, is_me_joined INTEGER);
     CREATE TABLE message_system_chat_participant (message_row_id INTEGER, user_jid_row_id INTEGER);
     CREATE TABLE message_location (message_row_id INTEGER PRIMARY KEY, chat_row_id INTEGER, latitude REAL, longitude REAL);
+    CREATE TABLE message_add_on (_id INTEGER PRIMARY KEY, chat_row_id INTEGER, from_me INTEGER, key_id TEXT, sender_jid_row_id INTEGER, parent_message_row_id INTEGER, timestamp INTEGER, status INTEGER, message_add_on_type INTEGER);
+    CREATE TABLE message_add_on_reaction (message_add_on_row_id INTEGER PRIMARY KEY, reaction TEXT, sender_timestamp INTEGER);
   `);
   const jid = db.prepare("INSERT INTO jid VALUES (?, ?, ?, 0, 0, ?, ?)");
   for (const [id, raw, type] of [
@@ -172,6 +174,20 @@ export function makeMsgstore(path: string): void {
   db.prepare("INSERT INTO message_system VALUES (24, 18)").run(); // security code: left out
   add(25, 2, 0, "3EB0G6", 3, at(9, 5), 5, null);
   db.prepare("INSERT INTO message_location VALUES (25, 2, 48.2, 16.37)").run();
+
+  // Reactions: Anna on "Hello Anna", the user on the photo, one taken back; Carla (by her LID)
+  // on "Hello all".
+  const addOn = db.prepare("INSERT INTO message_add_on VALUES (?, ?, ?, ?, ?, ?, ?, 0, 56)");
+  const reaction = db.prepare("INSERT INTO message_add_on_reaction VALUES (?, ?, ?)");
+  for (const [id, chatId, fromMe, sender, parent, ms, emoji] of [
+    [1, 1, 0, 0, 11, at(12, 31, 30), "❤️"],
+    [2, 1, 1, 0, 12, at(12, 32, 40), "😮"],
+    [3, 1, 0, 0, 10, at(12, 30, 50), ""],
+    [4, 2, 0, 4, 22, at(9, 2, 30), "👍"],
+  ] as const) {
+    addOn.run(id, chatId, fromMe, `R${id}`, sender, parent, ms);
+    reaction.run(id, emoji, ms);
+  }
 
   // A status update
   add(30, 3, 0, "3EB0S1", 3, at(9, 0), 0, "my status");

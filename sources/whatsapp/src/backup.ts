@@ -302,6 +302,12 @@ async function importChats(
         if (m.fromMe) message.fromMe = true;
         participants.add(message.sender);
         if (m.text) message.text = m.text;
+        if (m.reactions?.length)
+          message.reactions = m.reactions.map((r) => ({
+            emoji: r.emoji,
+            ...(r.fromMe ? { sender: me, fromMe: true } : { sender: r.sender ?? "Unknown" }),
+            ...(r.ms ? { time: isoTime(r.ms, zone) } : {}),
+          }));
         if (m.quotedKeyId && m.quotedKeyId !== m.keyId && known.has(m.quotedKeyId))
           message.replyTo = backupMessageId(chat.jid, m.quotedKeyId);
         if (m.media && !complete(message.id)) {

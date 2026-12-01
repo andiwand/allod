@@ -17,7 +17,14 @@ import {
 } from "@allod/web-ui";
 import { tick, untrack } from "svelte";
 import { learn, numberOf, who } from "./names.svelte.ts";
-import { type BlendedMessage, type ChatSummary, cursor, mediaUrl, service } from "./services.ts";
+import {
+  type BlendedMessage,
+  type ChatSummary,
+  cursor,
+  mediaUrl,
+  reactionGroups,
+  service,
+} from "./services.ts";
 
 let {
   library,
@@ -331,6 +338,13 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
             {/each}
             {#if m.omitted}<p class="omitted"><Icon name="image" size={15} /> Media not in the export</p>{/if}
             {#if m.text}<p class="text">{m.text}</p>{/if}
+            {#if m.reactions?.length}
+              <span class="reactions">
+                {#each reactionGroups(m) as g (g.emoji)}
+                  <span class="reaction" title={g.who.map((w) => who(w)).join(", ")}>{g.emoji}{#if g.who.length > 1}<small>{g.who.length}</small>{/if}</span>
+                {/each}
+              </span>
+            {/if}
             <span class="time">
               {#if multi}<i class="via" style:--c={service(m.service).color} title={service(m.service).name}></i>{/if}
               {m.edited ? "edited · " : ""}{formatTime(m.time)}
@@ -586,6 +600,29 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
   }
   .bubble.media-only {
     padding: 4px;
+  }
+  .reactions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+  }
+  .reaction {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 7px;
+    border-radius: 99px;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    font-size: 14px;
+    line-height: 1.4;
+    cursor: default;
+  }
+  .reaction small {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
   }
   .sender {
     font-size: 12.5px;

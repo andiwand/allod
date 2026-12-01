@@ -132,6 +132,14 @@ describe("Android backups", () => {
       size: PHOTO.length,
     });
     expect(anna[3]?.replyTo).toBe(anna[2]?.id);
+    // Reactions, by whom and when; one taken back is gone.
+    expect(anna[1]?.reactions).toEqual([
+      { emoji: "❤️", sender: "+436641111111", time: "2024-05-01T14:31:30+02:00" },
+    ]);
+    expect(anna[2]?.reactions).toEqual([
+      { emoji: "😮", sender: "Me", fromMe: true, time: "2024-05-01T14:32:40+02:00" },
+    ]);
+    expect(anna[0]?.reactions).toBeUndefined();
     const chat = await readFile(join(folder, "chat.toml"), "utf8");
     expect(chat).toContain(`id = "${ANNA}"`);
     expect(chat).toContain("[sources.whatsapp-backup]");
@@ -148,10 +156,35 @@ describe("Android backups", () => {
     expect(await readFile(join(library.root, "whatsapp", "Family", "chat.toml"), "utf8")).toContain(
       `id = "${GROUP}"`,
     );
+    expect(family[2]?.reactions).toMatchObject([{ emoji: "👍", sender: "+436643333333" }]);
 
     // The same backup again adds nothing.
     const again = await importWhatsAppBackup(library, join(work, "phone"), { key: ROOT_KEY });
     expect(again.added).toBe(0);
+
+    // Imported before Allod kept reactions: the backup again gives the messages theirs.
+    const file = join(folder, "messages.jsonl");
+    await writeFile(
+      file,
+      (await readFile(file, "utf8"))
+        .split("\n")
+        .filter(Boolean)
+        .map((l) => {
+          const { reactions: _gone, ...m } = JSON.parse(l) as Message;
+          return `${JSON.stringify(m)}\n`;
+        })
+        .join(""),
+    );
+    expect((await messagesOf(folder)).some((m) => m.reactions)).toBe(false);
+    const filled = await importWhatsAppBackup(library, join(work, "phone"), { key: ROOT_KEY });
+    expect(filled.added).toBe(0);
+    expect((await messagesOf(folder)).map((m) => m.reactions?.[0]?.emoji)).toEqual([
+      undefined,
+      "❤️",
+      "😮",
+      undefined,
+      undefined,
+    ]);
   });
 
   it("says clearly when the key is wrong, and when the file is damaged", async () => {
@@ -471,6 +504,39 @@ describe("merging with chat exports", () => {
     const r = foldIntoExisting(existing, incoming);
     expect(r.matched).toBe(2);
     expect(r.messages).toEqual([{ id: "e2", time: existing[1]?.time, replyTo: "e1" }]);
+  });
+
+  it("gives a matched message the reactions the export couldn't show", () => {
+    const existing = [
+      { id: "e1", time: "2024-05-01T14:30:00+02:00", sender: "Anna", text: "where?" },
+      {
+        id: "e2",
+        time: "2024-05-01T14:31:00+02:00",
+        sender: "Andreas",
+        text: "here",
+        fromMe: true,
+      },
+    ] as Message[];
+    const incoming: IncomingMessage[] = [
+      {
+        id: "b1",
+        time: "2024-05-01T14:30:05+02:00",
+        sender: "Anna",
+        text: "where?",
+        reactions: [{ emoji: "👍", sender: "Me", fromMe: true }],
+      },
+      { id: "b2", time: "2024-05-01T14:31:05+02:00", sender: "Me", fromMe: true, text: "here" },
+    ];
+    const r = foldIntoExisting(existing, incoming);
+    expect(r.matched).toBe(2);
+    // The user's own reaction under the export's name for them.
+    expect(r.messages).toEqual([
+      {
+        id: "e1",
+        time: existing[0]?.time,
+        reactions: [{ emoji: "👍", sender: "Andreas", fromMe: true }],
+      },
+    ]);
   });
 
   it("knows phone numbers however they are written", () => {

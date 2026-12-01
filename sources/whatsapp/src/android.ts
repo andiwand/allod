@@ -258,12 +258,60 @@ export function openAndroid(
       : undefined;
 
     const nameOf = (jid: string) => contacts.get(jid) ?? jidName(jid);
+    // Reactions: an add-on (who, when, on which message) with its emoji; an empty one was taken
+    // back.
+    const addOn = have.has("message_add_on") ? columns(db, "message_add_on") : new Set<string>();
+    const reactionCols = have.has("message_add_on_reaction")
+      ? columns(db, "message_add_on_reaction")
+      : new Set<string>();
+    const reactionStmt =
+      ["parent_message_row_id", "chat_row_id", "from_me", "sender_jid_row_id"].every((c) =>
+        addOn.has(c),
+      ) &&
+      reactionCols.has("message_add_on_row_id") &&
+      reactionCols.has("reaction")
+        ? db.prepare(
+            `SELECT a.parent_message_row_id AS parent, r.reaction AS emoji, a.from_me,
+               ${addOn.has("timestamp") ? "a.timestamp" : "NULL"} AS timestamp,
+               CASE WHEN aj._id IS NULL THEN NULL ELSE ${jidOf("aj")} END AS sender_jid
+             FROM message_add_on a
+             JOIN message_add_on_reaction r ON r.message_add_on_row_id = a._id
+             LEFT JOIN jid aj ON aj._id = a.sender_jid_row_id
+             WHERE a.chat_row_id = ? AND r.reaction IS NOT NULL AND r.reaction != ''
+             ORDER BY ${addOn.has("timestamp") ? "a.timestamp, " : ""}a._id`,
+          )
+        : undefined;
 
     return {
       platform: "android",
       chats: () => chats,
       async messages(chat) {
         const rows = messageStmt.all(chat.key) as MessageRow[];
+        const reactions = new Map<number, NonNullable<BackupMessage["reactions"]>>();
+        for (const a of (reactionStmt?.all(chat.key) ?? []) as {
+          parent: number;
+          emoji: string;
+          from_me: number;
+          timestamp: number | null;
+          sender_jid: string | null;
+        }[]) {
+          const fromMe = a.from_me === 1;
+          const sender = fromMe
+            ? undefined
+            : a.sender_jid
+              ? nameOf(a.sender_jid)
+              : chat.kind === "direct"
+                ? chat.title
+                : undefined;
+          const list = reactions.get(a.parent) ?? [];
+          list.push({
+            emoji: a.emoji,
+            fromMe,
+            ...(sender ? { sender } : {}),
+            ...(a.timestamp ? { ms: a.timestamp } : {}),
+          });
+          reactions.set(a.parent, list);
+        }
         const out: BackupMessage[] = [];
         for (const r of rows) {
           if (r.message_type === TYPE.revoked || r.message_type === TYPE.adminRevoked) continue;
@@ -318,6 +366,8 @@ export function openAndroid(
             message.media = { name, kind, ...(path ? { path } : {}) };
           }
           if (!message.text && !message.media) continue;
+          const put = reactions.get(r.id);
+          if (put) message.reactions = put;
           out.push(message);
         }
         return out;

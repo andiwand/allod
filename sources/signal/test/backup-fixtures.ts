@@ -129,6 +129,10 @@ export const self = (id: number) => msg([2, msg([1, id], [5, Buffer.alloc(0)])])
 export const chat = (id: number, recipientId: number) => msg([3, msg([1, id], [2, recipientId])]);
 export const item = (fields: [number, Value][]) => msg([4, msg(...fields)]);
 
+/** A Reaction{emoji, authorId, sentTimestamp, sortOrder}. */
+export const reaction = ([emoji, author, sent, order]: [string, number, number, number]) =>
+  msg([1, emoji], [2, author], [3, sent], [4, order]);
+
 /** A StandardMessage ChatItem's fields. */
 export function standard(
   chatId: number,
@@ -142,6 +146,8 @@ export function standard(
     quote?: [number, number];
     longText?: Buffer;
     voice?: boolean;
+    /** Reactions: [emoji, author, sent, sortOrder]. */
+    reactions?: [string, number, number, number][];
   },
 ): [number, Value][] {
   return [
@@ -156,6 +162,7 @@ export function standard(
         [2, m.text ? msg([1, m.text]) : undefined],
         [3, m.attachments?.map((p) => msg([1, p], [2, m.voice ? 1 : undefined]))],
         [5, m.longText],
+        [6, m.reactions?.map(reaction)],
       ),
     ],
   ];

@@ -23,6 +23,7 @@ import {
   msg,
   pointer,
   RECOVERY_KEY,
+  reaction,
   self,
   standard,
   writeBackup,
@@ -125,7 +126,15 @@ describe("signal backup", () => {
       item(standard(10, 2, t(10), false, { text: "Switching to Signal" })),
       // An edited reply: revisions before it.
       item([
-        ...standard(10, 1, t(11), true, { text: "Sure. Pier at 8?", quote: [t(10), 2] }),
+        ...standard(10, 1, t(11), true, {
+          text: "Sure. Pier at 8?",
+          quote: [t(10), 2],
+          // In Signal's order (sortOrder), not as listed.
+          reactions: [
+            ["🙏", 1, t(13), 2],
+            ["👍", 2, t(12), 1],
+          ],
+        }),
         [6, msg([1, 10], [2, 1], [3, t(11)], [11, msg([2, msg([1, "Sure."])])])],
       ]),
       item(standard(10, 2, t(12), false, { attachments: [photo] })),
@@ -153,7 +162,7 @@ describe("signal backup", () => {
         [2, 2],
         [3, t(19)],
         [8, Buffer.alloc(0)],
-        [13, msg([1, msg([4, "👍"], [5, sticker])])],
+        [13, msg([1, msg([4, "👍"], [5, sticker])], [2, reaction(["😂", 1, t(20), 1])])],
       ]),
       item(standard(11, 3, t(20), false, { text: "Saturday?" })),
       // Sent in the same moment by two people: the reply answers the one it names.
@@ -220,6 +229,11 @@ describe("signal backup", () => {
       replyTo: mara[0]?.id,
     });
     expect(mara[0]).toMatchObject({ sender: "Mara (Vienna)", time: "2024-08-16T20:10:00+02:00" });
+    expect(mara[1]?.reactions).toEqual([
+      { emoji: "👍", sender: "Mara (Vienna)", time: "2024-08-16T20:12:00+02:00" },
+      { emoji: "🙏", sender: "Jonas Berg", fromMe: true, time: "2024-08-16T20:13:00+02:00" },
+    ]);
+    expect(mara[8]?.reactions).toMatchObject([{ emoji: "😂", fromMe: true }]);
     // A file whose content isn't what the backup says was sent is left out.
     expect(mara[6]).toMatchObject({ text: "the plan", omitted: true });
     expect(mara[6]?.attachments ?? []).toEqual([]);

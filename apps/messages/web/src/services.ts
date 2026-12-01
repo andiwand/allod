@@ -39,6 +39,18 @@ export interface Message {
   omitted?: boolean;
   replyTo?: string;
   edited?: boolean;
+  reactions?: { emoji: string; sender?: string; fromMe?: boolean; time?: string }[];
+}
+
+/** Reactions by emoji, in the order first given, with who gave each. */
+export function reactionGroups(m: Message): { emoji: string; who: string[] }[] {
+  const groups = new Map<string, string[]>();
+  for (const r of m.reactions ?? []) {
+    const list = groups.get(r.emoji) ?? [];
+    list.push(r.fromMe ? "You" : (r.sender ?? "Someone"));
+    groups.set(r.emoji, list);
+  }
+  return [...groups].map(([emoji, who]) => ({ emoji, who }));
 }
 
 export interface ChatSummary {
