@@ -17,6 +17,7 @@ import {
 } from "@allod/web-ui";
 import { untrack } from "svelte";
 import ChatView from "./ChatView.svelte";
+import { learn, who } from "./names.svelte.ts";
 import { type ChatSummary, type Conversation, type SearchHit, service } from "./services.ts";
 
 let {
@@ -48,11 +49,14 @@ let searchError = $state("");
 async function refresh() {
   const id = library.id;
   try {
-    const res = await get<{ chats: ChatSummary[]; conversations: Conversation[] }>(
-      `/api/messages/${id}/chats`,
-    );
+    const res = await get<{
+      chats: ChatSummary[];
+      conversations: Conversation[];
+      names?: Record<string, string>;
+    }>(`/api/messages/${id}/chats`);
     // A quick switch to another archive: the older answer must not win.
     if (id !== library.id) return;
+    learn(res.names);
     chats = res.chats;
     conversations = res.conversations;
     // A conversation that was split or linked: follow the chats it now has.
@@ -157,7 +161,10 @@ $effect(() => {
   searching = true;
   const timer = setTimeout(async () => {
     try {
-      const res = await get<{ hits: SearchHit[] }>(`/api/messages/${id}/search${qs({ q })}`);
+      const res = await get<{ hits: SearchHit[]; names?: Record<string, string> }>(
+        `/api/messages/${id}/search${qs({ q })}`,
+      );
+      learn(res.names);
       if (!stale) hits = res.hits;
     } catch (e) {
       if (!stale) searchError = (e as Error).message;
@@ -191,7 +198,11 @@ const current = $derived(
     : [],
 );
 const currentTitle = $derived(
-  conversations.find((c) => c.chats.includes(openChats[0] ?? ""))?.title || current[0]?.title || "",
+  who(
+    conversations.find((c) => c.chats.includes(openChats[0] ?? ""))?.title ||
+      current[0]?.title ||
+      "",
+  ),
 );
 const base = $derived(`/messages/${library.id}`);
 function show(folders: string[], at?: string) {
@@ -209,8 +220,8 @@ function lastOf(sources: ChatSummary[]): ChatSummary | undefined {
 function snippet(c: ChatSummary | undefined): string {
   const l = c?.last;
   if (!c || !l) return "";
-  const who = l.sender && c.kind === "group" ? `${l.sender}: ` : "";
-  return who + (l.text ?? (l.media ? "📎 Media" : ""));
+  const from = l.sender && c.kind === "group" ? `${who(l.sender)}: ` : "";
+  return from + (who(l.text) ?? (l.media ? "📎 Media" : ""));
 }
 function toggleFilter(s: string) {
   filter = filter.includes(s) ? filter.filter((x) => x !== s) : [...filter, s];
@@ -285,10 +296,10 @@ async function deleteConversation(sources: ChatSummary[]) {
         <p class="meta" aria-live="polite">{searching ? "Searching…" : hits.length === 0 ? "No messages found" : `${count(hits.length)}${hits.length === 100 ? "+" : ""} ${hits.length === 1 ? "message" : "messages"}`}</p>
         {#each hits as h (h.folder + h.message.id)}
           <button class="item hit" onclick={() => show(conversationOf(h.folder), h.message.time)}>
-            <Avatar name={h.title} size={40} />
+            <Avatar name={who(h.title)} size={40} />
             <span class="body">
-              <span class="top"><strong>{h.title}</strong><time>{formatWhen(h.message.time)}</time></span>
-              <span class="snippet">{#if h.message.sender}<b>{h.message.sender}:</b>{" "}{/if}{#each marked(h.message.text ?? "", query) as part, i (i)}{#if part.hit}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}</span>
+              <span class="top"><strong>{who(h.title)}</strong><time>{formatWhen(h.message.time)}</time></span>
+              <span class="snippet">{#if h.message.sender}<b>{who(h.message.sender)}:</b>{" "}{/if}{#each marked(h.message.text ?? "", query) as part, i (i)}{#if part.hit}<mark>{part.text}</mark>{:else}{part.text}{/if}{/each}</span>
             </span>
           </button>
         {/each}
@@ -308,13 +319,13 @@ async function deleteConversation(sources: ChatSummary[]) {
           {:else}
           <button class="item" class:active={c.chats.includes(openChats[0] ?? "")} onclick={() => show(c.chats)}>
             <span class="av-wrap">
-              <Avatar name={c.title} size={44} />
+              <Avatar name={who(c.title)} size={44} />
               <span class="dots">
                 {#each c.sources as s (s.folder)}<span class="dot" style:background={service(s.service).color} title={service(s.service).name}></span>{/each}
               </span>
             </span>
             <span class="body">
-              <span class="top"><strong>{c.title}</strong>{#if c.sources.some((s) => s.encrypted)}<span class="lk" title="Kept encrypted"><Icon name="lock" size={12} /></span>{/if}{#if last?.last}<time>{formatWhen(last.last.time)}</time>{/if}</span>
+              <span class="top"><strong>{who(c.title)}</strong>{#if c.sources.some((s) => s.encrypted)}<span class="lk" title="Kept encrypted"><Icon name="lock" size={12} /></span>{/if}{#if last?.last}<time>{formatWhen(last.last.time)}</time>{/if}</span>
               <span class="snippet">{snippet(last)}</span>
             </span>
           </button>

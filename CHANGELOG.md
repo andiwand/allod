@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Messages: names from your contacts.** Chats from a backup know many people only by their
+  number; Messages now shows the name your contacts give that number, in the chat list, as the
+  sender and in notes like "… added you" (the number is in the tooltip), and a search for the
+  name finds them. The archive keeps the number, so a contact added or renamed shows at once.
+
 - **Import: back to imports that are going on.** The import page shows the imports still
   running or waiting ("See them", or step 3), also those started earlier or elsewhere, instead
   of only under "Earlier imports". Its notes are spaced as they should be.

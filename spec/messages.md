@@ -127,6 +127,18 @@ title = "Ben"
 chats = ["whatsapp/Ben", "signal/Ben Müller"]
 ```
 
+## Names from the contacts
+
+A backup knows people only by their number when the phone had no name for them ("+436641234567"
+as a chat's title, a sender, in "+43… added you"). The archive keeps the number; the server
+answers with the names the user's contacts (every Contacts library they can open) give those
+numbers, and the web app shows the name, the number in its tooltip. A contact's number may be
+written any way: with its country code ("+43 664…", "0043 664…") it matches exactly; written as
+dialled at home ("0664 …") it matches the end of a number, with 1 to 3 digits of country code
+left over. A number two contacts with different names have stays a number. A search for the
+name finds what the number sent. Numbers WhatsApp hides behind an id (a "lid", digits without
+"+") have no number to match.
+
 ## Deleting
 
 Deleting a message or a chat removes it and its media for good (media another message of the

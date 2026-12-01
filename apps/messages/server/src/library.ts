@@ -976,8 +976,17 @@ export class MessageLibrary {
     return `${String(Date.parse(m.time)).padStart(15, "0")}|${m.folder}|${m.id}`;
   }
 
-  /** Messages whose text or sender contains all words of the query, newest first. */
-  async search(query: string, limit = 100, identity?: string): Promise<SearchHit[]> {
+  /**
+   * Messages whose text or sender contains all words of the query, newest first. `names`
+   * gives a sender known only by number the name it is known by elsewhere (the contacts), so
+   * a search for the name finds them too.
+   */
+  async search(
+    query: string,
+    limit = 100,
+    identity?: string,
+    names?: (sender: string) => string | undefined,
+  ): Promise<SearchHit[]> {
     const words = query
       .toLocaleLowerCase()
       .split(/\s+/)
@@ -989,7 +998,8 @@ export class MessageLibrary {
       const messages = await this.chatMessages(chat.folder, identity);
       for (let i = messages.length - 1; i >= 0; i--) {
         const m = messages[i] as Message;
-        const hay = `${m.sender ?? ""} ${m.text ?? ""}`.toLocaleLowerCase();
+        const alias = m.sender && names ? (names(m.sender) ?? "") : "";
+        const hay = `${m.sender ?? ""} ${alias} ${m.text ?? ""}`.toLocaleLowerCase();
         if (words.every((w) => hay.includes(w))) {
           hits.push({
             folder: chat.folder,

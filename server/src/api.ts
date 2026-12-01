@@ -671,6 +671,11 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   const messages = async (req: Request, write = false) =>
     ctx.messageLibrary(ctx.access(userOf(req), libraryId(req), write));
+  /** With names from the user's contacts for the phone numbers in it: { "+43…": "Anna" }. */
+  const named = async <T extends object>(req: Request, body: T) => {
+    const book = await ctx.phoneBook(userOf(req));
+    return { ...body, names: book.names([JSON.stringify(body)]) };
+  };
   /** The key the server holds for the session, which opens encrypted chats. */
   const chatKey = (req: Request) => ctx.keys.sessionIdentity(userOf(req), auth.get(req)?.session);
   /** An encrypted chat and no key: 423, so the app can ask to unlock. */
@@ -699,7 +704,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   router.get("/api/messages/:id/chats", async (req) => {
     const archive = await messages(req);
     const chats = await archive.chats(chatKey(req));
-    return { chats, conversations: await archive.conversations(chats) };
+    return named(req, { chats, conversations: await archive.conversations(chats) });
   });
 
   router.get("/api/messages/:id/blend", async (req) => {
@@ -716,7 +721,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     if (after) options.after = after;
     if (around) options.around = around;
     try {
-      return await archive.blend(folders, options, chatKey(req));
+      return await named(req, await archive.blend(folders, options, chatKey(req)));
     } catch (error) {
       if (error instanceof MessagesLocked) throw new HttpError(423, error.message);
       throw new HttpError(404, "no such chat");
@@ -764,7 +769,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       start = Math.max(0, at - Math.floor(limit / 2));
       end = Math.min(all.length, start + limit);
     }
-    return { total: all.length, start, messages: all.slice(start, end) };
+    return named(req, { total: all.length, start, messages: all.slice(start, end) });
   });
 
   router.put("/api/messages/:id/me", async (req) => {
@@ -800,7 +805,10 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   router.get("/api/messages/:id/search", async (req) => {
     const archive = await messages(req);
-    return { hits: await archive.search(req.query.get("q") ?? "", 100, chatKey(req)) };
+    const book = await ctx.phoneBook(userOf(req));
+    const q = req.query.get("q") ?? "";
+    const hits = await archive.search(q, 100, chatKey(req), (s) => book.name(s));
+    return named(req, { hits });
   });
 
   router.get("/api/messages/:id/media", async (req) => {

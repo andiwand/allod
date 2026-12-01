@@ -16,6 +16,7 @@ import {
   put,
 } from "@allod/web-ui";
 import { tick, untrack } from "svelte";
+import { learn, numberOf, who } from "./names.svelte.ts";
 import { type BlendedMessage, type ChatSummary, cursor, mediaUrl, service } from "./services.ts";
 
 let {
@@ -91,7 +92,12 @@ function url(params: { before?: string; after?: string; around?: string }) {
 
 /** Counts loads, so an answer for a conversation no longer shown is dropped. */
 let generation = 0;
-type Page = { messages: BlendedMessage[]; older: boolean; newer: boolean };
+type Page = {
+  messages: BlendedMessage[];
+  older: boolean;
+  newer: boolean;
+  names?: Record<string, string>;
+};
 const idOf = (m: { folder: string; id: string }) => `${m.folder}\u0000${m.id}`;
 
 async function load(around?: string) {
@@ -107,6 +113,7 @@ async function load(around?: string) {
   error = "";
   try {
     const res = await get<Page>(url(around ? { around } : {}));
+    learn(res.names);
     if (gen !== generation) return;
     messages = res.messages;
     older = res.older;
@@ -144,6 +151,7 @@ async function loadOlder() {
   const height = scroller.scrollHeight;
   try {
     const res = await get<Page>(url({ before: cursor(messages[0]) }));
+    learn(res.names);
     if (gen !== generation) return;
     messages = [...res.messages, ...messages];
     older = res.older;
@@ -164,6 +172,7 @@ async function loadNewer() {
   loading = true;
   try {
     const res = await get<Page>(url({ after: cursor(last) }));
+    learn(res.names);
     if (gen !== generation) return;
     messages = [...messages, ...res.messages];
     newer = res.newer;
@@ -295,12 +304,12 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
       {@const m = row.m}
       {#if row.day}<div class="day"><span>{row.day}</span></div>{/if}
       {#if m.kind === "system"}
-        <div class="system">{m.text}</div>
+        <div class="system">{who(m.text)}</div>
       {:else}
         <div id="m-{m.folder}-{m.id}" class="msg" class:mine={mine(m)} class:first={row.first} class:last={row.last} class:hl={highlight === idOf(m)}>
           <div class="bubble" class:media-only={!m.text && (m.attachments?.length ?? 0) > 0}>
             {#if group && row.first && !mine(m)}
-              <span class="sender" style:color={colorFor(m.sender ?? "")}>{m.sender}</span>
+              <span class="sender" style:color={colorFor(m.sender ?? "")} title={numberOf(m.sender)}>{who(m.sender)}</span>
             {/if}
             {#each m.attachments ?? [] as a (a.file)}
               {@const src = mediaUrl(library, m.folder, a.file)}
@@ -357,7 +366,7 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
       {@const svc = service(s.service)}
       <li>
         <span class="src static" style:--c={svc.color}><i></i>{svc.name}</span>
-        <span class="grow"><strong>{s.title}</strong><small>{plural(s.count, "message")} · you: {mes[s.folder] ?? "not set"}</small></span>
+        <span class="grow"><strong title={numberOf(s.title)}>{who(s.title)}</strong><small>{plural(s.count, "message")} · you: {who(mes[s.folder]) ?? "not set"}</small></span>
         {#if canWrite}
           <button class="btn quiet small" onclick={() => { error = ""; pickMe = s; }}>Who's you?</button>
           {#if multi}<button class="btn quiet small" onclick={() => separate(s.folder)}>Separate</button>{/if}
@@ -369,7 +378,7 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
     <div class="linkrow">
       <select class="select" bind:value={linkChoice} aria-label="Chat to link">
         <option value="">Link another chat…</option>
-        {#each others as c (c.folder)}<option value={c.folder}>{c.title} · {service(c.service).name}</option>{/each}
+        {#each others as c (c.folder)}<option value={c.folder}>{who(c.title)} · {service(c.service).name}</option>{/each}
       </select>
       <button class="btn" onclick={link} disabled={!linkChoice}>Link</button>
     </div>
@@ -387,7 +396,7 @@ const others = $derived(allChats.filter((c) => !sources.some((s) => s.folder ===
     <p class="hint">In {service(chat.service).name}. Your messages then show on the right; this is saved with the chat.</p>
     <div class="people">
       {#each chat.participants as p (p)}
-        <button class="btn ghost" class:chosen={mes[chat.folder] === p} onclick={() => setMe(chat, p)}>{p}</button>
+        <button class="btn ghost" class:chosen={mes[chat.folder] === p} onclick={() => setMe(chat, p)} title={numberOf(p)}>{who(p)}</button>
       {/each}
       {#if mes[chat.folder]}<button class="btn quiet" onclick={() => setMe(chat, null)}>None of them</button>{/if}
     </div>

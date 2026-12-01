@@ -348,6 +348,64 @@ describe("uploads and imports", () => {
     ).toBe(true);
   });
 
+  it("names people known only by number from the contacts", async () => {
+    const { messages } = await libraries(anna);
+    const dir = join(work, "data", "users", "anna", "messages", "whatsapp", "+436641234567");
+    await mkdir(join(dir, "media"), { recursive: true });
+    await writeFile(
+      join(dir, "chat.toml"),
+      'title = "+436641234567"\nservice = "whatsapp"\nkind = "direct"\n',
+    );
+    const lines = [
+      {
+        id: "n1",
+        time: "2024-06-01T10:00:00+02:00",
+        kind: "system",
+        text: "+436641234567 added +4369900000000",
+      },
+      { id: "n2", time: "2024-06-01T10:01:00+02:00", sender: "+436641234567", text: "Servus" },
+    ];
+    await writeFile(
+      join(dir, "messages.jsonl"),
+      `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
+    );
+    const me = await anna.call("GET", "/api/me");
+    const contacts = (me.data.libraries as { id: number; app: string }[]).find(
+      (l) => l.app === "contacts",
+    )?.id;
+    const before = await anna.call("GET", `/api/messages/${messages}/chats`);
+    expect(before.data.names).toEqual({});
+    const books = (await anna.call("GET", `/api/contacts/${contacts}`)).data.books as {
+      id: string;
+    }[];
+    const saved = await anna.call("POST", `/api/contacts/${contacts}/contact`, {
+      book: books[0]?.id,
+      fullName: "Clara Huber",
+      emails: [],
+      // Written as dialled at home.
+      phones: [{ value: "0664 123 45 67", type: "cell" }],
+      addresses: [],
+    });
+    expect(saved.status).toBe(200);
+
+    // The archive keeps the number; the answers say whose it is.
+    const chats = await anna.call("GET", `/api/messages/${messages}/chats`);
+    expect(chats.data.names).toEqual({ "+436641234567": "Clara Huber" });
+    const folder = encodeURIComponent("whatsapp/+436641234567");
+    const chat = await anna.call("GET", `/api/messages/${messages}/chat?folder=${folder}`);
+    expect(chat.data.names).toEqual({ "+436641234567": "Clara Huber" });
+    expect((chat.data.messages as { sender?: string }[])[1]?.sender).toBe("+436641234567");
+    const blended = await anna.call("GET", `/api/messages/${messages}/blend?c=${folder}`);
+    expect(blended.data.names).toEqual({ "+436641234567": "Clara Huber" });
+    // A search for the name finds what the number sent.
+    const search = await anna.call("GET", `/api/messages/${messages}/search?q=clara%20servus`);
+    expect((search.data.hits as { message: { id: string } }[]).map((h) => h.message.id)).toEqual([
+      "n2",
+    ]);
+    expect(search.data.names).toEqual({ "+436641234567": "Clara Huber" });
+    await anna.call("DELETE", `/api/messages/${messages}/chat?folder=${folder}`);
+  });
+
   it("lists every import, and imports a zipped Signal Desktop folder", async () => {
     const kinds = (await anna.call("GET", "/api/imports/kinds")).data.kinds as { id: string }[];
     expect(kinds.map((k) => k.id)).toEqual([

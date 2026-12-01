@@ -15,7 +15,7 @@ import {
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { CalendarLibrary } from "@allod/calendar-server";
-import { ContactsLibrary } from "@allod/contacts-server";
+import { ContactsLibrary, PhoneBook } from "@allod/contacts-server";
 import { DocumentRenderer } from "@allod/documents-server";
 import { FileBin, FileSpace } from "@allod/files-server";
 import { MailLibrary } from "@allod/mail-server";
@@ -109,6 +109,8 @@ export class Context {
   private readonly notes = new Map<string, NotesLibrary>();
   private readonly calendars = new Map<string, CalendarLibrary>();
   private readonly contactBooks = new Map<string, ContactsLibrary>();
+  /** Per user: names for phone numbers from their contacts, read again after a while. */
+  private readonly phoneBooks = new Map<number, { at: number; book: Promise<PhoneBook> }>();
   /** Encrypting on arrival, per place (its entry key in memory, at most an hour). */
   private readonly sealers = new Map<string, ArrivalSealer>();
   private readonly messages = new Map<string, Promise<MessageLibrary>>();
@@ -335,6 +337,36 @@ export class Context {
       this.sealers.set(root, sealer);
     }
     return sealer;
+  }
+
+  /**
+   * Names for phone numbers, from every Contacts library the user can open: chats from a
+   * backup know people only by number. Read again after half a minute, so a contact added or
+   * changed (here, over CardDAV or by a sync) shows soon.
+   */
+  phoneBook(user: User): Promise<PhoneBook> {
+    const cached = this.phoneBooks.get(user.id);
+    if (cached && Date.now() - cached.at < 30_000) return cached.book;
+    const book = (async () => {
+      const contacts = [];
+      for (const lib of this.state.librariesFor(user.id)) {
+        if (lib.app !== "contacts") continue;
+        contacts.push(
+          ...(await this.contactsLibrary(lib)
+            .contacts()
+            .catch(() => [])),
+        );
+      }
+      return new PhoneBook(contacts);
+    })();
+    this.phoneBooks.set(user.id, { at: Date.now(), book });
+    book.catch(() => this.phoneBooks.delete(user.id));
+    return book;
+  }
+
+  /** Contacts changed (on the web, by an import): names for numbers are read again. */
+  contactsChanged() {
+    this.phoneBooks.clear();
   }
 
   async places(user: User): Promise<Place[]> {
@@ -1228,6 +1260,8 @@ export class Context {
       this.log(`import #${jobId}: done`);
       // New chats' pictures show in Photos.
       if (lib.app === "messages") this.queueLinkChats(lib);
+      // New contacts name chats' numbers.
+      if (lib.app === "contacts") this.contactsChanged();
       // New photos get their tags right after, when automatic tags are on.
       if (lib.app === "photos" && kind.id !== "tag-photos" && this.autoTags()) {
         this.queueTagging(job.userId, lib.id);

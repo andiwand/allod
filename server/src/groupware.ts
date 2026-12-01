@@ -183,6 +183,7 @@ export function groupwareRoutes(
         name ? { name, etag: String(b.etag ?? "") } : undefined,
       ),
     );
+    ctx.contactsChanged();
     return { contact: await book.contact(String(b.book ?? ""), saved.name) };
   });
 
@@ -195,6 +196,7 @@ export function groupwareRoutes(
         req.query.get("etag") ?? undefined,
       ),
     );
+    ctx.contactsChanged();
     return { ok: true };
   });
 }
