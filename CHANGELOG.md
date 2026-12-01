@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.16.0 — 2026-12-01
 
 - **Messages: Signal's on-device backup.** Signal → Settings → Chats → Chat backups (Android or
