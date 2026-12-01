@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.17.0 — 2026-12-01
 
 - **Messages: reactions.** The emoji people put on messages are kept and shown under them
