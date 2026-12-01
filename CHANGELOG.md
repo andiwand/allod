@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.17.0 — 2026-12-01
 
 - **Messages: reactions.** The emoji people put on messages are kept and shown under them
   (how many, and who in the tooltip), from a WhatsApp backup from Android and from Signal's
