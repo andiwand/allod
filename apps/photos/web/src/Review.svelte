@@ -375,15 +375,24 @@ const empty = $derived(
     gap: 8px;
   }
   .chip {
+    height: 30px;
+    padding: 0 12px;
+    border: 0;
+    font-size: 13px;
     cursor: pointer;
+    transition: background 0.12s;
+  }
+  .chip:hover {
+    background: color-mix(in srgb, var(--ink) 10%, transparent);
   }
   .chip[aria-selected="true"] {
     background: var(--ink);
     color: var(--surface);
   }
   .chip span {
-    opacity: 0.7;
-    margin-left: 4px;
+    font-weight: 500;
+    opacity: 0.6;
+    font-variant-numeric: tabular-nums;
   }
   .grid {
     display: grid;

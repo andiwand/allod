@@ -15,6 +15,7 @@ import {
   isMono,
   isPhone,
   metaTags,
+  onlyResized,
   PhotoLibrary,
   parseXmp,
   pictureHash,
@@ -56,6 +57,8 @@ beforeAll(async () => {
   });
   images.saver = await picture(800, 600, 70, { ...date, Make: "Apple", Model: "iPhone 15 Pro" });
   images.twin = await picture(1600, 1200, 90, date);
+  // A bit smaller: not 40 % fewer pixels, so not clearly worse by size alone.
+  images.smaller = await picture(1400, 1050, 90, date);
   // The same picture in black and white, as an app's filter makes it (details kept).
   images.mono = await sharp(images.original as Buffer)
     .greyscale()
@@ -170,6 +173,100 @@ describe("the same picture twice", () => {
     expect(library.questions().duplicates).toEqual([]);
     expect((await read(path)).albums).toContain("Trip");
     expect((await deleted()).at(-1)).toMatchObject({ sha256: record.sha256 });
+  });
+
+  it("tells a resized copy from another picture of the same moment", async () => {
+    const path = async (name: string, bytes: Buffer) => {
+      const file = join(work, `${name}-resized.jpg`);
+      await writeFile(file, bytes);
+      return file;
+    };
+    const big = {
+      path: "a.jpg",
+      width: 1600,
+      height: 1200,
+      bytes: 1,
+      file: await path("big", images.original as Buffer),
+    };
+    const small = {
+      path: "b.jpg",
+      width: 800,
+      height: 600,
+      bytes: 1,
+      file: await path("small", images.saver as Buffer),
+    };
+    expect(await onlyResized(big, small)).toBe(true);
+    // The same size: not a resize, whatever else it is.
+    expect(await onlyResized(big, { ...big, path: "c.jpg" })).toBe(false);
+    // Something moved, as in a burst.
+    const moved = await sharp(images.saver as Buffer)
+      .composite([
+        {
+          input: { create: { width: 300, height: 200, channels: 3, background: "#ffffff" } },
+          left: 400,
+          top: 300,
+        },
+      ])
+      .jpeg()
+      .toBuffer();
+    expect(await onlyResized(big, { ...small, file: await path("moved", moved) })).toBe(false);
+  });
+
+  it("keeps the larger copy of a picture that is only resized, without asking", async () => {
+    const first = await add("smaller", "google-takeout", "Italy");
+    const second = await add("original", "phone");
+    expect(second?.status).toBe("replaced");
+    expect(library.item(first?.path as string)).toBeUndefined();
+    expect((await read(second?.path as string)).albums).toEqual(["Italy"]);
+    expect(library.questions().duplicates).toEqual([]);
+  });
+
+  it("keeps the larger copy when it finds resized copies that came in before", async () => {
+    const first = await add("original", "files");
+    const path = first?.path as string;
+    // As an older import left it: a smaller copy beside it, with its own sidecar.
+    const copy = path.replace(/\.jpg$/, "_2.jpg");
+    await writeFile(join(root, copy), images.saver as Buffer);
+    const { createHash } = await import("node:crypto");
+    const record = await read(path);
+    record.sha256 = createHash("sha256")
+      .update(images.saver as Buffer)
+      .digest("hex");
+    record.width = 800;
+    record.height = 600;
+    record.provenance = [{ source: "google-takeout", at: "2099-01-01T00:00:00Z" }];
+    record.albums = ["Trip"];
+    const { formatXmp } = await import("../src/index.ts");
+    await writeFile(join(root, `${copy}.xmp`), formatXmp(record));
+    await library.rebuildIndex();
+    expect(library.items().map((i) => i.path)).toEqual([path]);
+    expect(library.questions().duplicates).toEqual([]);
+    expect((await read(path)).albums).toContain("Trip");
+    expect((await deleted()).at(-1)).toMatchObject({ sha256: record.sha256 });
+  });
+
+  it("asks only about copies still there after it folded a resized one", async () => {
+    await add("twin", "camera-roll");
+    const first = await add("original", "files");
+    const path = first?.path as string;
+    const copy = path.replace(/\.jpg$/, "_2.jpg");
+    await writeFile(join(root, copy), images.saver as Buffer);
+    const { createHash } = await import("node:crypto");
+    const record = await read(path);
+    record.sha256 = createHash("sha256")
+      .update(images.saver as Buffer)
+      .digest("hex");
+    record.width = 800;
+    record.height = 600;
+    record.provenance = [{ source: "google-takeout", at: "2099-01-01T00:00:00Z" }];
+    const { formatXmp } = await import("../src/index.ts");
+    await writeFile(join(root, `${copy}.xmp`), formatXmp(record));
+    await library.rebuildIndex();
+    const paths = new Set(library.items().map((i) => i.path));
+    expect(paths.has(copy)).toBe(false);
+    const questions = library.questions().duplicates;
+    expect(questions).toHaveLength(1);
+    for (const q of questions) expect([paths.has(q.a), paths.has(q.b)]).toEqual([true, true]);
   });
 
   it("recognises it by its look, and tells which copy is better", async () => {

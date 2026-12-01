@@ -308,13 +308,19 @@ again; its sidecar only gains a provenance entry and any albums.
   they stand) are one, as Google Photos gives back a file with its details moved around. The one
   that was here first stays, as for a clear case, without asking; when copies from before are
   found (after a rebuild, after looking at photos), they are folded the same way.
+- **Only resized:** two copies of different size (pixels more than 2 % apart) that, brought to
+  64 × 64 in grey, differ by less than 3 of 255 on average, are the same picture resized (a
+  burst differs where something moved). The larger one stays, as for a clear case, without
+  asking (unless the larger one is a chat's and the other the library's own: then the user is
+  asked); when such copies from before are found, they are folded the same way.
 - **Unclear:** both stay, and the user is asked on the "Needs you" page.
 - **Black and white versions are stacked, not replaced.** Two copies where one has no colour
   to speak of (black and white or toned like sepia, `allod:mono`) and the other has colour are
   versions of one picture: both stay, in one stack, the colour one on top. A filter changes the
   tones too, so for this the hashes may differ in up to 12 bits (with the same time and shape).
 - Photos imported before this existed get their hash when the tagging job looks at them; it then
-  searches the whole library for copies and asks about them (it doesn't replace on its own).
+  searches the whole library for copies and asks about them (it replaces on its own only
+  copies whose details were rewritten, and resized ones).
   A rebuilt index does the same search.
 
 ## Stacks

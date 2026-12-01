@@ -98,6 +98,39 @@ export function sameShape(a: Copy, b: Copy): boolean {
   return Math.abs(a.width / a.height - b.width / b.height) < 0.03;
 }
 
+/** Side of the square both pictures are brought to for `onlyResized`. */
+const RESIZED_SIDE = 64;
+
+/** Mean difference per pixel (of 255) below which two pictures are one, only resized. */
+export const RESIZED_DIFFERENCE = 3;
+
+/**
+ * True if two copies are the same picture at different sizes: more than 2 % apart in pixels,
+ * and brought to one small size, all but the same everywhere (a burst differs where something
+ * moved). The larger one is then the better copy.
+ */
+export async function onlyResized(
+  a: Copy & { file: string },
+  b: Copy & { file: string },
+): Promise<boolean> {
+  const pa = (a.width ?? 0) * (a.height ?? 0);
+  const pb = (b.width ?? 0) * (b.height ?? 0);
+  if (!pa || !pb || Math.abs(pa - pb) / Math.max(pa, pb) <= 0.02) return false;
+  const small = (file: string) =>
+    sharp(file, { failOn: "none" })
+      .rotate()
+      .greyscale()
+      .resize(RESIZED_SIDE, RESIZED_SIDE, { fit: "fill" })
+      .raw()
+      .toBuffer()
+      .catch(() => undefined);
+  const [da, db] = [await small(a.file), await small(b.file)];
+  if (!da || !db || da.length !== db.length) return false;
+  let sum = 0;
+  for (let i = 0; i < da.length; i++) sum += Math.abs((da[i] as number) - (db[i] as number));
+  return sum / da.length < RESIZED_DIFFERENCE;
+}
+
 /** Formats cameras write; a JPEG or WebP of the same size is more likely a re-encode. */
 const ORIGINAL_FORMATS = new Set(["heic", "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf"]);
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Photos: a resized copy goes without asking.** When two copies are the same picture at
+  different sizes (a resized or "storage saver" copy), the larger one stays and gets what the
+  other knew; "Needs you" no longer asks about them. Copies found in the library from before
+  are folded the same way the next time Allod looks for copies. The tag chips under "Tags to
+  check" look like the other pills, without a button's frame.
+
 ## 0.18.0 — 2026-12-01
 
 - **Photos: "Needs you" all at once.** Possible copies can be answered together: keep every

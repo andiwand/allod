@@ -44,7 +44,15 @@ import {
 import { type FileFacts, isMediaName, isRawName, isVideoName, MetadataReader } from "./metadata.ts";
 import { classifyOrigin } from "./origin.ts";
 import { WriteQueue } from "./queue.ts";
-import { better, type Copy, hamming, isMono, SAME_PICTURE, sameShape } from "./similar.ts";
+import {
+  better,
+  type Copy,
+  hamming,
+  isMono,
+  onlyResized,
+  SAME_PICTURE,
+  sameShape,
+} from "./similar.ts";
 import { metaTags, SURE } from "./tags.ts";
 import { normalizedExtension, renderTemplate, safeSegment, stem, usesTaken } from "./template.ts";
 import type {
@@ -736,6 +744,20 @@ export class PhotoLibrary {
     return copy;
   }
 
+  /**
+   * The larger copy, where the two are the same picture at different sizes (a resized or
+   * "storage saver" copy); undefined otherwise, and when the larger one is a chat's (the library
+   * keeps its own: the user is asked).
+   */
+  private async larger(a: Copy, b: Copy): Promise<"a" | "b" | undefined> {
+    const file = (c: Copy) => ({ ...c, file: this.resolve(c.path) });
+    if (!(await onlyResized(file(a), file(b)))) return undefined;
+    const [keep, drop] =
+      (a.width ?? 0) * (a.height ?? 0) > (b.width ?? 0) * (b.height ?? 0) ? [a, b] : [b, a];
+    if (inLinked(keep.path) && !inLinked(drop.path)) return undefined;
+    return keep === a ? "a" : "b";
+  }
+
   /** Two single photos that look like the same picture, unless the user said they aren't. */
   private looksSame(
     a: GalleryItem,
@@ -956,7 +978,8 @@ export class PhotoLibrary {
       await this.stack([item.path, other.path], relation.colour.path);
       return result("added", path, await this.readSidecar(path));
     }
-    const choice = better(mine, theirs);
+    const clear = better(mine, theirs);
+    const choice = clear !== "unsure" ? clear : ((await this.larger(mine, theirs)) ?? "unsure");
     if (choice === "a") {
       await this.supersede(other.path, path);
       return { ...result("added", path, await this.readSidecar(path)), status: "replaced" };
@@ -1199,12 +1222,15 @@ export class PhotoLibrary {
     let asked = 0;
     for (let i = 0; i < items.length; i++) {
       const a = items[i] as GalleryItem;
+      // A copy folded into another earlier in this search is gone.
+      if (!this.index.item(a.path)) continue;
       // Its sidecar only when a photo looks like it: most have none close by.
       let record: PhotoRecord | undefined | null = null;
       for (let j = i + 1; j < items.length; j++) {
         const b = items[j] as GalleryItem;
         if (b.sortMs - a.sortMs > PhotoLibrary.COPY_WINDOW_MS) break;
         if (!this.looksSame(a, b, [], TONED_PICTURE)) continue;
+        if (!this.index.item(b.path)) continue;
         if (record === null) record = await this.readSidecar(a.path).catch(() => undefined);
         if (!record || record.notSame?.includes(b.sha256)) continue;
         const ca = await this.copyOf(a, record);
@@ -1219,6 +1245,15 @@ export class PhotoLibrary {
         // The same picture with its details rewritten: the one here first stays, no question.
         if (await samePicture(this.resolve(a.path), this.resolve(b.path))) {
           const [keep, drop] = (await this.keeperFirst(a, b)) ? [a, b] : [b, a];
+          await this.supersede(drop.path, keep.path);
+          this.index.dropQuestion(questionKey(a.sha256, b.sha256));
+          if (drop === a) break;
+          continue;
+        }
+        // Only the size differs: the larger one stays, no question.
+        const larger = await this.larger(ca, cb);
+        if (larger) {
+          const [keep, drop] = larger === "a" ? [a, b] : [b, a];
           await this.supersede(drop.path, keep.path);
           this.index.dropQuestion(questionKey(a.sha256, b.sha256));
           if (drop === a) break;

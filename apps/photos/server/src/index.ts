@@ -27,7 +27,16 @@ export {
 } from "./library.ts";
 export { isMediaName, isRawName, isVideoName } from "./metadata.ts";
 export * from "./origin.ts";
-export { better, type Copy, dhash, hamming, isMono, SAME_PICTURE, sameShape } from "./similar.ts";
+export {
+  better,
+  type Copy,
+  dhash,
+  hamming,
+  isMono,
+  onlyResized,
+  SAME_PICTURE,
+  sameShape,
+} from "./similar.ts";
 export { ASK, isPhone, META_TAGS, metaTags, SURE } from "./tags.ts";
 export * from "./template.ts";
 export * from "./types.ts";
