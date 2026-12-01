@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.18.1 — 2026-12-01
 
 - **Photos: a resized copy goes without asking.** When two copies are the same picture at
   different sizes (a resized or "storage saver" copy), the larger one stays and gets what the
