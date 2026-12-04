@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.19.0 — 2026-12-04
 
 - **Write in documents together.** Several people can edit the same Word, Excel, PowerPoint,
