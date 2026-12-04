@@ -2,7 +2,9 @@
 // A document, full-screen: the server's page of it in a sandboxed frame (scripts of its own, no
 // way into the app), with find, download and close around it. The frame and this view talk by
 // postMessage only (see the bridge in documents-server). Locked files ask for their password.
-import { Icon } from "@allod/web-ui";
+// Edited, it is a document others may be writing in too: the page's edits go to the server, and
+// theirs come in on a stream (see spec/documents.md). An encrypted one is edited alone, and saved.
+import { ApiError, Icon, plural, post as send } from "@allod/web-ui";
 import { onMount } from "svelte";
 
 let {
@@ -10,6 +12,7 @@ let {
   page,
   download,
   unlock,
+  edit = false,
   save,
   onClose,
 }: {
@@ -18,8 +21,10 @@ let {
   page: (key?: string, edit?: boolean) => string;
   download: string;
   /** Sends the password; answers the key the page's address then carries. */
-  unlock: (password: string) => Promise<string>;
-  /** Saves the changes made in the page (where the file may be changed). */
+  unlock?: (password: string) => Promise<string>;
+  /** The file may be changed (if it is of a kind that can be edited). */
+  edit?: boolean;
+  /** Saves the changes made in the page, where it is edited alone (encrypted). */
   save?: (operations: string) => Promise<void>;
   onClose: () => void;
 } = $props();
@@ -42,6 +47,158 @@ function startEditing() {
   note = "";
   editMode = true;
   loading = true;
+}
+
+// ---------- writing together ----------
+
+interface Person {
+  client: number;
+  name: string;
+  color: string;
+}
+type Message = Record<string, unknown> & { type?: string };
+
+/** This page's connection, and the stream of what happens in the document. */
+let live: { key: string; client: number } | undefined = $state();
+let stream: EventSource | undefined;
+let people: Person[] = $state([]);
+/** Opened again, the page is another one. */
+let opening = $state(0);
+/** The last change heard of: one repeated after a dropped connection isn't passed on again. */
+let heard = 0;
+/** Called once everything typed has been answered. */
+let finished: (() => void) | undefined;
+const others = $derived(people.filter((p) => p.client !== live?.client));
+const initials = (name: string) =>
+  name
+    .split(/\s+/)
+    .map((w) => w.charAt(0))
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
+
+function connect(to: { key: string; client: number; revision: number }) {
+  disconnect();
+  live = { key: to.key, client: to.client };
+  heard = to.revision;
+  const source = new EventSource(`/api/live/${to.key}?from=${to.revision}`);
+  stream = source;
+  source.onmessage = (event) => {
+    if (stream === source) hear(JSON.parse(event.data) as Message);
+  };
+  source.onerror = () => {
+    if (stream !== source) return;
+    // It tries again by itself, unless the server said the document isn't open any more.
+    if (source.readyState === EventSource.CLOSED) reopen("The document was opened again.");
+    else note = "No connection; trying again…";
+  };
+}
+
+function disconnect() {
+  stream?.close();
+  stream = undefined;
+  live = undefined;
+  people = [];
+}
+
+function hear(m: Message) {
+  if (m.type === "people") people = m.people as Person[];
+  else if (m.type === "saving") note = "Saving…";
+  else if (m.type === "saved") note = "Saved";
+  else if (m.type === "unsaved") note = "Not saved yet; trying again…";
+  else if (m.type === "denied") {
+    leaveEditing();
+    note = "You can't change this document any more.";
+  } else if (m.type === "reload")
+    reopen(
+      m.copy
+        ? `The file was changed elsewhere. What was edited here is in “${m.copy}”.`
+        : "The file was changed elsewhere; this is how it is now.",
+    );
+  else {
+    if (typeof m.revision === "number") {
+      if (m.revision <= heard) return;
+      heard = m.revision;
+    }
+    if (m.type === "refuse") note = "That edit didn't fit with someone else's and was taken back.";
+    post({ type: "live-in", message: m });
+  }
+}
+
+/** Opens the document again, as it is now on the server. */
+function reopen(why: string) {
+  disconnect();
+  note = why;
+  editing = false;
+  loading = true;
+  opening++;
+}
+
+/** What the page says: a change (until it arrives), or where the reader is (the latest). */
+async function tell(m: Message) {
+  const to = live?.key;
+  if (!to) return;
+  if (m.type !== "transaction") {
+    where = m;
+    whereTimer ??= setTimeout(() => {
+      whereTimer = undefined;
+      if (live?.key === to && where) send(`/api/live/${to}`, where).catch(() => {});
+    }, 80);
+    return;
+  }
+  for (let wait = 500; live?.key === to; wait = Math.min(wait * 2, 8000)) {
+    try {
+      await send(`/api/live/${to}`, m);
+      return;
+    } catch (e) {
+      const status = e instanceof ApiError ? e.status : 0;
+      if (live?.key !== to) return;
+      if (status >= 400 && status < 500) {
+        reopen("The document was opened again; check your last change.");
+        return;
+      }
+      note = "No connection; trying again…";
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+}
+let where: Message | undefined;
+let whereTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Waits (a few seconds at most) until what was typed has arrived, then leaves. */
+async function finish() {
+  if (!live) return;
+  const { key: was } = live;
+  saving = true;
+  await new Promise<void>((done) => {
+    finished = done;
+    post({ type: "live-finish" });
+    setTimeout(done, 4000);
+  });
+  finished = undefined;
+  await send(`/api/live/${was}`, { type: "leave" }).catch(() => {});
+  saving = false;
+  disconnect();
+}
+
+function leaveEditing() {
+  disconnect();
+  editMode = false;
+  editing = false;
+  loading = true;
+}
+
+async function done() {
+  if (!live) return askChanges("done");
+  await finish();
+  leaveEditing();
+  note = "";
+}
+
+async function close() {
+  if (saving) return;
+  await finish();
+  onClose();
 }
 
 function askChanges(then: "save" | "done") {
@@ -75,6 +232,8 @@ async function gotChanges(operations: string) {
   }
 }
 
+/** The connection the page asks for, made once it edits. */
+let starting: { key: string; client: number; revision: number } | undefined;
 let frame: HTMLIFrameElement | undefined = $state();
 let key: string | undefined = $state();
 let loading = $state(true);
@@ -95,11 +254,23 @@ function onMessage(event: MessageEvent) {
     loading = false;
     searchable = m.searchable === true;
     editable = m.editable === true;
-    if (editMode && m.editing === true) post({ type: "edit-start" });
+    if (editMode && m.editing === true) {
+      post({ type: "edit-start" });
+      if (m.live) starting = m.live as typeof starting;
+    }
   } else if (m.type === "editing") {
     editing = true;
+    if (starting) connect(starting);
+    starting = undefined;
+  } else if (m.type === "live-out") {
+    tell(m.message as Message);
+  } else if (m.type === "live-lost") {
+    reopen("The document was opened again; check your last change.");
+  } else if (m.type === "live-finished") {
+    finished?.();
   } else if (m.type === "edit-refused") {
-    editMode = false;
+    starting = undefined;
+    leaveEditing();
     note = "This document can't be changed here.";
   } else if (m.type === "operations") {
     gotChanges(String(m.operations ?? ""));
@@ -109,11 +280,13 @@ function onMessage(event: MessageEvent) {
   } else if (m.type === "error") {
     loading = false;
     problem = String(m.message ?? "");
-  } else if (m.type === "escape") onClose();
-  else if (m.type === "find" && searchable) openFind();
+  } else if (m.type === "escape") {
+    // While writing, Escape belongs to the document (a menu, a cell).
+    if (!editing) onClose();
+  } else if (m.type === "find" && searchable) openFind();
 }
 
-function send(step: number) {
+function search(step: number) {
   frame?.contentWindow?.postMessage(
     { allodDocument: true, type: "search", text: query, step },
     "*",
@@ -127,6 +300,7 @@ function openFind() {
 
 async function submitPassword(e: SubmitEvent) {
   e.preventDefault();
+  if (!unlock) return;
   key = await unlock(password);
   password = "";
   locked = undefined;
@@ -138,8 +312,8 @@ function onKey(e: KeyboardEvent) {
     if (finding) {
       finding = false;
       query = "";
-      send(0);
-    } else onClose();
+      search(0);
+    } else close();
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && searchable) {
     e.preventDefault();
     openFind();
@@ -149,7 +323,10 @@ function onKey(e: KeyboardEvent) {
 onMount(() => {
   const from = document.activeElement as HTMLElement | null;
   closeButton?.focus();
-  return () => from?.focus();
+  return () => {
+    disconnect();
+    from?.focus();
+  };
 });
 </script>
 
@@ -159,26 +336,32 @@ onMount(() => {
   <header>
     <strong title={name}>{name}</strong>
     {#if finding}
-      <form class="find" role="search" onsubmit={(e) => { e.preventDefault(); send(1); }}>
-        <input class="input" bind:this={findBox} bind:value={query} oninput={() => send(0)} placeholder="Find in the document" aria-label="Find in the document" />
-        <button type="button" class="icon-btn" aria-label="Previous" onclick={() => send(-1)}><Icon name="left" size={18} /></button>
+      <form class="find" role="search" onsubmit={(e) => { e.preventDefault(); search(1); }}>
+        <input class="input" bind:this={findBox} bind:value={query} oninput={() => search(0)} placeholder="Find in the document" aria-label="Find in the document" />
+        <button type="button" class="icon-btn" aria-label="Previous" onclick={() => search(-1)}><Icon name="left" size={18} /></button>
         <button type="submit" class="icon-btn" aria-label="Next"><Icon name="right" size={18} /></button>
       </form>
     {:else if searchable}
       <button class="icon-btn" aria-label="Find (Ctrl+F)" title="Find" onclick={openFind}><Icon name="search" /></button>
     {/if}
     {#if note}<small class="note" role="status">{note}</small>{/if}
+    {#if others.length}
+      <span class="people" aria-label="{plural(others.length, 'other')} here: {others.map((p) => p.name).join(', ')}">
+        {#each others.slice(0, 5) as p (p.client)}<span class="person" style:background={p.color} title={p.name}>{initials(p.name)}</span>{/each}
+        {#if others.length > 5}<small>+{others.length - 5}</small>{/if}
+      </span>
+    {/if}
     {#if editing}
-      <button class="btn small" disabled={saving} onclick={() => askChanges("save")}>{saving ? "Saving…" : "Save"}</button>
-      <button class="btn ghost small" disabled={saving} onclick={() => askChanges("done")}>Done</button>
-    {:else if save && editable && !locked && !editMode}
+      {#if !live}<button class="btn small" disabled={saving} onclick={() => askChanges("save")}>{saving ? "Saving…" : "Save"}</button>{/if}
+      <button class="btn ghost small" disabled={saving} onclick={done}>Done</button>
+    {:else if (edit || save) && editable && !locked && !editMode}
       <button class="icon-btn" aria-label="Edit" title="Edit" onclick={startEditing}><Icon name="edit" /></button>
     {/if}
     <a class="icon-btn" href={download} download aria-label="Download" title="Download"><Icon name="download" /></a>
-    <button class="icon-btn" bind:this={closeButton} aria-label="Close (Esc)" title="Close" onclick={onClose}><Icon name="close" /></button>
+    <button class="icon-btn" bind:this={closeButton} aria-label="Close (Esc)" title="Close" onclick={close}><Icon name="close" /></button>
   </header>
   <div class="stage">
-    {#key `${key}:${editMode}`}
+    {#key `${key}:${editMode}:${opening}`}
       <!-- allow-scripts without allow-same-origin: the document's own scripts run, in an
            opaque origin that can't reach the app (the server sends the same sandbox). -->
       <iframe bind:this={frame} title={name} src={page(key, editMode)} sandbox="allow-scripts"></iframe>
@@ -291,6 +474,21 @@ onMount(() => {
   }
   .lock .input {
     width: 100%;
+  }
+  .people {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .person {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 600;
   }
   .note {
     color: #cfc6b8;

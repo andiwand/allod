@@ -126,7 +126,7 @@ it("finds files by name and by what documents say, and albums by name", async ()
 it("saves changes made in a document's page, only where the file may be changed", async () => {
   const me = (await call("GET", "/api/me")).data;
   const files = me.libraries.find((l: { app: string }) => l.app === "files").id;
-  const none = JSON.stringify({ version: 2, ops: [] });
+  const none = JSON.stringify({ version: 3, ops: [] });
   // Not a document; no changes; no such file.
   expect(
     (await call("POST", `/api/files/${files}/doc/save`, { path: "taxi receipts.txt" })).status,

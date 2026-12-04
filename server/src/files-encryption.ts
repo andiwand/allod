@@ -16,7 +16,7 @@ import {
   readRecipients,
   writeEntryKey,
 } from "@allod/seal/node";
-import type { Context } from "./context.ts";
+import type { Context, PlaceKind } from "./context.ts";
 import { contentType, HttpError, intParam, type Request, type Router, readJson } from "./http.ts";
 import type { User } from "./state.ts";
 
@@ -37,7 +37,7 @@ const toPosix = (path: string) => (sep === "/" ? path : path.split(sep).join("/"
 /** What encrypts what comes into the folder `abs` of a place. */
 export async function folderEncryption(
   space: FileSpace,
-  kind: "files" | "photos",
+  kind: PlaceKind,
   abs: string,
 ): Promise<FolderEncryption> {
   if (kind !== "files") return { rule: null, recipients: [], available: false };
@@ -188,7 +188,8 @@ export function filesEncryptionRoutes(
 
   /** New names for encrypted items of a folder (sealed in the browser). */
   router.post("/api/files/:id/names", async (req) => {
-    const { space, changed } = await place(req);
+    const { space, changed, kind } = await place(req);
+    if (kind === "shared") throw new HttpError(403, "not here");
     const body = await readJson<{ path?: string; lines?: unknown[] }>(req);
     const lines = await files(async () => (body.lines ?? []).map((l) => nameLine(l)));
     if (!lines.length || lines.length > 1000) throw new HttpError(400, "lines: 1 to 1000");

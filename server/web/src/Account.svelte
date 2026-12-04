@@ -68,12 +68,15 @@ $effect(() => {
   else created = null;
 });
 
-// ---------- share links (see spec/sharing.md) ----------
+// ---------- what is shared (see spec/sharing.md) ----------
 
 interface ShareView {
   id: number;
   kind: "files" | "album";
   title: string;
+  role: "read" | "write";
+  /** Shared with this user; null: a link. */
+  to: { username: string; displayName: string } | null;
   hasPassword: boolean;
   createdAt: string;
   expiresAt: string | null;
@@ -219,15 +222,15 @@ async function change(e: SubmitEvent) {
   </section>
   {#if links.length}
     <section class="devices">
-      <h3>Shared links</h3>
-      <p class="muted">Links to files, folders and albums, for anyone who has one. Taking one back ends it at once.</p>
+      <h3>Shared</h3>
+      <p class="muted">Files, folders and albums you share, with people here or by a link for anyone who has it. Taking one back ends it at once.</p>
       <ul>
         {#each links as l (l.id)}
           <li>
             <span>
               <strong><Icon name={l.kind === "album" ? "album" : "link"} size={14} /> {l.title}</strong>
               <small>
-                Made {formatWhen(l.createdAt)}{l.expiresAt ? (Date.parse(l.expiresAt) < Date.now() ? " · ended" : ` · ends ${formatWhen(l.expiresAt)}`) : ""}{l.hasPassword ? " · with a password" : ""} · downloaded {l.views}×
+                {l.to ? `With ${l.to.displayName || l.to.username}` : "By link"} · {l.role === "write" ? "can edit" : "can view"} · since {formatWhen(l.createdAt)}{l.expiresAt ? (Date.parse(l.expiresAt) < Date.now() ? " · ended" : ` · ends ${formatWhen(l.expiresAt)}`) : ""}{l.hasPassword ? " · with a password" : ""}{l.to ? "" : ` · downloaded ${l.views}×`}
               </small>
             </span>
             <button type="button" class="btn small quiet" onclick={() => takeBack(l)}>Take back</button>

@@ -8,7 +8,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@opendocument/odr-core": "^7.10.0"
+    "@opendocument/odr-core": "^7.12.2"
   },
   "devDependencies": {
     "jszip": "^3.10.1"

@@ -532,12 +532,15 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
 
   async function collections(user: User): Promise<Collection[]> {
     const wanted: { name: string; id: number; make: (name: string) => Collection }[] = [];
-    for (const place of await ctx.places(user))
+    for (const place of await ctx.places(user)) {
+      // What others share opens in the web app; here are the places themselves.
+      if (place.kind === "shared") continue;
       wanted.push({
         name: segmentName(place.name, place.id),
         id: place.id,
         make: (name) => ({ kind: "place", name, id: place.id }),
       });
+    }
     for (const lib of ctx.state.librariesFor(user.id)) {
       if (lib.app !== "photos" || lib.role === "read") continue;
       wanted.push({
@@ -965,8 +968,10 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
     const name = to.at(-1) as string;
     const parentPath = to.slice(0, -1).join("/");
     if (same) {
-      if (move) await from.space.move(rel.join("/"), parentPath, name, { overwrite });
-      else if (source.dir && !deep) {
+      if (move) {
+        await from.space.move(rel.join("/"), parentPath, name, { overwrite });
+        ctx.state.moveShares(c.id, rel.join("/"), to.join("/"));
+      } else if (source.dir && !deep) {
         if (existing) await from.space.remove(to.join("/"));
         await from.space.mkdir(parentPath, name);
       } else await from.space.copy(rel.join("/"), parentPath, name, { overwrite });

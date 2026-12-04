@@ -35,6 +35,7 @@ import {
   serverKey,
 } from "./decrypt.ts";
 import { detect, detectNames, type Finding } from "./detect.ts";
+import { notice, sendPage } from "./doc-pages.ts";
 import {
   crumbsOf,
   ensureRecipients,
@@ -57,6 +58,7 @@ import {
 } from "./http.ts";
 import { keyRoutes, sessionIdOf } from "./keys.ts";
 import { LinkError } from "./links.ts";
+import { liveRoutes } from "./live-docs.ts";
 import { mailRoutes } from "./mail.ts";
 import { notesRoutes } from "./notes.ts";
 import { photosEncryptionRoutes } from "./photos-encryption.ts";
@@ -278,7 +280,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   appPasswordRoutes(router, ctx, userOf);
   keyRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
   mailRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
-  shareRoutes(router, ctx, userOf);
+  shareRoutes(router, ctx, userOf, (req) => auth.get(req)?.user);
+  liveRoutes(router, ctx.live);
   davAccountRoutes(router, ctx, userOf);
   zipRoutes(router, userOf);
   searchRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
@@ -952,6 +955,12 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   /** A Files place, its folder errors as HTTP errors. */
   const place = async (req: Request) => ctx.space(userOf(req), libraryId(req));
+  /** A place to add to, rename and delete in: not a single file someone shares. */
+  const placeToChange = async (req: Request) => {
+    const p = await place(req);
+    if (p.single) throw new HttpError(403, "only this file is shared with you");
+    return p;
+  };
   const files = async <T>(work: () => Promise<T>): Promise<T> => {
     try {
       return await work();
@@ -979,10 +988,12 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   router.get("/api/files", async (req) => ({ places: await ctx.places(userOf(req)) }));
 
   router.get("/api/files/:id/list", async (req) => {
-    const { space, kind } = await place(req);
+    const { space, kind, single } = await place(req);
     return files(async () => ({
       entries: await space.list(filePath(req)),
-      writable: space.writable,
+      writable: space.writable && !single,
+      // What is in the files may be changed (also where only one file is shared).
+      editable: space.writable,
       encryption: await folderEncryption(space, kind, await space.resolve(filePath(req))),
       crumbs: await crumbsOf(space, filePath(req)),
     }));
@@ -1020,21 +1031,6 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     string,
     { user: number; file: string; password: string; until: number }
   >();
-
-  /** A document as a page, in a frame of the app: its own sandbox, scripts only its own. */
-  const sendPage = (req: Request, html: string) => {
-    req.res.writeHead(200, {
-      "content-type": "text/html; charset=utf-8",
-      "cache-control": "private, no-store",
-      "x-frame-options": "SAMEORIGIN",
-      "content-security-policy":
-        "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-ancestors 'self'",
-      "content-length": Buffer.byteLength(html),
-    });
-    req.res.end(html);
-  };
-  const notice = (message: Record<string, unknown>, text: string) =>
-    `<!doctype html><meta charset="utf-8"><body style="font:15px system-ui;color:#6b6157;display:grid;place-items:center;height:96vh;margin:0">${escapeHtml(text)}<script>parent.postMessage(${JSON.stringify({ ...message, allodDocument: true })},"*")</script>`;
 
   router.get("/api/files/:id/doc", async (req) => {
     const user = userOf(req);
@@ -1075,6 +1071,36 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       );
       return;
     }
+    // To write in it, with whoever else does: the server keeps the document open. An encrypted
+    // one is edited alone, as a page that is saved (doc/save).
+    if (req.query.get("edit") === "1" && space.writable && !sealedDoc) {
+      const { changed } = await place(req);
+      const token = parseCookies(req.raw.headers.cookie)[SESSION_COOKIE] ?? "";
+      const id = libraryId(req);
+      const path = filePath(req);
+      try {
+        const page = await ctx.live.join(
+          { space, path, name: basename(abs), changed },
+          {
+            name: user.displayName || user.username,
+            allowed: async () => {
+              const now = ctx.state.sessionUser(token);
+              if (now?.id !== user.id) return false;
+              return (await ctx.space(now, id)).space.writable;
+            },
+          },
+        );
+        sendPage(req, page);
+      } catch (error) {
+        if (!(error instanceof DocumentError)) throw error;
+        sendPage(
+          req,
+          notice({ type: "edit-refused", message: error.message }, `Sorry: ${error.message}.`),
+        );
+      }
+      return;
+    }
+    await ctx.live.flush(abs);
     const key = req.query.get("key");
     const lock = key ? unlocked.get(key) : undefined;
     const password =
@@ -1195,7 +1221,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   });
 
   router.post("/api/files/:id/folder", async (req) => {
-    const { space, changed } = await place(req);
+    const { space, changed } = await placeToChange(req);
     const body = await readJson<{ path?: string; name?: string; encrypted?: unknown }>(req);
     const line = body.encrypted
       ? await files(async () => nameLine(body.encrypted, true))
@@ -1208,7 +1234,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   });
 
   router.post("/api/files/:id/move", async (req) => {
-    const { space, changed } = await place(req);
+    const { space, changed, home } = await placeToChange(req);
     const body = await readJson<{ path?: string; to?: string; name?: string }>(req);
     const path = await files(() =>
       space.move(
@@ -1217,6 +1243,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
         String(body.name ?? ""),
       ),
     );
+    const inHome = (p: string) => join(home.path, p);
+    ctx.state.moveShares(home.libraryId, inHome(String(body.path ?? "")), inHome(path));
     changed();
     return { path };
   });
@@ -1272,14 +1300,22 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   /** Deleting moves to the place's bin; answers the item, to undo with a restore. */
   router.delete("/api/files/:id/item", async (req) => {
-    const { space, changed } = await place(req);
+    const { space, changed, home, kind } = await placeToChange(req);
+    if (req.query.get("forever") === "1" && kind === "shared")
+      throw new HttpError(403, "what is shared with you is deleted to its owner's bin");
     if (req.query.get("forever") === "1") {
       // Once it is encrypted (or decrypted) elsewhere: the bin would keep the other copy.
       await files(() => space.remove(filePath(req)));
       changed();
       return { ok: true };
     }
-    const item = await files(() => new FileBin(space).trash(filePath(req), userOf(req).username));
+    if (!space.writable) throw new HttpError(403, "you can only look at this folder");
+    // To the bin of the place it really is in, also from a shared folder.
+    const item = await files(async () => {
+      const abs = await space.resolve(filePath(req));
+      if (abs === space.root) throw new FileSpaceError("the folder itself can't be deleted");
+      return new FileBin(home.space).trash(join(home.path, filePath(req)), userOf(req).username);
+    });
     changed();
     return { ok: true, item };
   });
@@ -1287,8 +1323,9 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   // ---------- the bin of a place (for those who may change it) ----------
 
   const binOf = async (req: Request) => {
-    const p = await place(req);
+    const p = await placeToChange(req);
     if (!p.space.writable) throw new HttpError(403, "you can only look at this folder");
+    if (p.kind === "shared") throw new HttpError(403, "the bin is its owner's");
     return { ...p, bin: new FileBin(p.space) };
   };
   const freed = (owner: { id: number } | undefined) =>
@@ -1308,8 +1345,18 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   });
 
   router.post("/api/files/:id/bin/:item/restore", async (req) => {
-    const { bin, changed } = await binOf(req);
-    const path = await files(() => bin.restore(req.params.item ?? ""));
+    const { space, changed, home, kind } = await placeToChange(req);
+    if (!space.writable) throw new HttpError(403, "you can only look at this folder");
+    const bin = new FileBin(home.space);
+    const id = req.params.item ?? "";
+    const top = home.path ? `${home.path}/` : "";
+    // From a shared folder: only what the user deleted there themselves (to undo it).
+    if (kind === "shared") {
+      const item = (await bin.list()).find((i) => i.id === id);
+      if (item?.by !== userOf(req).username || !item.path.startsWith(top))
+        throw new HttpError(404, "no such item in the bin");
+    }
+    const path = (await files(() => bin.restore(id))).slice(top.length);
     changed();
     return { path };
   });
@@ -1331,7 +1378,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   /** Finished uploads into a folder, keeping the folders they were dropped with. */
   router.post("/api/files/:id/upload", async (req) => {
     const user = userOf(req);
-    const { space, changed, owner, kind } = await place(req);
+    const { space, changed, owner, kind, home } = await placeToChange(req);
     const body = await readJson<{
       path?: string;
       uploads?: string[];
@@ -1359,6 +1406,11 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       for (const upload of uploads) {
         const rel = relative(ctx.uploadRoot(upload), upload.path).split(sep).join("/");
         const sealed = body.encrypted?.[upload.id];
+        if (kind === "shared") {
+          const folder = await files(() => space.resolve(join(into, dirname(rel))));
+          if (sealed !== undefined || (await encryptionRule(home.space.root, folder)))
+            throw new HttpError(409, "this folder encrypts what comes in; only its owner can add");
+        }
         if (sealed !== undefined) {
           // Encrypted in the browser: its names line goes in first (never a file without it).
           const line = await files(async () => nameLine(sealed, false));
@@ -1992,8 +2044,4 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     }
     return true;
   };
-}
-
-function escapeHtml(text: string): string {
-  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }

@@ -1,32 +1,51 @@
-# Sharing by link
+# Sharing
 
-Draft, 2026-11-29. A link to a file or folder of Files, or an album of Photos, for anyone who
-has it: to look at and download, never to change. (Sharing with people who have an account is a
-library's members; sharing encrypted things with them is in [`encryption.md`](encryption.md).)
+Draft, 2026-12-04. A file or folder of Files shared with people who have an account here, or by a
+link for anyone who has it, to look at or to change; an album of Photos by a link, to look at.
+(Whole libraries are shared with members; sharing encrypted things with them is in
+[`encryption.md`](encryption.md).)
 
-## Making a link
+## Sharing something
 
-- In Files, "Share by link" on a file or folder; in Photos, on an album. Whoever may change
-  the library may share from it (someone who may only look can't let others in).
-- A link can end after a day, a week, a month or a year, and can ask for a password (at least
-  4 characters). It is shown once; the server keeps only a hash of its token.
-- Under your name → Shared links: each link, when it was made, when it ends, whether it has a
-  password, how often it was downloaded; "Take back" ends it at once.
-- **Not shared by link:** encrypted files and folders, and folders that encrypt what comes in
-  (the server can't read them); in a shared folder or album, what is encrypted is left out.
+- In Files, "Share" on a file or folder; in Photos, on an album. Whoever may change the library
+  may share from it (someone who may only look can't let others in).
+- **View or edit.** A folder shared to edit: what is in it can be added to, renamed, deleted and
+  edited. A single file shared to edit: only documents that can be edited here (see
+  [`documents.md`](documents.md)); it can't be renamed or deleted.
+- **Not shared:** encrypted files and folders, and folders that encrypt what comes in (the server
+  can't read them); in a shared folder or album, what is encrypted is left out.
+- It ends when it runs out, is taken back, or when who shares it may no longer read it (removed
+  from the library, disabled); it is only to look at when they may no longer change it. It goes
+  along when the file or folder is renamed or moved within its place, in Files or over WebDAV.
+- Under your name → Shared: everything you share, with whom, until when; "Take back" ends it.
+
+## With people here
+
+They find it in Files under "Shared with me". They can't share it on. What they delete goes to the
+bin of the place it is in, where its owner sees who deleted it; they can undo it themselves. What
+they add counts towards the owner's quota. Every signed-in user can see the names of the others,
+to share with them.
+
+## By link
+
+A link can end after a day, a week, a month or a year, and can ask for a password (at least 4
+characters). It is shown once; the server keeps only a hash of its token.
 
 ## The link
 
 `https://<server>/s/<token>`: 24 random bytes, base64url. It opens a page of its own, without
 the app or an account:
 
-- a file: a preview (pictures and videos) and Download;
+- a file: a preview (pictures and videos; documents open as pages) and Download;
 - a folder: its files and folders, one level at a time, previews of pictures, Download per file,
   and "Download all" (a zip of everything in it);
 - an album: its photos as a grid, each shown large or played, and "Download all".
 
-A link ends when it runs out, is taken back, or when its owner may no longer read what it shows
-(removed from the library, disabled). It shows only what is inside what was shared: paths are
+With a link to edit, the page also adds, renames and deletes, and documents can be written in, with
+whoever else is in them (a guest is "Guest 2"). Nothing is overwritten: a taken name gets " (2)".
+Without a quota of the owner's, only the disk limits what people add.
+
+It shows only what is inside what was shared: paths are
 checked to stay in the shared folder, hidden files (starting with `.`) aren't shown, an album
 link opens only photos in that album.
 
@@ -37,16 +56,22 @@ sets a cookie for that link only (an HMAC of the link with a key of the server's
 
 ## API
 
-- `POST /api/shares` `{libraryId, path | album, days?, password?}` → `{share, url}`;
-  `GET /api/shares`; `DELETE /api/shares/:id`.
+- `POST /api/shares` `{libraryId, path | album, role?, to?, days?, password?}` (`role`: `read` or
+  `write`; `to`: a username) → `{share, url}` (no `url` with `to`); `GET /api/shares`;
+  `PATCH /api/shares/:id` `{role}`; `DELETE /api/shares/:id`; `GET /api/people`.
+- What is shared with a user is a place in `GET /api/files` (kind `shared`).
 - No account: `GET /api/public/:token` (what it shows; `?path=` below a shared folder),
   `POST /api/public/:token/unlock` `{password}`, `GET /api/public/:token/file?path=`
   (`&download=1`), `GET /api/public/:token/thumb?path=&size=s|l`,
-  `GET /api/public/:token/zip`.
+  `GET /api/public/:token/zip`, `GET /api/public/:token/doc?path=` (`&edit=1`).
+- With a link to edit: `PUT /api/public/:token/file?path=` (the file as the body),
+  `POST /api/public/:token/folder` `{path, name}`, `POST /api/public/:token/rename`
+  `{path, name}`, `DELETE /api/public/:token/item?path=`.
 - Files are sent as everywhere in Allod: a sandbox Content-Security-Policy, `nosniff`, only
   pictures, video and sound shown in the page; `X-Robots-Tag: noindex`.
 
 ## Open points
 
-- Links that let people add files (an upload link).
+- Links that only let people add files (an upload link).
+- Things shared with a user over WebDAV and in search.
 - Links to a note, or a calendar.

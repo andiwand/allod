@@ -9,6 +9,13 @@
     message.allodDocument = true;
     window.parent.postMessage(message, "*");
   }
+  // Writing with others: the edit sent last and not answered yet (0: none), and whether the app
+  // waits for the answers to leave.
+  var unanswered = 0;
+  var finishing = false;
+  function settled() {
+    if (finishing && !unanswered) post({ type: "live-finished" });
+  }
   // A link to a place in the document scrolls there, instead of navigating the frame away.
   document.addEventListener(
     "click",
@@ -41,13 +48,45 @@
     if (m?.allodDocument !== true) return;
     // Editing: the app turns it on, asks for what changed, and says when it is saved.
     var editing = odr.editing;
+    var live = window.allodLive;
     if (m.type === "edit-start" && window.allodEditing && editing) {
       try {
         editing.enable();
+        // Together with others: each edit goes out as it is made, theirs come in.
+        if (
+          live &&
+          !editing.connect({
+            client: live.client,
+            revision: live.revision,
+            submit: (message) => {
+              if (message.type === "transaction") unanswered = message.id;
+              post({ type: "live-out", message: message });
+            },
+          })
+        )
+          throw new Error("not connected");
         post({ type: "editing" });
       } catch (e) {
         post({ type: "edit-refused", message: String(e?.message || e) });
       }
+      return;
+    }
+    if (m.type === "live-in" && editing) {
+      // Answered; noted before the page takes it, as it may send its next edit at once.
+      if (m.message.id === unanswered) unanswered = 0;
+      editing.receive(m.message);
+      settled();
+      // Something it couldn't follow: the app opens the document again.
+      if (!editing.isConnected()) post({ type: "live-lost" });
+      return;
+    }
+    // Done: what is being typed is finished, and answered, first.
+    if (m.type === "live-finish") {
+      document.activeElement?.blur?.();
+      setTimeout(() => {
+        finishing = true;
+        settled();
+      }, 50);
       return;
     }
     if (m.type === "edit-get" && editing) {
@@ -69,5 +108,6 @@
     searchable: typeof odr.search === "function",
     editable: !!window.allodEditable,
     editing: !!window.allodEditing,
+    live: window.allodLive || null,
   });
 })();

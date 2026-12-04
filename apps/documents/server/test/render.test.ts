@@ -63,7 +63,7 @@ it("says whether a document can be changed, and saves changes in its format", as
   expect(page.editable).toBe(true);
   expect(page.html).toContain("window.allodEditing=true");
   // No operations: saved as it was, still a document that opens.
-  const none = JSON.stringify({ version: 2, ops: [] });
+  const none = JSON.stringify({ version: 3, ops: [] });
   const saved = await renderer.save(await odt("Draft"), "draft.odt", none);
   expect(await renderer.text(saved, "draft.odt")).toContain("Draft");
   // A damaged file: said plainly, nothing written.

@@ -1,8 +1,21 @@
 <script lang="ts">
 // A share link, opened by anyone who has it (no account): a file, a folder to walk through, or
-// an album's photos, to look at and download. Asks for the password first if it has one. See
-// spec/sharing.md.
-import { ApiError, bytes, download, formatWhen, get, Icon, post, qs } from "@allod/web-ui";
+// an album's photos, to look at and download; if the link allows it, to add to, change and write
+// documents in. Asks for the password first if it has one. See spec/sharing.md.
+import { DocumentView, isDocumentName } from "@allod/documents-web";
+import {
+  ApiError,
+  api,
+  bytes,
+  Dialog,
+  del,
+  download,
+  formatWhen,
+  get,
+  Icon,
+  post,
+  qs,
+} from "@allod/web-ui";
 
 const token = location.pathname.split("/")[2] ?? "";
 const base = `/api/public/${encodeURIComponent(token)}`;
@@ -24,6 +37,7 @@ interface Page {
   by: string;
   password?: true;
   kind?: "file" | "folder" | "album";
+  writable?: boolean;
   expiresAt?: string | null;
   path?: string;
   file?: { name: string; size: number; modified: string };
@@ -85,6 +99,52 @@ const thumbUrl = (p: string, size: "s" | "l" = "s") => `${base}/thumb${qs({ path
 const isImage = (name: string) =>
   /\.(jpe?g|png|gif|webp|heic|heif|avif|tiff?|dng|cr2|nef|arw)$/i.test(name);
 const isVideo = (name: string) => /\.(mp4|mov|m4v|webm)$/i.test(name);
+
+/** A document open as pages: its path in what is shared ("" for a shared file). */
+let reading: { path: string; name: string } | undefined = $state();
+const docPage = (p: string) => (_key?: string, edit?: boolean) =>
+  `${base}/doc${qs({ path: p || undefined, edit: edit ? 1 : undefined })}`;
+
+let busy = $state("");
+let problem = $state("");
+/** A folder being made, or an entry being renamed (its name). */
+let naming: { old?: string } | undefined = $state();
+let newName = $state("");
+
+async function change(doing: string, work: () => Promise<unknown>) {
+  busy = doing;
+  problem = "";
+  try {
+    await work();
+  } catch (e) {
+    problem = (e as Error).message;
+  } finally {
+    busy = "";
+    await load();
+  }
+}
+const add = (files: File[]) =>
+  change("Adding…", async () => {
+    for (const f of files) {
+      busy = `Adding ${f.name}…`;
+      await api("PUT", `${base}/file${qs({ path: inFolder(f.name) })}`, undefined, {
+        body: f,
+        headers: { "content-type": "application/octet-stream" },
+      });
+    }
+  });
+async function saveName() {
+  const n = naming;
+  naming = undefined;
+  await change("Saving…", () =>
+    n?.old
+      ? post(`${base}/rename`, { path: inFolder(n.old), name: newName.trim() })
+      : post(`${base}/folder`, { path, name: newName.trim() }),
+  );
+}
+const remove = (name: string) =>
+  change("Deleting…", () => del(`${base}/item${qs({ path: inFolder(name) })}`));
+
 const crumbs = $derived(path ? path.split("/") : []);
 const inFolder = (name: string) => (path ? `${path}/${name}` : name);
 </script>
@@ -128,6 +188,7 @@ const inFolder = (name: string) => (path ? `${path}/${name}` : name);
           {#if isImage(f.name)}<img src={thumbUrl("", "l")} alt={f.name} />
           {:else if isVideo(f.name)}<!-- svelte-ignore a11y_media_has_caption --><video src={fileUrl("")} controls preload="metadata"></video>
           {:else}<Icon name="file" size={48} />{/if}
+          {#if isDocumentName(f.name)}<button class="btn" onclick={() => (reading = { path: "", name: f.name })}>{page.writable ? "Open and edit" : "Open"}</button>{/if}
           <p><strong>{f.name}</strong><br /><span class="muted">{bytes(f.size)} · {formatWhen(f.modified)}</span></p>
         </div>
       {:else if page.kind === "folder" && page.entries}
@@ -140,12 +201,26 @@ const inFolder = (name: string) => (path ? `${path}/${name}` : name);
             {/each}
           </nav>
         {/if}
+        {#if page.writable}
+          <div class="tools">
+            <label class="btn small">
+              <input class="sr-only" type="file" multiple disabled={!!busy} onchange={(e) => { const i = e.currentTarget; add([...(i.files ?? [])]); i.value = ""; }} />
+              <Icon name="upload" size={16} /> Add files
+            </label>
+            <button class="btn ghost small" disabled={!!busy} onclick={() => { newName = ""; naming = {}; }}><Icon name="plus" size={16} /> Folder</button>
+            {#if busy}<span class="muted" role="status">{busy}</span>{/if}
+          </div>
+        {/if}
+        {#if problem}<p class="error-box">{problem}</p>{/if}
         {#if page.entries.length === 0}<p class="muted">Nothing here.</p>{/if}
         <ul class="list">
           {#each page.entries as e (e.name)}
             <li>
               {#if e.dir}
                 <button class="row" onclick={() => go(inFolder(e.name))}><Icon name="folder" size={20} /><span>{e.name}</span></button>
+              {:else if isDocumentName(e.name)}
+                <button class="row" onclick={() => (reading = { path: inFolder(e.name), name: e.name })}><Icon name="file" size={20} /><span>{e.name}</span><small class="muted">{bytes(e.size)}</small></button>
+                <a class="icon-btn" href={fileUrl(inFolder(e.name), true)} download aria-label="Download {e.name}"><Icon name="download" size={18} /></a>
               {:else}
                 <a class="row" href={fileUrl(inFolder(e.name))} target="_blank" rel="noopener">
                   {#if isImage(e.name)}<img class="mini" src={thumbUrl(inFolder(e.name))} alt="" loading="lazy" />{:else}<Icon name="file" size={20} />{/if}
@@ -153,6 +228,10 @@ const inFolder = (name: string) => (path ? `${path}/${name}` : name);
                   <small class="muted">{bytes(e.size)}</small>
                 </a>
                 <a class="icon-btn" href={fileUrl(inFolder(e.name), true)} download aria-label="Download {e.name}"><Icon name="download" size={18} /></a>
+              {/if}
+              {#if page.writable}
+                <button class="icon-btn" disabled={!!busy} aria-label="Rename {e.name}" title="Rename" onclick={() => { newName = e.name; naming = { old: e.name }; }}><Icon name="edit" size={17} /></button>
+                <button class="icon-btn" disabled={!!busy} aria-label="Delete {e.name}" title="Delete (its owner can restore it)" onclick={() => remove(e.name)}><Icon name="trash" size={17} /></button>
               {/if}
             </li>
           {/each}
@@ -170,6 +249,21 @@ const inFolder = (name: string) => (path ? `${path}/${name}` : name);
     {/if}
   </main>
 </div>
+
+{#if reading}
+  {@const doc = reading}
+  <DocumentView name={doc.name} page={docPage(doc.path)} download={fileUrl(doc.path, true)} edit={page?.writable === true} onClose={() => { reading = undefined; load(); }} />
+{/if}
+
+<Dialog bind:open={() => !!naming, (v) => !v && (naming = undefined)} title={naming?.old ? "Rename" : "New folder"} width={400}>
+  <form id="name" onsubmit={(e) => { e.preventDefault(); saveName(); }}>
+    <input class="input" bind:value={newName} aria-label="Name" />
+  </form>
+  {#snippet actions()}
+    <button class="btn ghost" onclick={() => (naming = undefined)}>Cancel</button>
+    <button class="btn" type="submit" form="name" disabled={!newName.trim()}>Save</button>
+  {/snippet}
+</Dialog>
 
 {#if viewing}
   {@const v = viewing}
@@ -261,6 +355,12 @@ const inFolder = (name: string) => (path ? `${path}/${name}` : name);
     padding: 0;
     cursor: pointer;
     font: inherit;
+  }
+  .tools {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
   }
   .list {
     list-style: none;

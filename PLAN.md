@@ -39,7 +39,7 @@ formats in the specs.
 - **Mail** ([spec](spec/mail.md)): Maildir, IMAP sync (presets, Gmail labels), mbox and Takeout,
   threads and search, HTML in a sandbox.
 - **Files** ([spec](spec/files.md)) and **Documents** ([spec](spec/documents.md)): the server's
-  folders, WebDAV, a bin, zips; Office files and PDFs shown, searched and edited.
+  folders, WebDAV, a bin, zips; Office files and PDFs shown, searched and edited, also together.
 - **Notes** ([spec](spec/notes.md)): Markdown, notebooks, checklists, Keep import; changes made at
   once merged.
 - **Calendar** ([spec](spec/calendar.md)) and **Contacts** ([spec](spec/contacts.md)): `.ics`
@@ -49,7 +49,8 @@ formats in the specs.
 - **Encryption** ([spec](spec/encryption.md)): a key per user made in the browser (age,
   post-quantum); Files, Photos, Mail and Messages; decrypt in the browser or on the server;
   sharing with members; `allod seal open`.
-- **Sharing** ([spec](spec/sharing.md)): library members; links to files, folders and albums.
+- **Sharing** ([spec](spec/sharing.md)): library members; files and folders with people here or by
+  link, to view or edit; links to albums.
 - **Server:** accounts, quotas, shared libraries, imports by drop-in, a PWA, one Docker image.
 
 ## Next
@@ -100,7 +101,8 @@ Known gaps of what is built, by app. Details in each spec's open points.
 - **Encryption:** Mail and Messages read in the browser (now on the server only); encrypting per
   mail account or chat; matching a WhatsApp export with a backup isn't done for encrypted chats;
   command-line imports into an encrypting Messages archive (the server names its chats).
-- **Sharing:** upload links; links to a note or a calendar.
+- **Sharing:** links that only let people add files; links to a note or a calendar; things shared
+  with a user over WebDAV and in search.
 - **Server:** syncs (mail, calendar and contacts accounts) don't check the owner's quota.
 - **Apps:** phone and desktop apps (they close the web app's weak spot).
 

@@ -14,6 +14,8 @@ A user sees these places:
 - **Folders an admin gives them:** a Files library is a folder anywhere on the server (Admin →
   Libraries → Library or folder → Files), shared with the people the admin adds, who can look
   ("can view") or change ("can add and delete"). It doesn't count towards anyone's quota.
+- **What others share with them** (see [`sharing.md`](sharing.md)), to look at or change. Not over
+  WebDAV or in search yet.
 - **Their Photos libraries:** a library read in place (see "A folder read in place" in
   `spec/photos.md`) shows its folder, to change if the user may write to the library; Photos
   reads it again after every change. A library Allod lays out itself shows its folder to look
@@ -141,5 +143,5 @@ drive").
 
 ## Open points
 
-- Upload links: people without an account adding files to a folder (see
+- Links that only let people add files, without seeing what is there (see
   [`sharing.md`](sharing.md)).

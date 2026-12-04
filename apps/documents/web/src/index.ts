@@ -1,2 +1,2 @@
 export { default as DocumentView } from "./DocumentView.svelte";
-export { isDocumentName } from "./names.ts";
+export { isDocumentName, isEditableName } from "./names.ts";

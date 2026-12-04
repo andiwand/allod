@@ -13,7 +13,7 @@ import {
   rm,
   stat,
 } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { CalendarLibrary } from "@allod/calendar-server";
 import { ContactsLibrary, PhoneBook } from "@allod/contacts-server";
 import { DocumentRenderer } from "@allod/documents-server";
@@ -38,6 +38,7 @@ import { sealArrival } from "./files-encryption.ts";
 import { type ImportKind, importKinds, type Progress } from "./imports.ts";
 import { Keys } from "./keys.ts";
 import { directLink, LinkError, openLink, pull, safeName, withExtension } from "./links.ts";
+import { LiveDocs } from "./live-docs.ts";
 import { closeFileIndexes, staleFileIndex } from "./search.ts";
 import { Secrets } from "./secrets.ts";
 import {
@@ -45,6 +46,7 @@ import {
   type Job,
   type Library,
   type LibraryAccess,
+  type Share,
   State,
   StateError,
   type Upload,
@@ -79,18 +81,43 @@ export interface ContextOptions {
   imap?: ImapConnect;
   /** Links to import may lead to this machine and its network (tests; never by default). */
   localLinks?: boolean;
+  /** How soon a document people write in is written to its file (tests make it short). */
+  liveSaveMs?: number;
   log?: (line: string) => void;
 }
 
-/** A folder in Files: a Files library, or a Photos library's folder. */
+/** A folder in Files: a Files library, a Photos library's folder, or what someone shares. */
 export interface Place {
   id: number;
   name: string;
-  kind: "files" | "photos";
+  kind: PlaceKind;
   writable: boolean;
   /** Someone else's, or nobody's (an admin's mapped folder). */
   shared: boolean;
+  /** Who shares it (kind "shared"). */
+  by?: string;
 }
+
+export type PlaceKind = "files" | "photos" | "shared";
+
+/** A place as a folder to browse and change (see `Context.space`). */
+export interface OpenPlace {
+  space: FileSpace;
+  kind: PlaceKind;
+  /** What to do after a change. */
+  changed: () => void;
+  /** Whose quota what is added counts against. */
+  owner?: User;
+  /** The library it is in, and where in it: for shared things not its top. */
+  home: { libraryId: number; space: FileSpace; path: string };
+  /** A single shared file: it can be edited (if writable), nothing else. */
+  single?: true;
+}
+
+/** Ids of places that are shares, apart from the libraries' ids. */
+const SHARE_PLACES = 1_000_000_000;
+/** Names of encrypted things (ids, see packages/seal): those they are shared with can't open them. */
+const ENCRYPTED_NAMES = /^[a-z2-7]{26}(\.age)?$/;
 
 /** How often a job the server stopped during is started again before it counts as failed. */
 const RESUME_LIMIT = 2;
@@ -102,6 +129,8 @@ export class Context {
   readonly vision: Vision;
   /** Office files and PDFs as pages (OpenDocument.core). */
   readonly documents = new DocumentRenderer();
+  /** Documents people write in together. */
+  readonly live: LiveDocs;
   readonly state: State;
   readonly usage = new UsageCache();
   readonly log: (line: string) => void;
@@ -145,6 +174,11 @@ export class Context {
     this.vision = options.vision ?? clipVision(this.configDir);
     this.defaultImportRoots = (options.importRoots ?? []).map((p) => resolve(p));
     this.log = options.log ?? ((line) => process.stdout.write(`${line}\n`));
+    this.live = new LiveDocs(
+      this.documents,
+      this.log,
+      options.liveSaveMs === undefined ? {} : { saveMs: options.liveSaveMs },
+    );
     this.runJobs = options.runJobs ?? true;
     this.localLinks = options.localLinks ?? false;
     this.vault = new Secrets(this.configDir, this.state);
@@ -194,6 +228,7 @@ export class Context {
 
   async close(): Promise<void> {
     if (this.mailTimer) clearInterval(this.mailTimer);
+    await this.live.close();
     // Links stop; they go on when the server starts again.
     const fetching = [...this.fetches.values()];
     for (const f of fetching) f.stop.abort();
@@ -391,23 +426,75 @@ export class Context {
         });
       }
     }
+    for (const share of this.state.sharesWith(user.id)) {
+      const open = await this.sharedPlace(share).catch(() => undefined);
+      const by = this.state.userById(share.userId);
+      if (open && by)
+        places.push({
+          id: SHARE_PLACES + share.id,
+          name: share.title,
+          kind: "shared",
+          writable: open.space.writable,
+          shared: true,
+          by: by.displayName || by.username,
+        });
+    }
     return places;
+  }
+
+  /**
+   * What a share of Files shows, with the rights its owner gave and still has. Throws if it is
+   * gone, was encrypted since, or its owner may no longer read it.
+   */
+  async sharedPlace(share: Share): Promise<OpenPlace> {
+    const gone = () => new AccessError("this isn't shared any more");
+    const by = this.state.userById(share.userId);
+    if (share.kind !== "files" || !by || by.disabled) throw gone();
+    if (share.expiresAt && Date.parse(share.expiresAt) <= Date.now()) throw gone();
+    const from = await this.space(by, share.libraryId);
+    if (from.kind !== "files") throw gone();
+    const info = await from.space.info(share.path).catch(() => {
+      throw gone();
+    });
+    const abs = await from.space.resolve(share.path);
+    const folder = info.dir ? abs : dirname(abs);
+    if (share.path.split("/").some((p) => ENCRYPTED_NAMES.test(p))) throw gone();
+    if (await encryptionRule(from.space.root, folder)) throw gone();
+    const writable = share.role === "write" && from.space.writable;
+    return {
+      ...from,
+      kind: "shared",
+      space: new FileSpace(folder, {
+        writable,
+        hide: ENCRYPTED_NAMES,
+        ...(info.dir ? {} : { only: basename(abs) }),
+      }),
+      home: {
+        ...from.home,
+        path: info.dir ? share.path : share.path.split("/").slice(0, -1).join("/"),
+      },
+      ...(info.dir ? {} : { single: true as const }),
+    };
   }
 
   /**
    * A place as a folder to browse and change, with what to do after a change, and whose quota
    * what is added counts against (someone's own Files folder).
    */
-  async space(
-    user: User,
-    libraryId: number,
-  ): Promise<{ space: FileSpace; changed: () => void; owner?: User; kind: "files" | "photos" }> {
+  async space(user: User, libraryId: number): Promise<OpenPlace> {
+    if (libraryId > SHARE_PLACES) {
+      const share = this.state.shareById(libraryId - SHARE_PLACES);
+      if (share?.toUserId !== user.id) throw new AccessError("no such folder");
+      return this.sharedPlace(share);
+    }
     const lib = this.access(user, libraryId);
     const writable = lib.role !== "read";
     if (lib.app === "files") {
       const owner = lib.ownerId === null ? undefined : this.state.userById(lib.ownerId);
+      const space = new FileSpace(lib.path, { writable });
       return {
-        space: new FileSpace(lib.path, { writable }),
+        space,
+        home: { libraryId, space, path: "" },
         kind: "files",
         ...(owner ? { owner } : {}),
         changed: () => {
@@ -419,8 +506,10 @@ export class Context {
     if (lib.app !== "photos") throw new AccessError("no such folder");
     const inPlace = await this.inPlaceOf(lib);
     if (inPlace) {
+      const space = new FileSpace(inPlace.folder, { writable });
       return {
-        space: new FileSpace(inPlace.folder, { writable }),
+        space,
+        home: { libraryId, space, path: "" },
         kind: "photos",
         // Photos follows what changed in its folder.
         changed: () => {
@@ -429,11 +518,13 @@ export class Context {
       };
     }
     // A library Allod lays out: to look at; changes go through Photos.
+    const space = new FileSpace(lib.path, {
+      writable: false,
+      hide: /\.xmp$|^(allod\.toml|deleted\.jsonl|albums\.toml|sidecars|encrypted)$/i,
+    });
     return {
-      space: new FileSpace(lib.path, {
-        writable: false,
-        hide: /\.xmp$|^(allod\.toml|deleted\.jsonl|albums\.toml|sidecars|encrypted)$/i,
-      }),
+      space,
+      home: { libraryId, space, path: "" },
       kind: "photos",
       changed: () => {},
     };

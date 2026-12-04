@@ -121,9 +121,10 @@ words, and the data is gone.**
 
 ## Sharing
 
-- **With people on the server:** libraries with members who may read or write.
-- **By link:** a file, folder or album for anyone with the link, read only, with an end date
-  and a password if you like ([spec/sharing.md](spec/sharing.md)).
+- **With people on the server:** files and folders to view or edit; libraries with members.
+- **By link:** a file, folder or album for anyone with the link, to view or (files and folders)
+  edit, with an end date and a password if you like ([spec/sharing.md](spec/sharing.md)).
+- **Together:** several people can write in the same document at once, also through a link.
 
 ## Development
 

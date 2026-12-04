@@ -4,7 +4,7 @@
 
 import { readFileSync } from "node:fs";
 import { extname } from "node:path";
-import type { Odr } from "@opendocument/odr-core";
+import type { Document, EditResult, Odr } from "@opendocument/odr-core";
 
 /** File types shown as documents (images, audio and video have their own previews). */
 export const DOCUMENT_EXTENSIONS = new Set([
@@ -33,6 +33,34 @@ export type Rendered =
 
 /** Tells the problem with a document in plain words. */
 export class DocumentError extends Error {}
+
+/** An edit of a live document that can't be taken: it says why; the document is as it was. */
+export class EditRefused extends Error {}
+
+/** A change as a page sends it: what one gesture did, made on revision `base`. */
+export interface Transaction {
+  client: number;
+  id: number;
+  base: number;
+  version: number;
+  ops: unknown[];
+}
+
+/** Who a page of a live document belongs to: goes into the page, for its connection. */
+export interface LivePage {
+  /** Opens the document's stream (see live-docs.ts in the server). */
+  key: string;
+  /** This page's number in the session: names what it creates. */
+  client: number;
+}
+
+/** Documents people can write in here (if what they hold allows it). */
+const EDITABLE =
+  /\.(od[tspg]|ot[tspg]|fod[tspg]|doc[xm]|dot[xm]|xls[xm]|xlt[xm]|ppt[xm]|pot[xm]|pps[xm]|txt|text|csv)$/i;
+
+export function isEditableDocument(name: string): boolean {
+  return EDITABLE.test(name);
+}
 
 const BRIDGE = readFileSync(new URL("./bridge.js", import.meta.url), "utf8");
 
@@ -88,6 +116,39 @@ export class DocumentRenderer {
     });
     this.queue = run.catch(() => {});
     return run;
+  }
+
+  /** Runs after what was asked before it. */
+  private enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(work);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  /**
+   * A document kept open for people writing in it together. Throws DocumentError if it can't be
+   * changed here. Close it when they are done.
+   */
+  live(bytes: Uint8Array, name: string): Promise<LiveDocument> {
+    return this.enqueue(async () => {
+      const odr = await this.load();
+      let doc: Document | undefined;
+      try {
+        doc = odr.open(bytes, {
+          name,
+          editable: true,
+          collaborativeEditing: true,
+          spreadsheetCellLimit: SHEET_CELL_BUDGET,
+        });
+        if (doc.isPasswordEncrypted() || !doc.isEditable() || !doc.isSavable())
+          throw new DocumentError("this document can't be changed here");
+        return new LiveDocument(doc, (work) => this.enqueue(work));
+      } catch (error) {
+        doc?.close();
+        if (error instanceof DocumentError) throw error;
+        throw new DocumentError("this document can't be changed here");
+      }
+    });
   }
 
   /**
@@ -147,6 +208,52 @@ export class DocumentRenderer {
   }
 }
 
+/** A document open for editing together: OpenDocument.core orders the edits and merges them. */
+export class LiveDocument {
+  private readonly doc: Document;
+  private readonly enqueue: <T>(work: () => Promise<T>) => Promise<T>;
+
+  constructor(doc: Document, enqueue: <T>(work: () => Promise<T>) => Promise<T>) {
+    this.doc = doc;
+    this.enqueue = enqueue;
+  }
+
+  /** The document as it is now, as a page that connects as `as`. */
+  page(as: LivePage): Promise<{ html: string; revision: number }> {
+    return this.enqueue(async () => {
+      const revision = this.doc.editRevision();
+      const live = { ...as, revision };
+      return { html: withBridge(this.doc.render(0).html, true, true, live), revision };
+    });
+  }
+
+  /**
+   * Applies a change, whole or not at all; answers its revision and what it became after the
+   * changes since its base, for the other pages. Throws EditRefused.
+   */
+  apply(transaction: Transaction): Promise<{ revision: number; ops: unknown[] }> {
+    return this.enqueue(async () => {
+      try {
+        const done = this.doc.applyTransaction(transaction) as EditResult & { ops: unknown[] };
+        return { revision: done.revision, ops: done.ops };
+      } catch (error) {
+        throw new EditRefused((error as Error).message);
+      }
+    });
+  }
+
+  /** The document as a file, in its own format. */
+  save(): Promise<Uint8Array> {
+    return this.enqueue(async () => this.doc.save());
+  }
+
+  close(): Promise<void> {
+    return this.enqueue(async () => {
+      this.doc.close();
+    });
+  }
+}
+
 /** Most text kept of one document, for search. */
 const TEXT_LIMIT = 200_000;
 
@@ -180,8 +287,13 @@ function plain(error: unknown): string {
 }
 
 /** The bridge goes in after the renderer's scripts, at the end of the body. */
-function withBridge(html: string, editable = false, editing = false): string {
-  const script = `<script>window.allodEditable=${editable};window.allodEditing=${editing};${BRIDGE}</script>`;
+function withBridge(
+  html: string,
+  editable = false,
+  editing = false,
+  live?: LivePage & { revision: number },
+): string {
+  const script = `<script>window.allodEditable=${editable};window.allodEditing=${editing};window.allodLive=${JSON.stringify(live ?? null)};${BRIDGE}</script>`;
   const end = html.lastIndexOf("</body>");
   return end < 0 ? html + script : html.slice(0, end) + script + html.slice(end);
 }

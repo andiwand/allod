@@ -2,7 +2,7 @@
 // Files: folders on the server as they are. Your own, folders an admin gave you, and the folders
 // of your Photos libraries. Drop files or whole folders anywhere on the page to add them here.
 
-import { DocumentView, isDocumentName } from "@allod/documents-web";
+import { DocumentView, isDocumentName, isEditableName } from "@allod/documents-web";
 import { type NameDetails, type NameLine, newId } from "@allod/seal";
 import {
   bytes,
@@ -39,9 +39,11 @@ import { listFolder, PlaceCrypt, typeOf } from "./crypt.ts";
 interface Place {
   id: number;
   name: string;
-  kind: "files" | "photos";
+  kind: "files" | "photos" | "shared";
   writable: boolean;
   shared: boolean;
+  /** Who shares it (kind "shared"). */
+  by?: string;
 }
 interface Entry {
   name: string;
@@ -82,6 +84,8 @@ let {
 let places: Place[] | undefined = $state();
 let entries: Entry[] | undefined = $state();
 let writable = $state(false);
+/** What is in the files may be changed (also where only one file is shared). */
+let editable = $state(false);
 let encryption: Encryption | undefined = $state();
 /** The names lines of the encrypted folders in the path (null for plain ones). */
 let crumbLines: (NameLine | null)[] = $state([]);
@@ -277,6 +281,7 @@ async function refresh() {
     const res = await get<{
       entries: Entry[];
       writable: boolean;
+      editable: boolean;
       encryption: Encryption;
       crumbs: (NameLine | null)[];
     }>(`/api/files/${id}/list${qs({ path: at })}`);
@@ -285,6 +290,7 @@ async function refresh() {
     if (id !== place?.id || at !== path) return;
     entries = res.entries;
     writable = res.writable;
+    editable = res.editable;
     encryption = res.encryption;
     crumbLines = res.crumbs;
     error = "";
@@ -871,8 +877,9 @@ const daysLeft = (i: BinItem, days: number) =>
   ondrop={onDrop}
 >
   <aside class="places" aria-label="Places">
-    {#each places ?? [] as p (p.id)}
-      <button class="placebtn" class:on={p.id === place?.id} onclick={() => navigate(`/files/${p.id}`)}>
+    {#each places ?? [] as p, i (p.id)}
+      {#if p.kind === "shared" && places?.[i - 1]?.kind !== "shared"}<small class="placehead">Shared with me</small>{/if}
+      <button class="placebtn" title={p.by ? `Shared by ${p.by}` : undefined} class:on={p.id === place?.id} onclick={() => navigate(`/files/${p.id}`)}>
         <img src="/brand/apps/{p.kind === 'photos' ? 'photos' : 'files'}.svg" alt="" width="20" height="20" />
         <span>{p.name}</span>
         {#if !p.writable}<small title="You can look, not change">view</small>{/if}
@@ -896,8 +903,9 @@ const daysLeft = (i: BinItem, days: number) =>
         </nav>
         <p class="subtitle">
           {#if entries}{plural(entries.length, "item")}{:else}&nbsp;{/if}
-          {#if place?.kind === "photos" && writable}· Photos picks up what you change here{/if}
-          {#if place && !writable}· you can look, not change{/if}
+          {#if place?.by}· shared by {place.by}{/if}
+        {#if place?.kind === "photos" && writable}· Photos picks up what you change here{/if}
+          {#if place && !writable}· {editable ? "you can edit it" : "you can look, not change"}{/if}
         </p>
         {#if encryption?.available && (encryption.rule !== null || writable)}
           <p class="rule">
@@ -930,7 +938,7 @@ const daysLeft = (i: BinItem, days: number) =>
             <input class="sr-only" type="file" webkitdirectory onchange={(e) => { const i = e.currentTarget as HTMLInputElement; if (i.files) add(pickedFiles(i.files)); i.value = ""; }} />
             <Icon name="folder" size={16} /> Add a folder
           </label>
-          <button class="btn quiet small" onclick={openBin} title="What was deleted here, for 30 days"><Icon name="trash" size={16} /> Bin</button>
+          {#if place?.kind !== "shared"}<button class="btn quiet small" onclick={openBin} title="What was deleted here, for 30 days"><Icon name="trash" size={16} /> Bin</button>{/if}
         {/if}
       </div>
     </header>
@@ -1020,7 +1028,7 @@ const daysLeft = (i: BinItem, days: number) =>
                   {/if}
                 {/if}
                 {#if place?.kind === "files" && !e.encrypted}
-                  <button class="icon-btn wide" aria-label="Share {e.name} by link" title="Share by link" onclick={() => (linking = e)}><Icon name="link" size={17} /></button>
+                  <button class="icon-btn wide" aria-label="Share {e.name}" title="Share" onclick={() => (linking = e)}><Icon name="link" size={17} /></button>
                 {/if}
                 <button class="icon-btn" aria-label="Rename {label(e)}" title="Rename" onclick={async () => { if (e.encrypted && !(await unlocked(e))) return; renaming = e; newName = label(e); }}><Icon name="edit" size={17} /></button>
                 <button class="icon-btn wide" aria-label="Move {label(e)}" title="Move to…" onclick={() => startMove(e)}><Icon name="move" size={17} /></button>
@@ -1064,7 +1072,7 @@ const daysLeft = (i: BinItem, days: number) =>
 
 {#if reading}
   {@const doc = reading}
-  <DocumentView name={label(doc)} page={docPage(doc)} download={doc.encrypted ? `${fileUrl(doc)}&decrypt=1&download=1` : fileUrl(doc, true)} unlock={unlockDoc(doc)} {...writable ? { save: saveDoc(doc) } : {}} onClose={() => (reading = undefined)} />
+  <DocumentView name={label(doc)} page={docPage(doc)} download={doc.encrypted ? `${fileUrl(doc)}&decrypt=1&download=1` : fileUrl(doc, true)} unlock={unlockDoc(doc)} edit={editable && !doc.encrypted} {...writable && doc.encrypted ? { save: saveDoc(doc) } : {}} onClose={() => { reading = undefined; refresh(); }} />
 {/if}
 
 {#if preview}
@@ -1111,7 +1119,7 @@ const daysLeft = (i: BinItem, days: number) =>
     <div class="sheet">
       <button class="dir" onclick={() => { acting = undefined; startMove(e); }}><Icon name="move" size={18} /><span>Move to…</span></button>
       {#if place?.kind === "files" && !e.encrypted}
-        <button class="dir" onclick={() => { acting = undefined; linking = e; }}><Icon name="link" size={18} /><span>Share by link</span></button>
+        <button class="dir" onclick={() => { acting = undefined; linking = e; }}><Icon name="link" size={18} /><span>Share</span></button>
       {/if}
       {#if encryption?.available && seal.setUp}
         {#if e.encrypted}
@@ -1127,7 +1135,7 @@ const daysLeft = (i: BinItem, days: number) =>
 
 {#if place}<Sharing library={place.id} bind:open={sharing} />{/if}
 {#if place && linking}
-  <ShareLink library={place.id} path={linking.path} title={linking.name} bind:open={() => !!linking, (v) => !v && (linking = undefined)} />
+  <ShareLink library={place.id} path={linking.path} title={linking.name} canWrite={linking.dir || isEditableName(linking.name)} bind:open={() => !!linking, (v) => !v && (linking = undefined)} />
 {/if}
 
 <Dialog bind:open={making} title="New folder" width={400}>
@@ -1255,6 +1263,11 @@ const daysLeft = (i: BinItem, days: number) =>
     font: inherit;
     font-size: 14px;
     min-width: 0;
+  }
+  .placehead {
+    padding: 14px 10px 4px;
+    color: var(--muted);
+    font-size: 12px;
   }
   .placebtn span {
     flex: 1;

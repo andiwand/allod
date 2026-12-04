@@ -134,7 +134,7 @@ export interface AppPassword {
 
 const now = () => new Date().toISOString();
 
-/** What a share link shows: a file or folder of Files, or an album of Photos. */
+/** What is shared: a file or folder of Files, or an album of Photos. */
 export type ShareKind = "files" | "album";
 
 export interface Share {
@@ -144,6 +144,10 @@ export interface Share {
   kind: ShareKind;
   path: string;
   title: string;
+  /** Only looking, or changing it too (files and folders). */
+  role: Role;
+  /** Shared with this user, in their Files; null: a link, for anyone who has it. */
+  toUserId: number | null;
   /** A password must be given to open it (its hash is kept, never sent). */
   hasPassword: boolean;
   passwordHash: string | null;
@@ -159,6 +163,8 @@ interface ShareRow {
   kind: string;
   path: string;
   title: string;
+  role: string;
+  to_user_id: number | null;
   password_hash: string | null;
   created_at: string;
   expires_at: string | null;
@@ -172,6 +178,8 @@ const shareOf = (r: ShareRow): Share => ({
   kind: r.kind === "album" ? "album" : "files",
   path: r.path,
   title: r.title,
+  role: r.role === "write" ? "write" : "read",
+  toUserId: r.to_user_id,
   hasPassword: r.password_hash !== null,
   passwordHash: r.password_hash,
   createdAt: r.created_at,
@@ -429,6 +437,12 @@ export class State {
     if (!has("uploads", "done_at")) this.db.exec("ALTER TABLE uploads ADD COLUMN done_at TEXT");
     if (!has("uploads", "expires_at"))
       this.db.exec("ALTER TABLE uploads ADD COLUMN expires_at TEXT");
+    if (!has("share_links", "role"))
+      this.db.exec("ALTER TABLE share_links ADD COLUMN role TEXT NOT NULL DEFAULT 'read'");
+    if (!has("share_links", "to_user_id"))
+      this.db.exec(
+        "ALTER TABLE share_links ADD COLUMN to_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE",
+      );
   }
 
   close(): void {
@@ -831,23 +845,26 @@ export class State {
     }
   }
 
-  // ---------- share links (see shares.ts) ----------
+  // ---------- shares: links, and things shared with a user (see shares.ts) ----------
 
-  /** Stores a share link by its token's hash; the token is shown once (in its address). */
+  /** Stores a share by its token's hash; a link's token is shown once (in its address). */
   createShare(input: {
     userId: number;
     libraryId: number;
     kind: ShareKind;
     path: string;
     title: string;
+    /** A share with a user has a token nobody gets. */
     token: string;
+    role?: Role;
+    toUserId?: number;
     passwordHash?: string;
     expiresAt?: string;
   }): Share {
     const r = this.db
       .prepare(
-        `INSERT INTO share_links (user_id, library_id, kind, path, title, token_hash, password_hash, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO share_links (user_id, library_id, kind, path, title, token_hash, role, to_user_id, password_hash, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.userId,
@@ -856,6 +873,8 @@ export class State {
         input.path,
         input.title,
         sha256(input.token),
+        input.role ?? "read",
+        input.toUserId ?? null,
         input.passwordHash ?? null,
         now(),
         input.expiresAt ?? null,
@@ -863,14 +882,46 @@ export class State {
     return this.shareById(Number(r.lastInsertRowid)) as Share;
   }
 
-  private shareById(id: number): Share | undefined {
+  shareById(id: number): Share | undefined {
     const r = this.db.prepare("SELECT * FROM share_links WHERE id = ?").get(id) as
       | ShareRow
       | undefined;
     return r ? shareOf(r) : undefined;
   }
 
-  /** A user's share links, newest first. */
+  /** What others share with a user (that hasn't run out), newest first. */
+  sharesWith(userId: number): Share[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM share_links WHERE to_user_id = ? ORDER BY id DESC")
+        .all(userId) as unknown as ShareRow[]
+    )
+      .map(shareOf)
+      .filter((s) => !s.expiresAt || Date.parse(s.expiresAt) > Date.now());
+  }
+
+  /** Changes what may be done with something shared; false if the user shares no such thing. */
+  setShareRole(userId: number, id: number, role: Role): boolean {
+    return (
+      this.db
+        .prepare("UPDATE share_links SET role = ? WHERE id = ? AND user_id = ?")
+        .run(role, id, userId).changes > 0
+    );
+  }
+
+  /** A file or folder was renamed or moved: what is shared of it goes along. */
+  moveShares(libraryId: number, from: string, to: string): void {
+    const rows = this.db
+      .prepare("SELECT id, path FROM share_links WHERE library_id = ? AND kind = 'files'")
+      .all(libraryId) as { id: number; path: string }[];
+    for (const r of rows)
+      if (r.path === from || r.path.startsWith(`${from}/`))
+        this.db
+          .prepare("UPDATE share_links SET path = ? WHERE id = ?")
+          .run(to + r.path.slice(from.length), r.id);
+  }
+
+  /** What a user shares, newest first. */
   shares(userId: number): Share[] {
     return (
       this.db
@@ -882,7 +933,7 @@ export class State {
   /** The link a token opens, if it is there and hasn't run out. */
   shareByToken(token: string): Share | undefined {
     const r = this.db
-      .prepare("SELECT * FROM share_links WHERE token_hash = ?")
+      .prepare("SELECT * FROM share_links WHERE token_hash = ? AND to_user_id IS NULL")
       .get(sha256(token)) as ShareRow | undefined;
     if (!r) return undefined;
     if (r.expires_at && Date.parse(r.expires_at) <= Date.now()) return undefined;
@@ -894,7 +945,7 @@ export class State {
     this.db.prepare("UPDATE share_links SET views = views + 1 WHERE id = ?").run(id);
   }
 
-  /** Ends a link of the user's; false if there is no such one. */
+  /** Ends a share of the user's; false if there is no such one. */
   deleteShare(userId: number, id: number): boolean {
     return (
       this.db.prepare("DELETE FROM share_links WHERE id = ? AND user_id = ?").run(id, userId)

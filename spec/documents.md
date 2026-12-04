@@ -38,16 +38,37 @@ audio and video keep their own previews in Files.
 
 ## Editing
 
-- A document that OpenDocument.core can edit and save (ODF, docx, xlsx, pptx, txt) shows an
-  Edit button where the user may change the file. The page is made again with `editable` (the
-  `edit=1` address); the bridge turns editing on (`odr.editing.enable()`), and on Save hands
-  the app what changed (`odr.editing.getOperations()`, `{"version":2,"ops":[…]}`).
-- `POST /api/files/:id/doc/save {path, operations}`: the server opens the file, applies the
-  operations (`doc.edit`), saves it in its own format (`doc.save`) and writes it in place
-  (through a temporary file). The bridge then marks the page as saved (`committed`).
+- A document that OpenDocument.core can edit and save (ODF, docx, xlsx, pptx, csv, txt) shows an
+  Edit button where the user may change the file. The page is made again for editing (the
+  `edit=1` address), and the bridge turns editing on (`odr.editing.enable()`).
 - A locked document isn't edited: saving would leave its password off.
-- An encrypted document is changed while the server holds the session's key, in memory, and
-  written encrypted again for the place's recipients, its names line updated.
+
+### Writing together
+
+Every plain document is edited live, alone or with others, also through a link that allows it
+(see [`sharing.md`](sharing.md)).
+
+- The server keeps the document open while someone writes in it. OpenDocument.core orders the
+  edits, merges those made at the same time, and refuses one that can't be kept beside another
+  (the page takes it back and says so).
+- The page (`odr.editing.connect`) hands each edit, and where its reader is, to the app around it
+  by `postMessage`; it has no network of its own. The app sends them with `POST /api/live/<key>`
+  and hears what happens on `GET /api/live/<key>?from=<revision>` (server-sent events: `ack`,
+  `refuse`, `transaction`, `presence`, `people`, `saving`, `saved`, `unsaved`, `reload`,
+  `denied`). After a dropped connection it goes on from the last revision it heard of.
+- The key is random, one per opened page, and only in that page. Whether its holder may still
+  change the file is asked at each message and every 15 seconds.
+- **The file stays the truth:** it is written two seconds after an edit, when someone leaves and
+  when the server stops. A crash loses at most those seconds. If something else changed or moved
+  the file meanwhile, what was edited is written next to it as "name (edited)", and everyone gets
+  the document as it is on disk.
+
+### Alone: encrypted documents
+
+- An encrypted document is changed while the server holds the session's key, in memory. On Save
+  the bridge hands the app what changed (`odr.editing.getOperations()`, `{"version":3,"ops":[…]}`);
+  `POST /api/files/:id/doc/save {path, operations}` applies it (`doc.edit`), and writes the file
+  encrypted again for the place's recipients, its names line updated.
 
 ## Text for search
 

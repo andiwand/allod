@@ -98,11 +98,14 @@ export class FileSpace {
   readonly writable: boolean;
   /** Names left out of listings (besides hidden ones), e.g. sidecars in a Photos library. */
   private readonly hide: RegExp | undefined;
+  /** The only name in it, when a single file of the folder is shared. */
+  private readonly only: string | undefined;
 
-  constructor(root: string, options: { writable: boolean; hide?: RegExp }) {
+  constructor(root: string, options: { writable: boolean; hide?: RegExp; only?: string }) {
     this.root = resolve(root);
     this.writable = options.writable;
     this.hide = options.hide;
+    this.only = options.only;
   }
 
   /**
@@ -132,6 +135,7 @@ export class FileSpace {
   }
 
   private visible(name: string): boolean {
+    if (this.only !== undefined && name !== this.only) return false;
     return !name.startsWith(".") && !(this.hide?.test(name) ?? false);
   }
 

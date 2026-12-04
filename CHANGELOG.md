@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Write in documents together.** Several people can edit the same Word, Excel, PowerPoint,
+  OpenDocument, CSV or text file at once: everyone's edits show as they are typed, with their
+  names and cursors, and the file is saved by itself. Encrypted documents are still edited alone.
+
+- **Share files and folders with people here.** Share on a file or folder in Files now also takes
+  people who have an account, to view or to edit; they find it in their Files under "Shared with
+  me". What you share, and taking it back, is under your name → Shared.
+
+- **Links that let people edit.** A link to a folder can let anyone who has it add, rename and
+  delete files (deleted ones go to your bin) and edit documents, without an account; a link to a
+  document can let them write in it. Documents now also open as pages through links. Links follow
+  a file or folder that is renamed or moved in Files.
+
 ## 0.18.1 — 2026-12-01
 
 - **Photos: a resized copy goes without asking.** When two copies are the same picture at

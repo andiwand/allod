@@ -19,6 +19,7 @@ import {
 } from "@allod/mail-server";
 import { checkLogin, ImapError, imapflowConnect, readSyncState } from "@allod/source-imap";
 import type { Context } from "./context.ts";
+import { notice, sendPage } from "./doc-pages.ts";
 import { ensureRecipients } from "./files-encryption.ts";
 import { HttpError, intParam, limitParam, type Request, type Router, readJson } from "./http.ts";
 import type { Job, LibraryAccess, User } from "./state.ts";
@@ -465,29 +466,17 @@ export function mailRoutes(
       lock && lock.user === user.id && lock.file === id && lock.until > Date.now()
         ? lock.password
         : undefined;
-    const send = (html: string) => {
-      req.res.writeHead(200, {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "private, no-store",
-        "x-frame-options": "SAMEORIGIN",
-        "content-security-policy":
-          "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-ancestors 'self'",
-        "content-length": Buffer.byteLength(html),
-      });
-      req.res.end(html);
-    };
-    const notice = (message: Record<string, unknown>, text: string) =>
-      `<!doctype html><meta charset="utf-8"><body style="font:15px system-ui;color:#6b6157;display:grid;place-items:center;height:96vh;margin:0">${text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)}<script>parent.postMessage(${JSON.stringify({ ...message, allodDocument: true })},"*")</script>`;
     try {
       const r = await ctx.documents.render(a.bytes, basename(a.name), password);
       if (r.kind === "locked")
-        send(
+        sendPage(
+          req,
           notice({ type: "locked", wrong: r.wrong }, "This document is locked with a password."),
         );
-      else send(r.html);
+      else sendPage(req, r.html);
     } catch (error) {
       if (!(error instanceof DocumentError)) throw error;
-      send(notice({ type: "error", message: error.message }, `Sorry: ${error.message}.`));
+      sendPage(req, notice({ type: "error", message: error.message }, `Sorry: ${error.message}.`));
     }
   });
 
