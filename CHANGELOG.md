@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.19.0 — 2026-12-04
 
 - **Write in documents together.** Several people can edit the same Word, Excel, PowerPoint,
   OpenDocument, CSV or text file at once: everyone's edits show as they are typed, with their
