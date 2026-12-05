@@ -1,12 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.22.0 — 2026-12-05
 
 - **Files: a calmer page.** The list of places on the left is gone; when you have more than one
   (your files, a Photos library, a folder shared with you), a menu by the buttons switches
   between them. Encryption moved into its own dialog behind a lock button, as in Photos: the
-  lock shows closed only when something here is encrypted. The bin is a button like the others, and "Folder" is now "New folder", apart from "Add a folder".
-  Pointing at a row lights up all of it, and its actions take the place of its size and date.
+  lock shows closed only when something here is encrypted. The bin is a button like the others,
+  and "Folder" is now "New folder", apart from "Add a folder". Pointing at a row lights up all of
+  it, and its actions take the place of its size and date.
 
 ## 0.21.2 — 2026-12-05
 
