@@ -2023,22 +2023,31 @@ export class PhotoLibrary {
       for (const [source, base] of this.linkedRoots)
         tops.push([join(this.root, LINKED_TOP, source), base]);
       for (const [top, files] of tops) {
-        for await (const sidecar of walk(top)) {
-          if (!sidecar.endsWith(".xmp")) continue;
+        const linked = [...this.linkedRoots].find(([, base]) => base === files)?.[0];
+        // Read a few at a time: on spinning disks each read waits for the disk, not the CPU.
+        const read = async (sidecar: string) => {
           const file = join(files, relative(top, sidecar)).slice(0, -".xmp".length);
+          const [text, info] = await Promise.all([
+            readFile(sidecar, "utf8").catch(() => undefined),
+            stat(file).catch(() => undefined),
+          ]);
+          return { sidecar, file, text, isFile: !!info?.isFile() };
+        };
+        const take = async (got: Awaited<ReturnType<typeof read>>) => {
+          const { sidecar, file, text, isFile } = got;
           let record: PhotoRecord;
           try {
-            record = parseXmp(await readFile(sidecar, "utf8"));
+            if (text === undefined) throw new Error("unreadable");
+            record = parseXmp(text);
           } catch {
             this.onWarning({ message: "not an Allod sidecar, skipped", path: sidecar });
-            continue;
+            return;
           }
-          const linked = [...this.linkedRoots].find(([, base]) => base === files)?.[0];
-          if (!(await stat(file).catch(() => undefined))?.isFile()) {
+          if (!isFile) {
             // In a folder read in place that is normal: the file was moved or is offline.
             if (files !== this.folder && !linked)
               this.onWarning({ message: "sidecar without its file, skipped", path: sidecar });
-            continue;
+            return;
           }
           const relPath = linked
             ? `${LINKED_TOP}/${linked}/${toPosix(relative(files, file))}`
@@ -2046,13 +2055,25 @@ export class PhotoLibrary {
               ? `${FOLDER_TOP}/${toPosix(relative(this.folder, file))}`
               : toPosix(relative(this.root, file));
           // A chat's copy of a picture the library has (read first): shown once, from there.
-          if (linked && this.index.get(record.sha256) !== undefined) continue;
+          if (linked && this.index.get(record.sha256) !== undefined) return;
           if (this.withMetaTags(relPath, record)) await this.writeSidecar(relPath, record);
           this.index.put(record.sha256, relPath);
           this.index.putItem(relPath, record);
           if (this.nameDate(record)) misdated.push(relPath);
           count++;
+        };
+        let batch: string[] = [];
+        const flush = async () => {
+          // Read together, taken in the order they were found.
+          for (const got of await Promise.all(batch.map(read))) await take(got);
+          batch = [];
+        };
+        for await (const sidecar of walk(top)) {
+          if (!sidecar.endsWith(".xmp")) continue;
+          batch.push(sidecar);
+          if (batch.length >= 32) await flush();
         }
+        await flush();
       }
     });
     await this.redateByName(misdated);
