@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.21.2 — 2026-12-05
 
 - **Photos opens before it has looked for copies.** After the index is built again (on an update
