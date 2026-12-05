@@ -175,8 +175,9 @@ let sharing = $state(false);
 let acting: Entry | undefined = $state();
 /** The entry a link is being made for. */
 let linking: Entry | undefined = $state();
-/** Turning a folder's rule on: whether to encrypt what is there already too. */
-let ruling: { also: boolean } | undefined = $state();
+/** The encryption dialog, and its asking before everything here is encrypted. */
+let encryptionOpen = $state(false);
+let confirmAll = $state(false);
 let error = $state("");
 let grid = $state(load("allod.files.grid") === "1");
 let dragging = $state(0);
@@ -737,8 +738,8 @@ async function decryptItem(e: Entry) {
   }
 }
 
-/** Turns this folder's rule on (and, if asked, encrypts what is here) or off. */
-async function setRule(on: boolean, also = false) {
+/** Turns this folder's rule on or off. */
+async function setRule(on: boolean) {
   if (!place) return;
   error = "";
   try {
@@ -747,13 +748,27 @@ async function setRule(on: boolean, also = false) {
       on,
     });
     encryption = res.encryption;
-    ruling = undefined;
-    if (on && also) for (const e of shown.filter((x) => !x.encrypted)) await encryptItem(e);
   } catch (err) {
     error = (err as Error).message;
-    ruling = undefined;
   }
 }
+
+/** Encrypts the plain things in this folder, where they are. */
+async function encryptHere() {
+  confirmAll = false;
+  encryptionOpen = false;
+  for (const e of shown.filter((x) => !x.encrypted)) await encryptItem(e);
+}
+
+const plainHere = $derived(shown.filter((e) => !e.encrypted).length);
+const encryptedHere = $derived(shown.filter((e) => e.encrypted).length);
+/** The folder (or the one above) encrypts what comes in, or something here is encrypted. */
+const anyEncrypted = $derived(
+  (encryption?.rule !== null && encryption?.rule !== undefined) || encryptedHere > 0,
+);
+const folderTitle = $derived(
+  crumbs.length ? crumbLabel(crumbs.at(-1) as string, crumbs.length - 1) : (place?.name ?? ""),
+);
 
 // ---------- moving ----------
 
@@ -930,23 +945,9 @@ const daysLeft = (i: BinItem, days: number) =>
   ondragleave={(e) => { if (outside(e)) dragging = Math.max(0, dragging - 1); }}
   ondrop={onDrop}
 >
-  <aside class="places" aria-label="Places">
-    {#each places ?? [] as p, i (p.id)}
-      {#if p.kind === "shared" && places?.[i - 1]?.kind !== "shared"}<small class="placehead">Shared with me</small>{/if}
-      <button class="placebtn" title={p.by ? `Shared by ${p.by}` : undefined} class:on={p.id === place?.id} onclick={() => navigate(`/files/${p.id}`)}>
-        <img src="/brand/apps/{p.kind === 'photos' ? 'photos' : 'files'}.svg" alt="" width="20" height="20" />
-        <span>{p.name}</span>
-        {#if !p.writable}<small title="You can look, not change">view</small>{/if}
-      </button>
-    {/each}
-  </aside>
-
   <section class="main">
     <header class="head">
       <div class="titles">
-        <select class="select places-select" value={place?.id} onchange={(e) => navigate(`/files/${(e.currentTarget as HTMLSelectElement).value}`)} aria-label="Place">
-          {#each places ?? [] as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
-        </select>
         <nav class="crumbs" aria-label="Folder">
           <button class="crumb" class:over={over === ""} onclick={() => navigate(at(""))} {...dropOn("")}>{place?.name ?? "Files"}</button>
           {#each crumbs as c, i (i)}
@@ -960,20 +961,24 @@ const daysLeft = (i: BinItem, days: number) =>
           {#if place?.by}· shared by {place.by}{/if}
         {#if place?.kind === "photos" && writable}· Photos picks up what you change here{/if}
           {#if place && !writable}· {editable ? "you can edit it" : "you can look, not change"}{/if}
+          {#if encryption?.rule !== null && encryption?.rule !== undefined}
+            · <span class="locked"><Icon name="lock" size={13} /> encrypts what comes in</span>
+          {:else if encryptedHere}
+            · <span class="locked"><Icon name="lock" size={13} /> {count(encryptedHere)} encrypted</span>
+          {/if}
         </p>
-        {#if encryption?.available && (encryption.rule !== null || writable)}
-          <p class="rule">
-            {#if encryption.rule !== null}
-              <span class="chip locked"><Icon name="lock" size={14} /> {encryption.rule === path ? "Encrypts what comes in" : "Encrypted, like the folder above"}</span>
-              {#if writable && encryption.rule === path}<button class="link" onclick={() => setRule(false)}>Stop encrypting</button>{/if}
-              {#if place?.shared || encryption.recipients.length > 1}<button class="link" onclick={() => (sharing = true)}>Who can open them</button>{/if}
-            {:else if writable}
-              <button class="link" onclick={() => (ruling = { also: true })}><Icon name="lock" size={14} /> Encrypt what comes into this folder</button>
-            {/if}
-          </p>
-        {/if}
       </div>
       <div class="controls">
+        {#if (places?.length ?? 0) > 1}
+          <select class="select place" value={place?.id} onchange={(e) => navigate(`/files/${(e.currentTarget as HTMLSelectElement).value}`)} aria-label="Folder to show">
+            {#each places?.filter((p) => p.kind !== "shared") ?? [] as p (p.id)}<option value={p.id}>{p.name}{p.writable ? "" : " (view only)"}</option>{/each}
+            {#if places?.some((p) => p.kind === "shared")}
+              <optgroup label="Shared with me">
+                {#each places.filter((p) => p.kind === "shared") as p (p.id)}<option value={p.id}>{p.name}{p.by ? ` · ${p.by}` : ""}{p.writable ? "" : " (view only)"}</option>{/each}
+              </optgroup>
+            {/if}
+          </select>
+        {/if}
         <div class="tabs" role="tablist" aria-label="View">
           <button role="tab" aria-selected={!grid} aria-label="List" title="List" onclick={() => { grid = false; save("allod.files.grid", "0"); }}><Icon name="file" size={16} /></button>
           <button role="tab" aria-selected={grid} aria-label="Grid" title="Grid" onclick={() => { grid = true; save("allod.files.grid", "1"); }}><Icon name="image" size={16} /></button>
@@ -982,8 +987,14 @@ const daysLeft = (i: BinItem, days: number) =>
           <button class="icon-btn" onclick={() => (choosing = true)} aria-label="Choose" title="Choose (to download or delete several)"><Icon name="check" size={17} /></button>
           <button class="icon-btn" disabled={zipping} onclick={() => downloadMany(shown)} aria-label="Download all as a zip" title={zipping ? "Making the zip…" : "Download all as a zip"}><Icon name="download" size={17} /></button>
         {/if}
+        {#if encryption?.available && (writable || anyEncrypted)}
+          <button class="icon-btn" onclick={() => { confirmAll = false; encryptionOpen = true; }} aria-label="Encryption" title="Encryption"><Icon name={anyEncrypted ? "lock" : "unlock"} size={17} /></button>
+        {/if}
+        {#if writable && place?.kind !== "shared"}
+          <button class="icon-btn" onclick={openBin} aria-label="Bin" title="Bin: what was deleted here, for 30 days"><Icon name="trash" size={17} /></button>
+        {/if}
         {#if writable}
-          <button class="btn ghost small" onclick={() => { folderName = ""; making = true; }}><Icon name="plus" size={16} /> Folder</button>
+          <button class="btn ghost small" onclick={() => { folderName = ""; making = true; }}><Icon name="plus" size={16} /> New folder</button>
           <label class="btn small">
             <input class="sr-only" type="file" multiple onchange={(e) => { const i = e.currentTarget as HTMLInputElement; if (i.files) add(pickedFiles(i.files)); i.value = ""; }} />
             <Icon name="upload" size={16} /> Add files
@@ -992,7 +1003,6 @@ const daysLeft = (i: BinItem, days: number) =>
             <input class="sr-only" type="file" webkitdirectory onchange={(e) => { const i = e.currentTarget as HTMLInputElement; if (i.files) add(pickedFiles(i.files)); i.value = ""; }} />
             <Icon name="folder" size={16} /> Add a folder
           </label>
-          {#if place?.kind !== "shared"}<button class="btn quiet small" onclick={openBin} title="What was deleted here, for 30 days"><Icon name="trash" size={16} /> Bin</button>{/if}
         {/if}
       </div>
     </header>
@@ -1150,20 +1160,42 @@ const daysLeft = (i: BinItem, days: number) =>
   </div>
 {/if}
 
-<Dialog bind:open={() => !!ruling, (v) => !v && (ruling = undefined)} title="Encrypt this folder" width={480}>
+<Dialog bind:open={encryptionOpen} title="Encryption" width={520}>
   {#if !seal.setUp}
-    <p>Encryption isn't set up for your account yet. Set it up under your name → <strong>Encryption</strong>: you get a passphrase and recovery words, made on this device.</p>
-  {:else}
-    <p>What comes into <strong>{crumbs.length ? crumbLabel(crumbs.at(-1) as string, crumbs.length - 1) : place?.name}</strong> and the folders in it is encrypted from now on: on this device when you add it here, and by the server as it arrives from elsewhere (a phone backup over WebDAV). Its names are encrypted too; only you can open them, with your key.</p>
-    {#if shown.some((e) => !e.encrypted)}
-      <label class="check"><input type="checkbox" bind:checked={() => ruling?.also ?? false, (v) => ruling && (ruling.also = v)} /> Also encrypt the {plural(shown.filter((e) => !e.encrypted).length, "thing")} here now</label>
-      <p class="muted small">The plain copies are removed. A disk can still hold their old blocks for a while, as can backups made before.</p>
+    <p>Encryption isn't set up for your account yet. Set it up under your name → <strong>Encryption</strong>: you get a passphrase and recovery words, made on your device. Then files here can be kept so that only you can open them, not even the server's admin.</p>
+  {:else if encryption}
+    <p>
+      {#if encryptedHere}<strong>{plural(encryptedHere, "thing")}</strong> in {folderTitle} {encryptedHere === 1 ? "is" : "are"} encrypted: only your key opens {encryptedHere === 1 ? "it" : "them"}, on your device.{:else}Nothing in {folderTitle} is encrypted yet.{/if}
+      Encrypted things show with a small lock.
+    </p>
+    {#if place?.shared || encryption.recipients.length > 1}
+      <button class="btn quiet small" onclick={() => { encryptionOpen = false; sharing = true; }}><Icon name="users" size={15} /> Who can open them</button>
     {/if}
-    <p class="muted small">Folders made over WebDAV keep their names; what is in them is encrypted.</p>
+    {#if encryption.rule !== null && encryption.rule !== path}
+      <p class="muted">What comes in here is encrypted, like in the folder above it{encryption.rule ? ` (${encryption.rule.split("/").at(-1)})` : ""}. Change that there.</p>
+    {:else if writable}
+      <label class="check">
+        <input type="checkbox" checked={encryption.rule === path} onchange={(e) => setRule((e.currentTarget as HTMLInputElement).checked)} />
+        <span><strong>Encrypt what comes in.</strong> What comes into {folderTitle} and the folders in it is encrypted from now on: on this device when you add it here, and by the server as it arrives from elsewhere (a phone backup over WebDAV). Names are encrypted too. Folders made over WebDAV keep their names.</span>
+      </label>
+    {/if}
+    {#if writable && plainHere > 0}
+      {#if confirmAll}
+        <div class="confirm">
+          <p>The {plural(plainHere, "thing")} in {folderTitle} that {plainHere === 1 ? "isn't" : "aren't"} encrypted get encrypted where they are, folders with everything in them. The plain copies are removed. A disk can still hold their old blocks for a while, as can backups made before.</p>
+          <div class="row-actions">
+            <button class="btn ghost small" onclick={() => (confirmAll = false)}>Not now</button>
+            <button class="btn small" disabled={!!working} onclick={encryptHere}><Icon name="lock" size={15} /> Encrypt them</button>
+          </div>
+        </div>
+      {:else}
+        <button class="btn ghost small" disabled={!!working} onclick={() => (confirmAll = true)}><Icon name="lock" size={15} /> Encrypt the {plural(plainHere, "thing")} already here…</button>
+      {/if}
+    {/if}
   {/if}
+  {#if error && encryptionOpen}<p class="error-box">{error}</p>{/if}
   {#snippet actions()}
-    <button class="btn ghost" onclick={() => (ruling = undefined)}>Cancel</button>
-    {#if seal.setUp}<button class="btn" onclick={() => setRule(true, ruling?.also ?? false)}><Icon name="lock" size={16} /> Encrypt</button>{/if}
+    <button class="btn" onclick={() => (encryptionOpen = false)}>Done</button>
   {/snippet}
 </Dialog>
 
@@ -1291,61 +1323,10 @@ const daysLeft = (i: BinItem, days: number) =>
 <style>
   .page {
     display: grid;
-    grid-template-columns: 220px minmax(0, 1fr);
-    gap: 26px;
+    grid-template-columns: minmax(0, 1fr);
     padding: 28px clamp(16px, 3vw, 36px) 80px;
     min-height: 100%;
     position: relative;
-  }
-  .places {
-    display: grid;
-    align-content: start;
-    gap: 2px;
-    padding-top: 6px;
-  }
-  .placebtn {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 10px;
-    border: 0;
-    border-radius: 10px;
-    background: transparent;
-    color: var(--ink-2);
-    text-align: left;
-    cursor: pointer;
-    font: inherit;
-    font-size: 14px;
-    min-width: 0;
-  }
-  .placehead {
-    padding: 14px 10px 4px;
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .placebtn span {
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .placebtn small {
-    color: var(--muted);
-    font-size: 11px;
-  }
-  .placebtn:hover {
-    background: var(--hover);
-  }
-  .placebtn.on {
-    background: var(--surface);
-    color: var(--ink);
-    font-weight: 600;
-    box-shadow: 0 1px 0 var(--line);
-  }
-  .places-select {
-    display: none;
-    margin-bottom: 10px;
-    max-width: 100%;
   }
   .main {
     min-width: 0;
@@ -1399,6 +1380,11 @@ const daysLeft = (i: BinItem, days: number) =>
   .controls label {
     cursor: pointer;
   }
+  .place {
+    width: auto;
+    max-width: 240px;
+    height: 38px;
+  }
   .list {
     list-style: none;
     margin: 0;
@@ -1408,8 +1394,15 @@ const daysLeft = (i: BinItem, days: number) =>
   .row {
     display: flex;
     align-items: center;
-    border-bottom: 1px solid var(--line);
+    gap: 4px;
+    padding-right: 6px;
+    border-radius: 10px;
     min-width: 0;
+    transition: background 0.12s;
+  }
+  .row:hover,
+  .row:focus-within {
+    background: var(--hover);
   }
   .row .open {
     flex: 1;
@@ -1424,10 +1417,7 @@ const daysLeft = (i: BinItem, days: number) =>
     color: var(--ink);
     font: inherit;
     min-width: 0;
-    border-radius: 8px;
-  }
-  .row .open:hover {
-    background: var(--hover);
+    border-radius: 10px;
   }
   .ico {
     width: 36px;
@@ -1464,14 +1454,22 @@ const daysLeft = (i: BinItem, days: number) =>
   .acts {
     display: flex;
     gap: 2px;
-    opacity: 0;
-    transition: opacity 0.15s;
   }
-  .row:hover .acts,
-  .row:focus-within .acts {
-    opacity: 1;
+  /* With a mouse, a row's actions take the place of its size and date while it is pointed at. */
+  @media (hover: hover) and (min-width: 801px) {
+    .acts {
+      display: none;
+    }
+    .row:hover .acts,
+    .row:focus-within .acts {
+      display: flex;
+    }
+    .row:hover .meta,
+    .row:focus-within .meta {
+      display: none;
+    }
   }
-  .row.over .open,
+  .row.over,
   .tile.over .pic,
   .crumb.over {
     background: var(--accent-soft);
@@ -1528,11 +1526,6 @@ const daysLeft = (i: BinItem, days: number) =>
   }
   .spacer {
     visibility: hidden;
-  }
-  @media (hover: none) {
-    .acts {
-      opacity: 1;
-    }
   }
   .grid {
     list-style: none;
@@ -1729,15 +1722,6 @@ const daysLeft = (i: BinItem, days: number) =>
     .meta {
       width: auto;
     }
-    .acts {
-      opacity: 1;
-    }
-    .places {
-      display: none;
-    }
-    .places-select {
-      display: block;
-    }
     .when {
       display: none;
     }
@@ -1747,40 +1731,6 @@ const daysLeft = (i: BinItem, days: number) =>
     .bininfo small {
       white-space: normal;
     }
-  }
-  .rule {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin: 6px 0 0;
-    font-size: 13px;
-  }
-  .chip.locked {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 3px 10px 3px 8px;
-    border-radius: 999px;
-    background: var(--accent-soft);
-    color: var(--accent-2);
-    font-weight: 600;
-  }
-  .link {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    border: 0;
-    background: none;
-    padding: 0;
-    color: var(--muted);
-    font: inherit;
-    cursor: pointer;
-    text-decoration: underline;
-    text-underline-offset: 3px;
-  }
-  .link:hover {
-    color: var(--ink);
   }
   .lock {
     display: inline-flex;
@@ -1821,12 +1771,35 @@ const daysLeft = (i: BinItem, days: number) =>
     font-size: 14px;
     margin: 0 0 12px;
   }
+  .locked {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--accent);
+    vertical-align: middle;
+  }
   .check {
     display: flex;
     gap: 10px;
     align-items: flex-start;
-    margin: 14px 0 4px;
-    font-weight: 500;
+    margin: 16px 0;
+  }
+  .check input {
+    margin-top: 4px;
+  }
+  .confirm {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 12px 14px;
+    background: var(--surface);
+  }
+  .confirm p {
+    margin: 0 0 8px;
+  }
+  .row-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
   }
   .small {
     font-size: 13px;
