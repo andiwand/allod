@@ -322,6 +322,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const album = req.query.get("album");
     const tag = req.query.get("tag");
     const after = req.query.get("after");
+    const before = req.query.get("before");
     const query: Parameters<typeof library.items>[0] = {
       primaryOnly: true,
       limit: limitParam(req.query.get("limit"), 300, 1000),
@@ -334,6 +335,13 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       const m = /^(-?\d+):(.+)$/s.exec(after);
       if (!m) throw new HttpError(400, "after: sortMs:path");
       query.after = { sortMs: Number(m[1]), path: m[2] as string };
+    }
+    if (before) {
+      // The other way: the newer items next to the first one the client has.
+      if (after) throw new HttpError(400, "after or before, not both");
+      const m = /^(-?\d+):(.+)$/s.exec(before);
+      if (!m) throw new HttpError(400, "before: sortMs:path");
+      query.before = { sortMs: Number(m[1]), path: m[2] as string };
     }
     return { items: library.items(query) };
   });

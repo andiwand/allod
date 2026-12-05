@@ -58,6 +58,11 @@ export interface ItemQuery {
   hideTags?: string[];
   /** Keyset paging: items after this one in the order (newest first). */
   after?: { sortMs: number; path: string };
+  /**
+   * Keyset paging the other way: the items just before this one in the order (newer), still
+   * newest first. Not with `after`.
+   */
+  before?: { sortMs: number; path: string };
   limit?: number;
 }
 
@@ -498,13 +503,21 @@ export class PhotoIndex {
       where.push("(sort_ms < ? OR (sort_ms = ? AND path < ?))");
       params.push(query.after.sortMs, query.after.sortMs, query.after.path);
     }
+    if (query.before) {
+      where.push("(sort_ms > ? OR (sort_ms = ? AND path > ?))");
+      params.push(query.before.sortMs, query.before.sortMs, query.before.path);
+    }
+    // Newer ones are taken nearest the cursor first, then turned around.
+    const order = query.before ? "ASC" : "DESC";
     const sql = `SELECT items.*,
         CASE WHEN items.stack IS NULL THEN 1
           ELSE (SELECT COUNT(*) FROM items s WHERE s.stack = items.stack) END AS stack_size
       FROM items ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-      ORDER BY sort_ms DESC, path DESC LIMIT ?`;
+      ORDER BY sort_ms ${order}, path ${order} LIMIT ?`;
     params.push(Math.min(query.limit ?? 200, 1000));
-    return (this.db.prepare(sql).all(...params) as unknown as ItemRow[]).map(fromRow);
+    const rows = this.db.prepare(sql).all(...params) as unknown as ItemRow[];
+    if (query.before) rows.reverse();
+    return rows.map(fromRow);
   }
 
   item(path: string): GalleryItem | undefined {

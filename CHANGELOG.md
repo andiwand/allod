@@ -7,6 +7,8 @@
   same picture: the camera's larger original stays and gets what the other knew, without
   asking; where it can't tell which to keep, "Needs you" asks. Copies found in the library from
   before are folded the next time Allod looks for copies.
+- **Photos: a year in the timeline goes both ways.** After a click on a year, scrolling up
+  brings the newer photos back above it, not only the older ones below.
 
 ## 0.20.0 — 2026-12-05
 

@@ -529,6 +529,14 @@ describe("uploads and imports", () => {
       )
     ).data.items as { path: string }[];
     expect(page.map((i) => i.path)).toEqual([items[2]?.path, items[3]?.path]);
+    // The other way: the newer ones next to it, still newest first.
+    const newer = (
+      await admin.call(
+        "GET",
+        `/api/photos/${photos}/items?area=library&limit=2&before=${items[3]?.sortMs}:${encodeURIComponent(items[3]?.path ?? "")}`,
+      )
+    ).data.items as { path: string }[];
+    expect(newer.map((i) => i.path)).toEqual([items[1]?.path, items[2]?.path]);
 
     const detail = await admin.call(
       "GET",

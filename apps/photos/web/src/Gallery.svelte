@@ -1,7 +1,7 @@
 <script lang="ts">
 // A timeline of photos and videos: grouped by day, justified rows, more as you scroll.
 import { formatDateTime, formatDay, get, Icon, plural, qs } from "@allod/web-ui";
-import { untrack } from "svelte";
+import { tick, untrack } from "svelte";
 import { encrypted, encryptedFor, encryptedMatches } from "./encrypted.svelte.ts";
 import { justify, type Row } from "./layout.ts";
 import { type GalleryItem, thumbUrl } from "./types.ts";
@@ -49,9 +49,14 @@ let error = $state("");
 let width = $state(0);
 let open: number | null = $state(null);
 let sentinel: HTMLElement | undefined = $state();
+/** At the top, after a jump to a year: newer photos load when it comes near. */
+let topSentinel: HTMLElement | undefined = $state();
 let generation = 0;
-/** After a jump to a year: nothing newer than this is shown. */
-let ceiling = $state(Number.POSITIVE_INFINITY);
+/** After a jump to a year, until the newest have loaded again: more are above. */
+let newerLeft = $state(false);
+let loadingNewer = false;
+/** Nothing newer than the first loaded photo is shown while more are above. */
+const ceiling = $derived(newerLeft && items.length ? items[0].sortMs : Number.POSITIVE_INFINITY);
 
 /**
  * What is shown: the server's photos, and (while unlocked) the encrypted ones of the same view,
@@ -75,6 +80,7 @@ $effect(() => {
 async function load(reset = false, before?: number) {
   if (loading && !reset) return;
   const gen = reset ? ++generation : generation;
+  if (reset) newerLeft = before !== undefined;
   loading = true;
   error = "";
   try {
@@ -116,6 +122,35 @@ async function load(reset = false, before?: number) {
   }
 }
 
+/** After a jump: the photos just newer than the first one shown, above it. */
+async function loadNewer() {
+  const first = items[0];
+  if (!newerLeft || loading || loadingNewer || !first) return;
+  const gen = generation;
+  loadingNewer = true;
+  try {
+    const res = await get<{ items: GalleryItem[] }>(
+      `/api/photos/${library}/items${qs({ area, album, tag, before: `${first.sortMs}:${first.path}`, limit: PAGE })}`,
+    );
+    if (gen !== generation) return;
+    // What is on screen stays where it is while the newer ones go in above it.
+    const anchor = [...document.querySelectorAll<HTMLElement>(".gallery .tile")].find(
+      (t) => t.getBoundingClientRect().bottom > 0,
+    );
+    const top = anchor?.getBoundingClientRect().top ?? 0;
+    const openPath = open === null ? undefined : shownItems[open]?.path;
+    items = [...res.items, ...items];
+    newerLeft = res.items.length === PAGE;
+    if (openPath !== undefined) open = shownItems.findIndex((i) => i.path === openPath);
+    await tick();
+    if (anchor?.isConnected) window.scrollBy(0, anchor.getBoundingClientRect().top - top);
+  } catch (e) {
+    if (gen === generation) error = (e as Error).message;
+  } finally {
+    if (gen === generation) loadingNewer = false;
+  }
+}
+
 $effect(() => {
   // Reload when the library, area or album changes.
   void library;
@@ -126,7 +161,6 @@ $effect(() => {
   untrack(() => {
     items = [];
     done = false;
-    ceiling = Number.POSITIVE_INFINITY;
     load(true);
   });
 });
@@ -140,6 +174,18 @@ $effect(() => {
     { rootMargin: "1200px 0px" },
   );
   observer.observe(sentinel);
+  return () => observer.disconnect();
+});
+
+$effect(() => {
+  if (!topSentinel) return;
+  const observer = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((e) => e.isIntersecting)) loadNewer();
+    },
+    { rootMargin: "1200px 0px" },
+  );
+  observer.observe(topSentinel);
   return () => observer.disconnect();
 });
 
@@ -187,8 +233,8 @@ const groups = $derived.by(() => {
 function jump(year: number) {
   items = [];
   done = false;
-  ceiling = Date.UTC(year + 1, 0, 1, 12);
-  load(true, ceiling);
+  // From the end of that year back; newer ones load above as you scroll up.
+  load(true, Date.UTC(year + 1, 0, 1, 12));
   window.scrollTo({ top: 0 });
 }
 
@@ -210,6 +256,7 @@ function removed(paths: string[]) {
 </script>
 
 <div class="gallery" class:with-years={showYears} bind:clientWidth={width}>
+  {#if newerLeft && items.length && !loading}<div bind:this={topSentinel} class="sentinel"></div>{/if}
   {#if error}
     <p class="error-box">
       {error}
