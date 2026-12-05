@@ -1,9 +1,9 @@
 <script lang="ts">
 // A timeline of photos and videos: grouped by day, justified rows, more as you scroll.
-import { formatDateTime, formatDay, get, Icon, plural, qs } from "@allod/web-ui";
+import { formatDateTime, get, Icon, plural, qs } from "@allod/web-ui";
 import { tick, untrack } from "svelte";
 import { encrypted, encryptedFor, encryptedMatches } from "./encrypted.svelte.ts";
-import { justify, type Row } from "./layout.ts";
+import { justify, type Row, squares as squareRows } from "./layout.ts";
 import { type GalleryItem, thumbUrl } from "./types.ts";
 import Viewer from "./Viewer.svelte";
 
@@ -18,7 +18,8 @@ let {
   choosable = false,
   selected = $bindable([]),
   loaded = $bindable([]),
-  years = [],
+  months = [],
+  squares = false,
   canWrite = false,
   onChange,
 }: {
@@ -36,7 +37,10 @@ let {
   selected?: string[];
   /** The paths shown so far (for choosing all of them). */
   loaded?: string[];
-  years?: { year: number; count: number }[];
+  /** The timeline's months with how many photos each has, newest first: the rail on the right. */
+  months?: { month: string; count: number }[];
+  /** Every photo a square, in even columns, instead of rows that keep their shapes. */
+  squares?: boolean;
   canWrite?: boolean;
   onChange?: () => void;
 } = $props();
@@ -191,40 +195,79 @@ $effect(() => {
   return () => observer.disconnect();
 });
 
-// Group by day, then justify each day.
-const target = $derived(width < 600 ? 120 : width < 1100 ? 180 : 220);
+// Group by day (under their months), then lay out each day.
+const target = $derived(
+  squares ? (width < 600 ? 100 : 150) : width < 600 ? 120 : width < 1100 ? 180 : 220,
+);
+const gap = $derived(squares ? 2 : 4);
+
+const WEEKDAY = new Intl.DateTimeFormat(undefined, { weekday: "long" });
+const SHORT_DAY = new Intl.DateTimeFormat(undefined, {
+  weekday: "short",
+  day: "numeric",
+  month: "short",
+});
+const MONTH = new Intl.DateTimeFormat(undefined, { month: "long" });
+const MONTH_YEAR = new Intl.DateTimeFormat(undefined, { month: "long", year: "numeric" });
+const MONTH_SHORT = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric" });
+/** A day ("2024-05-01") as the photos' own calendar has it, at noon so no zone moves it. */
+const noon = (day: string) => new Date(`${day}T12:00:00`);
+
+/** Today, Yesterday, a weekday within the week, else "Sat, 14 Feb" (the month says the year). */
+function dayLabel(day: string): string {
+  const today = new Date();
+  today.setHours(12, 0, 0, 0);
+  const ago = Math.round((today.getTime() - noon(day).getTime()) / 86_400_000);
+  if (ago === 0) return "Today";
+  if (ago === 1) return "Yesterday";
+  if (ago > 1 && ago < 7) return WEEKDAY.format(noon(day));
+  return SHORT_DAY.format(noon(day));
+}
+/** "November" in this year, else "November 2019". */
+function monthLabel(month: string): string {
+  const d = noon(`${month}-15`);
+  return d.getFullYear() === new Date().getFullYear() ? MONTH.format(d) : MONTH_YEAR.format(d);
+}
+
+interface Group {
+  key: string;
+  /** "2024-05", or undefined without a date. */
+  month?: string;
+  /** Set on the first day of a month: its heading. */
+  monthHead?: string;
+  label: string;
+  rows: Row[];
+  paths: string[];
+}
 const groups = $derived.by(() => {
-  const out: { key: string; label: string; rows: Row[]; count: number }[] = [];
+  const out: Group[] = [];
   if (width === 0) return out;
-  let current:
-    | {
-        key: string;
-        day: string;
-        label: string;
-        entries: { item: GalleryItem; index: number }[];
-      }
-    | undefined;
+  const lay = squares ? squareRows : justify;
+  let current: { day: string; entries: { item: GalleryItem; index: number }[] } | undefined;
+  let lastMonth: string | undefined;
   const flush = () => {
-    if (current) {
-      out.push({
-        key: current.key,
-        label: current.label,
-        rows: justify(current.entries, width, target, 4),
-        count: current.entries.length,
-      });
-    }
+    if (!current) return;
+    const { day, entries } = current;
+    const month = day === "none" ? undefined : day.slice(0, 7);
+    const head =
+      month !== lastMonth || out.length === 0 ? (month ? monthLabel(month) : "No date") : undefined;
+    lastMonth = month;
+    out.push({
+      // By its first photo: a key that stays when newer photos go in above.
+      key: `${day}@${entries[0]?.item.path}`,
+      ...(month ? { month } : {}),
+      ...(head ? { monthHead: head } : {}),
+      label: day === "none" ? "" : dayLabel(day),
+      rows: lay(entries, width, target, gap),
+      paths: entries.map((e) => e.item.path),
+    });
   };
   shownItems.forEach((item, index) => {
     const day = item.taken ? item.taken.slice(0, 10) : "none";
     if (current?.day !== day) {
       flush();
-      // A day can come back (times from other time zones sort between): the key stays unique.
-      current = {
-        key: `${day}@${index}`,
-        day,
-        label: item.taken ? formatDay(item.taken) : "No date",
-        entries: [],
-      };
+      // A day can come back (times from other time zones sort between): it gets a group again.
+      current = { day, entries: [] };
     }
     current.entries.push({ item, index });
   });
@@ -232,16 +275,145 @@ const groups = $derived.by(() => {
   return out;
 });
 
-function jump(year: number) {
-  items = [];
-  done = false;
-  // From the end of that year back; newer ones load above as you scroll up.
-  load(true, Date.UTC(year + 1, 0, 1, 12));
-  window.scrollTo({ top: 0 });
+/** Chooses every photo of a day, or none of them when all are chosen already. */
+function toggleDay(paths: string[]) {
+  const all = paths.every((p) => selected.includes(p));
+  selected = all
+    ? selected.filter((p) => !paths.includes(p))
+    : [...new Set([...selected, ...paths])];
 }
 
-/** The years on the right, to jump to; the photos make room for them. */
-const showYears = $derived(years.length > 1 && !album && (area ?? "library") === "library");
+let galleryEl: HTMLElement | undefined = $state();
+
+/** Shows the photos from the end of a month ("2024-05") back; newer ones load above. */
+function jumpTo(month: string) {
+  const [y, m] = month.split("-").map(Number) as [number, number];
+  items = [];
+  done = false;
+  // Date.UTC counts months from 0: `m` is the next one. Half a day more for time zones.
+  load(true, Date.UTC(y, m, 1, 12));
+  const top = galleryEl ? galleryEl.getBoundingClientRect().top + window.scrollY - 8 : 0;
+  window.scrollTo({ top: Math.max(0, top) });
+}
+
+// ---------- the rail: every month of the timeline, as tall as its photos are many ----------
+
+const showRail = $derived(months.length > 1 && !album && (area ?? "library") === "library");
+let rail: HTMLElement | undefined = $state();
+let railHeight = $state(0);
+/** Where the rail starts: below the page's header, until that scrolls away. */
+let railTop = $state(16);
+/** The pointer over the rail (px from its top), or null. */
+let hoverY: number | null = $state(null);
+let dragging = false;
+/** The month of the first day in sight. */
+let current: string | undefined = $state();
+/** For a moment after a scroll, the rail says where you are. */
+let scrolling = $state(false);
+
+const monthTotal = $derived(months.reduce((n, m) => n + m.count, 0));
+const marks = $derived.by(() => {
+  let before = 0;
+  return months.map((m) => {
+    const top = before / monthTotal;
+    before += m.count;
+    return { month: m.month, count: m.count, top, size: m.count / monthTotal };
+  });
+});
+/** Years at the newest month of each, where there is room for their label. */
+const yearMarks = $derived.by(() => {
+  const out: { year: string; y: number }[] = [];
+  let lastYear = "";
+  let lastY = Number.NEGATIVE_INFINITY;
+  for (const m of marks) {
+    const year = m.month.slice(0, 4);
+    if (year === lastYear) continue;
+    lastYear = year;
+    const y = m.top * railHeight;
+    if (y - lastY < 20 || y > railHeight - 8) continue;
+    out.push({ year, y });
+    lastY = y;
+  }
+  return out;
+});
+/** A dot for a month, where it doesn't crowd the one before or a year. */
+const dots = $derived.by(() => {
+  const out: number[] = [];
+  let last = Number.NEGATIVE_INFINITY;
+  for (const m of marks) {
+    const y = (m.top + m.size / 2) * railHeight;
+    if (y - last < 7 || yearMarks.some((l) => Math.abs(l.y + 7 - y) < 12)) continue;
+    out.push(y);
+    last = y;
+  }
+  return out;
+});
+function markAt(y: number) {
+  const f = y / Math.max(1, railHeight);
+  return marks.find((m) => f < m.top + m.size) ?? marks.at(-1);
+}
+const monthName = (month: string) => MONTH_SHORT.format(noon(`${month}-15`));
+const currentMark = $derived(marks.find((m) => m.month === current));
+const hoverMark = $derived(hoverY === null ? undefined : markAt(hoverY));
+
+function railY(e: PointerEvent): number {
+  const r = (rail as HTMLElement).getBoundingClientRect();
+  return Math.min(Math.max(e.clientY - r.top, 0), r.height - 1);
+}
+function railDown(e: PointerEvent) {
+  if (e.button !== 0) return;
+  dragging = true;
+  rail?.setPointerCapture(e.pointerId);
+  hoverY = railY(e);
+}
+function railUp(e: PointerEvent) {
+  if (!dragging) return;
+  dragging = false;
+  const m = markAt(railY(e));
+  if (m) jumpTo(m.month);
+}
+function railKey(e: KeyboardEvent) {
+  const down = e.key === "ArrowDown" || e.key === "PageDown";
+  const up = e.key === "ArrowUp" || e.key === "PageUp";
+  if (!down && !up) return;
+  e.preventDefault();
+  const i = Math.max(
+    0,
+    marks.findIndex((m) => m.month === current),
+  );
+  const next = marks[Math.min(marks.length - 1, Math.max(0, i + (down ? 1 : -1)))];
+  if (next) jumpTo(next.month);
+}
+
+$effect(() => {
+  if (!showRail) return;
+  void groups;
+  let frame = 0;
+  let quiet: ReturnType<typeof setTimeout> | undefined;
+  const update = () => {
+    frame = 0;
+    if (galleryEl) railTop = Math.max(16, galleryEl.getBoundingClientRect().top);
+    const first = [...document.querySelectorAll<HTMLElement>(".gallery section[data-month]")].find(
+      (el) => el.getBoundingClientRect().bottom > railTop + 40,
+    );
+    current = first?.dataset.month;
+  };
+  const onScroll = () => {
+    if (!frame) frame = requestAnimationFrame(update);
+    scrolling = true;
+    clearTimeout(quiet);
+    quiet = setTimeout(() => (scrolling = false), 900);
+  };
+  addEventListener("scroll", onScroll, { passive: true });
+  addEventListener("resize", onScroll);
+  update();
+  return () => {
+    removeEventListener("scroll", onScroll);
+    removeEventListener("resize", onScroll);
+    cancelAnimationFrame(frame);
+    clearTimeout(quiet);
+  };
+});
 
 /** Choosing: asked for, or a photo chosen already. */
 const choosing = $derived(selecting || selected.length > 0);
@@ -257,7 +429,7 @@ function removed(paths: string[]) {
 }
 </script>
 
-<div class="gallery" class:with-years={showYears} bind:clientWidth={width}>
+<div class="gallery" class:with-rail={showRail} class:squares bind:this={galleryEl} bind:clientWidth={width}>
   {#if newerLeft && items.length && !loading}<div bind:this={topSentinel} class="sentinel"></div>{/if}
   {#if error}
     <p class="error-box">
@@ -267,10 +439,19 @@ function removed(paths: string[]) {
   {/if}
 
   {#each groups as group (group.key)}
-    <section>
-      <h3 class="day">{group.label} <span>{group.count}</span></h3>
+    {@const dayChosen = choosable && group.paths.every((p) => selected.includes(p))}
+    <section data-month={group.month}>
+      {#if group.monthHead}<h2 class="month">{group.monthHead}</h2>{/if}
+      {#if group.label}
+        <h3 class="day" class:choosing class:chosen={dayChosen}>
+          {#if choosable}
+            <button class="daytick" aria-label="{dayChosen ? 'Unchoose' : 'Choose'} the photos of {group.label}" aria-pressed={dayChosen} onclick={() => toggleDay(group.paths)}><Icon name="check" size={13} stroke={2.6} /></button>
+          {/if}
+          {group.label} <span>{group.paths.length}</span>
+        </h3>
+      {/if}
       {#each group.rows as row, r (r)}
-        <div class="row" style:height="{row.height}px">
+        <div class="row" style:height="{row.height}px" style:gap="{gap}px" style:margin-bottom="{gap}px">
           {#each row.tiles as tile (tile.item.path)}
             {@const isChosen = selected.includes(tile.item.path)}
             <div class="tile" data-path={tile.item.path} class:chosen={isChosen} class:choosing={choosing} style:width="{tile.width}px">
@@ -314,12 +495,39 @@ function removed(paths: string[]) {
   <div bind:this={sentinel} class="sentinel"></div>
 </div>
 
-{#if showYears}
-  <nav class="years" aria-label="Years">
-    {#each years as y (y.year)}
-      <button onclick={() => jump(y.year)} title={plural(y.count, "photo")}>{y.year}</button>
-    {/each}
-  </nav>
+{#if showRail}
+  <!-- The timeline in brief: each month as tall as its photos are many. Click or drag to go there. -->
+  <div
+    bind:this={rail}
+    bind:clientHeight={railHeight}
+    class="rail"
+    class:active={hoverY !== null || scrolling}
+    style:top="{railTop}px"
+    role="slider"
+    tabindex="0"
+    aria-label="Go to a month"
+    aria-valuemin={0}
+    aria-valuemax={Math.max(0, marks.length - 1)}
+    aria-valuenow={Math.max(0, marks.findIndex((m) => m.month === current))}
+    aria-valuetext={current ? monthName(current) : undefined}
+    onpointerdown={railDown}
+    onpointermove={(e) => (hoverY = railY(e))}
+    onpointerup={railUp}
+    onpointercancel={() => { dragging = false; hoverY = null; }}
+    onpointerleave={() => { if (!dragging) hoverY = null; }}
+    onkeydown={railKey}
+  >
+    {#each dots as y, i (i)}<span class="dot" style:top="{y}px"></span>{/each}
+    {#each yearMarks as l (l.year)}<span class="year" style:top="{l.y}px">{l.year}</span>{/each}
+    {#if currentMark}
+      <span class="now" style:top="{currentMark.top * railHeight}px" style:height="{currentMark.size * railHeight}px"></span>
+      {#if hoverY === null && current}<span class="tip now-tip" class:shown={scrolling} style:top="{currentMark.top * railHeight}px">{monthName(current)}</span>{/if}
+    {/if}
+    {#if hoverY !== null && hoverMark}
+      <span class="hoverline" style:top="{hoverY}px"></span>
+      <span class="tip shown" style:top="{hoverY}px">{monthName(hoverMark.month)} <small>{plural(hoverMark.count, "photo")}</small></span>
+    {/if}
+  </div>
 {/if}
 
 {#if open !== null && shownItems[open]}
@@ -396,8 +604,10 @@ function removed(paths: string[]) {
     position: sticky;
     top: 0;
     z-index: 2;
+    display: flex;
+    align-items: center;
     padding: 14px 0 10px;
-    font: 600 14px/1.2 var(--body);
+    font: 600 15px/1.2 var(--body);
     color: var(--ink);
     background: linear-gradient(var(--paper) 70%, transparent);
   }
@@ -408,8 +618,6 @@ function removed(paths: string[]) {
   }
   .row {
     display: flex;
-    gap: 4px;
-    margin-bottom: 4px;
   }
   .tile {
     position: relative;
@@ -481,43 +689,164 @@ function removed(paths: string[]) {
   .sentinel {
     height: 1px;
   }
-  .years {
+  /* The rail sits over the page's right edge: the photos end before it. */
+  .gallery.with-rail {
+    margin-right: 60px;
+  }
+  .rail {
     position: fixed;
-    right: 14px;
-    top: 50%;
-    transform: translateY(-50%);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+    right: 6px;
+    bottom: 16px;
+    width: 50px;
     z-index: 5;
-    max-height: 70vh;
-    overflow: auto;
+    cursor: ns-resize;
+    touch-action: none;
+    user-select: none;
+    border-radius: 10px;
+    transition: background 0.2s;
   }
-  .years button {
-    border: 0;
-    background: transparent;
+  .rail:hover,
+  .rail:focus-visible {
+    background: color-mix(in srgb, var(--ink) 4%, transparent);
+    outline: none;
+  }
+  .rail .year {
+    position: absolute;
+    right: 8px;
+    transform: translateY(-1px);
+    font: 600 11px/1 var(--mono);
     color: var(--muted);
-    font: 600 11.5px var(--mono);
-    padding: 4px 8px;
-    border-radius: 6px;
-    cursor: pointer;
-    text-align: right;
+    pointer-events: none;
   }
-  .years button:hover {
-    color: var(--accent);
-    background: var(--accent-soft);
+  .rail .dot {
+    position: absolute;
+    right: 22px;
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: var(--line-strong);
+    pointer-events: none;
   }
-  /* The years sit over the page's right edge: the photos end before them. */
-  .gallery.with-years {
-    margin-right: 52px;
+  /* Where you are: a thumb on the rail's edge, as tall as the month in sight. */
+  .rail .now {
+    position: absolute;
+    right: 0;
+    width: 3px;
+    min-height: 6px;
+    border-radius: 2px;
+    background: var(--accent);
+    pointer-events: none;
+    transition:
+      top 0.15s var(--ease),
+      height 0.15s var(--ease);
+  }
+  .rail .hoverline {
+    position: absolute;
+    right: 4px;
+    width: 42px;
+    height: 1px;
+    background: var(--ink);
+    pointer-events: none;
+  }
+  .rail .tip {
+    position: absolute;
+    right: 56px;
+    transform: translateY(-50%);
+    padding: 5px 10px;
+    border-radius: 8px;
+    background: var(--raised);
+    color: var(--ink);
+    box-shadow: var(--shadow-sm);
+    font: 600 13px/1.2 var(--body);
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.2s;
+  }
+  .rail .tip small {
+    color: var(--muted);
+    font-weight: 500;
+    margin-left: 4px;
+  }
+  .rail .tip.shown {
+    opacity: 1;
+  }
+  .rail .now-tip {
+    border-bottom: 2px solid var(--accent);
+    transition:
+      opacity 0.2s,
+      top 0.15s var(--ease);
   }
   @media (max-width: 700px) {
-    .years {
+    .rail {
       display: none;
     }
-    .gallery.with-years {
+    .gallery.with-rail {
       margin-right: 0;
     }
+  }
+  .month {
+    margin: 30px 0 2px;
+    font: 500 clamp(24px, 3vw, 32px) / 1.1 var(--display);
+    letter-spacing: -0.015em;
+  }
+  section:first-of-type .month {
+    margin-top: 6px;
+  }
+  /* Out of the way until the day is pointed at (or photos are being chosen): then it comes in. */
+  .daytick {
+    width: 0;
+    height: 20px;
+    padding: 0;
+    margin-right: 0;
+    overflow: hidden;
+    flex: none;
+    border-radius: 50%;
+    border: 1.5px solid var(--line-strong);
+    background: transparent;
+    color: transparent;
+    display: inline-grid;
+    place-items: center;
+    vertical-align: -5px;
+    cursor: pointer;
+    opacity: 0;
+    transition:
+      opacity 0.15s,
+      width 0.15s var(--ease),
+      margin 0.15s var(--ease),
+      background 0.15s;
+  }
+  .day:hover .daytick,
+  .day.choosing .daytick,
+  .day.chosen .daytick,
+  .daytick:focus-visible {
+    opacity: 1;
+    width: 20px;
+    margin-right: 8px;
+  }
+  .daytick:hover {
+    border-color: var(--ink-2);
+    color: var(--muted);
+  }
+  .day.chosen .daytick {
+    opacity: 1;
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  @media (hover: none) {
+    .daytick {
+      opacity: 0.85;
+      width: 20px;
+      margin-right: 8px;
+    }
+  }
+  /* Squares: tight, every photo cut square, as on a phone. */
+  .gallery.squares .tile {
+    border-radius: 2px;
+  }
+  .gallery.squares .tile:hover img {
+    transform: none;
   }
   .lockmark {
     position: absolute;

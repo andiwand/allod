@@ -6,6 +6,12 @@
   below it the latest photos, the files changed lately and the notes written in last. Home takes
   Search's place in the side bar (results still open on their own page). `GET /api/recent`
   gives what it shows.
+- **Photos: a richer timeline.** Months get large headings, days read "Today", "Yesterday", a
+  weekday within the week or "Sat, 14 Feb"; a circle by a day chooses all its photos at once. On
+  the right, a rail shows the whole timeline, each month as tall as its photos are many: point
+  at it to see the month, click or drag to go there, and a thumb shows where you are. A button by
+  the search switches to squares, every photo cut square in even columns (a phone starts there).
+  The summary gives photos per month for it.
 - **Photos: a level header.** The search, the buttons and the tabs sit on the title's line, the
   search box as tall as the tabs; the count and notes run below.
 

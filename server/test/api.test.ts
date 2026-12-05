@@ -506,6 +506,11 @@ describe("uploads and imports", () => {
     expect(summary.data).toMatchObject({
       areas: { library: 5, undated: 1, received: 1 },
       years: [{ year: 2024, count: 5 }],
+      months: [
+        { month: "2024-07", count: 1 },
+        { month: "2024-06", count: 2 },
+        { month: "2024-05", count: 2 },
+      ],
       albums: [{ name: "Italy 2024", count: 1 }],
     });
     const items = (await admin.call("GET", `/api/photos/${photos}/items?area=library`)).data

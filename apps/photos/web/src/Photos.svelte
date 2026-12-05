@@ -528,6 +528,21 @@ async function rename() {
 
 /** A link to the album shown, being made. */
 let linkingAlbum = $state(false);
+
+/**
+ * Every photo a square in even columns (as on a phone), or rows that keep each photo's shape.
+ * Remembered on this device; a phone starts with squares.
+ */
+const SQUARES_KEY = "allod.photos.squares";
+let squares = $state(
+  localStorage.getItem(SQUARES_KEY) !== null
+    ? localStorage.getItem(SQUARES_KEY) === "1"
+    : matchMedia("(max-width: 600px)").matches,
+);
+function toggleSquares() {
+  squares = !squares;
+  localStorage.setItem(SQUARES_KEY, squares ? "1" : "0");
+}
 </script>
 
 <div class="page">
@@ -602,6 +617,9 @@ let linkingAlbum = $state(false);
         <Icon name="search" size={16} />
         <input class="input" type="search" bind:value={draftQ} placeholder="Search photos" title="What is in them: a dog on the beach, a red car, a birthday cake" aria-label="Search photos" />
       </form>
+      {#if view !== "albums" && view !== "review"}
+        <button class="icon-btn" onclick={toggleSquares} aria-label={squares ? "Show photos in their shapes" : "Show photos as squares"} title={squares ? "Photos in their shapes" : "Photos as squares"}><Icon name={squares ? "rows" : "grid"} size={18} /></button>
+      {/if}
       {#if !selectingNow && view !== "albums" && view !== "review" && view !== "undated"}
         <button class="icon-btn" onclick={() => (choosing = true)} aria-label="Choose photos" title="Choose photos (to download, tag, encrypt…)"><Icon name="check" size={18} /></button>
       {/if}
@@ -748,7 +766,8 @@ let linkingAlbum = $state(false);
       tag={view === "tag" ? tag : undefined}
       search={view === "search" ? q : undefined}
       onCoverage={(c) => (coverage = c)}
-      years={view === "timeline" ? summary.years : []}
+      months={view === "timeline" ? summary.months : []}
+      {squares}
       {canWrite}
       onChange={refresh}
     />

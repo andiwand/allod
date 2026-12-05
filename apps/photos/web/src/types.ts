@@ -29,6 +29,7 @@ export interface GalleryItem {
 export interface Summary {
   areas: Record<string, number>;
   years: { year: number; count: number }[];
+  months: { month: string; count: number }[];
   /** `title`: a name given in the app (the folder keeps its own). */
   albums: {
     name: string;

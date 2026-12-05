@@ -549,12 +549,14 @@ export class PhotoIndex {
   }
 
   /**
-   * Counts per area, photos per year, and albums with their newest item as cover. Areas and
-   * years leave out photos with a hidden tag; albums and tags count everything.
+   * Counts per area, photos per year and month, and albums with their newest item as cover.
+   * Areas, years and months leave out photos with a hidden tag; albums and tags count everything.
    */
   summary(hideTags: string[] = []): {
     areas: Record<string, number>;
     years: { year: number; count: number }[];
+    /** The timeline's months ("2024-05", in the photos' own time), newest first. */
+    months: { month: string; count: number }[];
     albums: {
       name: string;
       count: number;
@@ -586,6 +588,13 @@ export class PhotoIndex {
          GROUP BY year ORDER BY year DESC`,
       )
       .all(...hideTags) as { year: number; count: number }[];
+    const months = this.db
+      .prepare(
+        `SELECT substr(taken, 1, 7) AS month, COUNT(*) AS count FROM items
+         WHERE area = 'library' AND taken IS NOT NULL AND ${PRIMARY}${shown}
+         GROUP BY month ORDER BY month DESC`,
+      )
+      .all(...hideTags) as { month: string; count: number }[];
     const albums = this.db
       .prepare(
         `SELECT j.value AS name, COUNT(*) AS count,
@@ -623,6 +632,7 @@ export class PhotoIndex {
     return {
       areas: Object.fromEntries(areas.map((a) => [a.area, a.n])),
       years,
+      months,
       albums: albums.map((a) => {
         const c = covers.get(a.name);
         const { oldest, ...rest } = a;

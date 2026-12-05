@@ -61,3 +61,27 @@ function build(entries: { item: GalleryItem; index: number }[], height: number):
     })),
   };
 }
+
+/**
+ * Lays out items as squares, as many to a row as fit at about `target` wide; every row but the
+ * last is full. Each photo is cut to a square.
+ */
+export function squares(
+  items: { item: GalleryItem; index: number }[],
+  width: number,
+  target: number,
+  gap: number,
+): Row[] {
+  const columns = Math.max(3, Math.round((width + gap) / (target + gap)));
+  const size = (width - gap * (columns - 1)) / columns;
+  const rows: Row[] = [];
+  for (let i = 0; i < items.length; i += columns) {
+    rows.push({
+      height: size,
+      tiles: items
+        .slice(i, i + columns)
+        .map(({ item, index }) => ({ item, index, width: size, height: size })),
+    });
+  }
+  return rows;
+}
