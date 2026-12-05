@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.22.0 — 2026-12-05
 
 - **Files: a calmer page.** The list of places on the left is gone; when you have more than one
