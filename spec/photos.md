@@ -313,6 +313,14 @@ again; its sidecar only gains a provenance entry and any albums.
   burst differs where something moved). The larger one stays, as for a clear case, without
   asking (unless the larger one is a chat's and the other the library's own: then the user is
   asked); when such copies from before are found, they are folded the same way.
+- **On its side:** a camera often stores a photo on its side, with an EXIF orientation that turns
+  it; Google Photos gives it back with that orientation lost (or turned into its pixels). Two
+  single photos taken within 2 seconds of each other whose shapes are swapped (width for
+  height), where one turned 90° or 270° has a hash at most 6 bits from the other's, are the
+  same picture. When they are only resized (as above, after the turn) and the larger one has
+  its camera details, the larger one stays, as for a clear case, without asking: its turn is
+  the camera's own. Otherwise the user is asked, with the better copy suggested where there is
+  one. Copies from before are found the same way.
 - **Unclear:** both stay, and the user is asked on the "Needs you" page.
 - **Black and white versions are stacked, not replaced.** Two copies where one has no colour
   to speak of (black and white or toned like sepia, `allod:mono`) and the other has colour are

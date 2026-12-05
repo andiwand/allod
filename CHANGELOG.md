@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Photos: copies on their side.** A camera often stores a photo on its side with a note to turn
+  it; Google Photos gives such a photo back with the note lost. Allod now knows the two as the
+  same picture: the camera's larger original stays and gets what the other knew, without
+  asking; where it can't tell which to keep, "Needs you" asks. Copies found in the library from
+  before are folded the next time Allod looks for copies.
+
 ## 0.20.0 — 2026-12-05
 
 - **A new document viewer.** Documents open in a lighter frame in Allod's own colours, with

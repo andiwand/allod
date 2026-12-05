@@ -47,10 +47,13 @@ import { WriteQueue } from "./queue.ts";
 import {
   better,
   type Copy,
+  dhash,
   hamming,
   isMono,
+  onItsSide,
   onlyResized,
   SAME_PICTURE,
+  SIDE_TURNS,
   sameShape,
 } from "./similar.ts";
 import { metaTags, SURE } from "./tags.ts";
@@ -749,9 +752,9 @@ export class PhotoLibrary {
    * "storage saver" copy); undefined otherwise, and when the larger one is a chat's (the library
    * keeps its own: the user is asked).
    */
-  private async larger(a: Copy, b: Copy): Promise<"a" | "b" | undefined> {
+  private async larger(a: Copy, b: Copy, turn = 0): Promise<"a" | "b" | undefined> {
     const file = (c: Copy) => ({ ...c, file: this.resolve(c.path) });
-    if (!(await onlyResized(file(a), file(b)))) return undefined;
+    if (!(await onlyResized(file(a), file(b), turn))) return undefined;
     const [keep, drop] =
       (a.width ?? 0) * (a.height ?? 0) > (b.width ?? 0) * (b.height ?? 0) ? [a, b] : [b, a];
     if (inLinked(keep.path) && !inLinked(drop.path)) return undefined;
@@ -765,13 +768,45 @@ export class PhotoLibrary {
     notSame: string[],
     limit = SAME_PICTURE,
   ): boolean {
+    return this.comparable(a, b, notSame) && hamming(a.phash as string, b.phash as string) <= limit;
+  }
+
+  /** Two single photos with hashes that may be copies, unless the user said they aren't. */
+  private comparable(a: GalleryItem, b: GalleryItem, notSame: string[]): boolean {
     if (a.path === b.path || a.pair || b.pair || !a.phash || !b.phash) return false;
     // All zeros: an unreadable file, or a picture with no detail (all one colour).
     if (/^0+$/.test(a.phash) || /^0+$/.test(b.phash)) return false;
     if (notSame.includes(b.sha256)) return false;
     // Already kept together as versions.
-    if (a.stack && a.stack === b.stack) return false;
-    return hamming(a.phash, b.phash) <= limit;
+    return !(a.stack && a.stack === b.stack);
+  }
+
+  /**
+   * Two single photos that may be one picture, one of them on its side (shapes swapped). Reads no
+   * file; `turnOf` then looks.
+   */
+  private mayBeTurned(a: GalleryItem, b: GalleryItem, notSame: string[]): boolean {
+    return this.comparable(a, b, notSame) && onItsSide(a, b);
+  }
+
+  /** The turn (degrees clockwise) that makes `b` look like `a`; 0 if none does. */
+  private async turnOf(a: GalleryItem, b: GalleryItem): Promise<number> {
+    for (const turn of SIDE_TURNS) {
+      const hash = await dhash(this.resolve(b.path), turn);
+      if (hash && hamming(a.phash as string, hash) <= SAME_PICTURE) return turn;
+    }
+    return 0;
+  }
+
+  /**
+   * Which of two copies, one on its side, to keep without asking: the larger, when they are the
+   * same picture only resized and the larger has the camera's details (its turn is the camera's
+   * own). Undefined: the user is asked.
+   */
+  private async turnedKeeper(a: Copy, b: Copy, turn: number): Promise<"a" | "b" | undefined> {
+    const larger = await this.larger(a, b, turn);
+    if (!larger) return undefined;
+    return (larger === "a" ? a : b).device ? larger : undefined;
   }
 
   /**
@@ -967,7 +1002,7 @@ export class PhotoLibrary {
           hamming(item.phash as string, y.phash as string),
       );
     const other = others[0];
-    if (!other) return undefined;
+    if (!other) return this.compareTurned(item, path, record);
     const mine = await this.copyOf(item, record);
     const theirs = await this.copyOf(other);
     if (!sameShape(mine, theirs)) return undefined;
@@ -1007,6 +1042,44 @@ export class PhotoLibrary {
       b: path,
       suggest: "unsure",
     });
+    return undefined;
+  }
+
+  /**
+   * After a new single photo is placed, when no copy looks like it: is one here on its side? The
+   * larger copy stays when that is clear (see `turnedKeeper`); else the user is asked.
+   */
+  private async compareTurned(
+    item: GalleryItem,
+    path: string,
+    record: PhotoRecord,
+  ): Promise<IngestResult | undefined> {
+    for (const other of this.index.near(item.sortMs, PhotoLibrary.COPY_WINDOW_MS)) {
+      if (!this.mayBeTurned(item, other, record.notSame ?? [])) continue;
+      const turn = await this.turnOf(item, other);
+      if (!turn) continue;
+      const mine = await this.copyOf(item, record);
+      const theirs = await this.copyOf(other);
+      const keeper = await this.turnedKeeper(mine, theirs, turn);
+      if (keeper === "a") {
+        await this.supersede(other.path, path);
+        return { ...result("added", path, await this.readSidecar(path)), status: "replaced" };
+      }
+      if (keeper === "b") {
+        await this.supersede(path, other.path);
+        return {
+          ...result("duplicate", other.path, await this.readSidecar(other.path)),
+          status: "worse",
+        };
+      }
+      this.index.putQuestion({
+        key: questionKey(other.sha256, item.sha256),
+        a: other.path,
+        b: path,
+        suggest: better(theirs, mine),
+      });
+      return undefined;
+    }
     return undefined;
   }
 
@@ -1229,12 +1302,34 @@ export class PhotoLibrary {
       for (let j = i + 1; j < items.length; j++) {
         const b = items[j] as GalleryItem;
         if (b.sortMs - a.sortMs > PhotoLibrary.COPY_WINDOW_MS) break;
-        if (!this.looksSame(a, b, [], TONED_PICTURE)) continue;
+        const alike = this.looksSame(a, b, [], TONED_PICTURE);
+        if (!alike && !this.mayBeTurned(a, b, [])) continue;
         if (!this.index.item(b.path)) continue;
         if (record === null) record = await this.readSidecar(a.path).catch(() => undefined);
         if (!record || record.notSame?.includes(b.sha256)) continue;
         const ca = await this.copyOf(a, record);
         const cb = await this.copyOf(b);
+        // One on its side: the larger stays when that is clear, else the user is asked.
+        if (!alike) {
+          const turn = await this.turnOf(a, b);
+          if (!turn) continue;
+          const keeper = await this.turnedKeeper(ca, cb, turn);
+          if (keeper) {
+            const [keep, drop] = keeper === "a" ? [a, b] : [b, a];
+            await this.supersede(drop.path, keep.path);
+            this.index.dropQuestion(questionKey(a.sha256, b.sha256));
+            if (drop === a) break;
+            continue;
+          }
+          this.index.putQuestion({
+            key: questionKey(a.sha256, b.sha256),
+            a: a.path,
+            b: b.path,
+            suggest: better(ca, cb),
+          });
+          asked++;
+          continue;
+        }
         if (!sameShape(ca, cb)) continue;
         const relation = await this.relation(a, b, record);
         if (!relation) continue;

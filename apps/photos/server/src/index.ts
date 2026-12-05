@@ -33,8 +33,10 @@ export {
   dhash,
   hamming,
   isMono,
+  onItsSide,
   onlyResized,
   SAME_PICTURE,
+  SIDE_TURNS,
   sameShape,
 } from "./similar.ts";
 export { ASK, isPhone, META_TAGS, metaTags, SURE } from "./tags.ts";

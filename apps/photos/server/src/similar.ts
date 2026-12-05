@@ -4,11 +4,15 @@
 import sharp from "sharp";
 import { normalizedExtension } from "./template.ts";
 
-/** 64-bit difference hash of an image file or buffer, as 16 hex digits; undefined if unreadable. */
-export async function dhash(input: string | Buffer): Promise<string | undefined> {
+/**
+ * 64-bit difference hash of an image file or buffer, as 16 hex digits; undefined if unreadable.
+ * The picture as shown (its orientation applied), then turned `turn` degrees clockwise.
+ */
+export async function dhash(input: string | Buffer, turn = 0): Promise<string | undefined> {
   try {
     const { data } = await sharp(input, { failOn: "none" })
-      .rotate()
+      .autoOrient()
+      .rotate(turn)
       .greyscale()
       .resize(9, 8, { fit: "fill" })
       .raw()
@@ -92,11 +96,28 @@ export interface Copy {
   device?: string;
 }
 
+/** Pixel size as shown. */
+type Shape = Pick<Copy, "width" | "height">;
+
 /** True if both have about the same shape (a crop or a rotation is another picture). */
-export function sameShape(a: Copy, b: Copy): boolean {
+export function sameShape(a: Shape, b: Shape): boolean {
   if (!a.width || !a.height || !b.width || !b.height) return true;
   return Math.abs(a.width / a.height - b.width / b.height) < 0.03;
 }
+
+/**
+ * True if one has the other's shape on its side: width and height swapped, as when one copy lost
+ * its orientation (Google Photos gives a photo back with the turn in its pixels or without it).
+ * A square can't tell.
+ */
+export function onItsSide(a: Shape, b: Shape): boolean {
+  if (!a.width || !a.height || !b.width || !b.height) return false;
+  if (sameShape(a, b)) return false;
+  return Math.abs(a.width / a.height - b.height / b.width) < 0.03;
+}
+
+/** The turns, in degrees clockwise, that put a picture on its side. */
+export const SIDE_TURNS = [90, 270] as const;
 
 /** Side of the square both pictures are brought to for `onlyResized`. */
 const RESIZED_SIDE = 64;
@@ -107,24 +128,26 @@ export const RESIZED_DIFFERENCE = 3;
 /**
  * True if two copies are the same picture at different sizes: more than 2 % apart in pixels,
  * and brought to one small size, all but the same everywhere (a burst differs where something
- * moved). The larger one is then the better copy.
+ * moved). The larger one is then the better copy. `turn` turns `b` first (degrees clockwise).
  */
 export async function onlyResized(
   a: Copy & { file: string },
   b: Copy & { file: string },
+  turn = 0,
 ): Promise<boolean> {
   const pa = (a.width ?? 0) * (a.height ?? 0);
   const pb = (b.width ?? 0) * (b.height ?? 0);
   if (!pa || !pb || Math.abs(pa - pb) / Math.max(pa, pb) <= 0.02) return false;
-  const small = (file: string) =>
+  const small = (file: string, by = 0) =>
     sharp(file, { failOn: "none" })
-      .rotate()
+      .autoOrient()
+      .rotate(by)
       .greyscale()
       .resize(RESIZED_SIDE, RESIZED_SIDE, { fit: "fill" })
       .raw()
       .toBuffer()
       .catch(() => undefined);
-  const [da, db] = [await small(a.file), await small(b.file)];
+  const [da, db] = [await small(a.file), await small(b.file, turn)];
   if (!da || !db || da.length !== db.length) return false;
   let sum = 0;
   for (let i = 0; i < da.length; i++) sum += Math.abs((da[i] as number) - (db[i] as number));

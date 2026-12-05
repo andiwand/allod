@@ -15,6 +15,7 @@ import {
   isMono,
   isPhone,
   metaTags,
+  onItsSide,
   onlyResized,
   PhotoLibrary,
   parseXmp,
@@ -57,6 +58,16 @@ beforeAll(async () => {
   });
   images.saver = await picture(800, 600, 70, { ...date, Make: "Apple", Model: "iPhone 15 Pro" });
   images.twin = await picture(1600, 1200, 90, date);
+  // The camera's file on its side, turned by its orientation (shown 1200×1600), as Canon writes it;
+  // `saver` is then Google's copy of it with the turn lost.
+  images.sideways = await picture(1600, 1200, 92, {
+    ...date,
+    Make: "Canon",
+    Model: "Canon EOS 500D",
+    Orientation: "Rotate 90 CW",
+  });
+  // Another picture of the same moment, upright: the same scene drawn tall.
+  images.tall = await picture(600, 800, 70, date);
   // A bit smaller: not 40 % fewer pixels, so not clearly worse by size alone.
   images.smaller = await picture(1400, 1050, 90, date);
   // The same picture in black and white, as an app's filter makes it (details kept).
@@ -354,6 +365,70 @@ describe("the same picture twice", () => {
     const [q] = questions;
     await library.answerDuplicate(q?.key as string, "a");
     expect(library.items({}).map((i) => i.path)).toEqual([q?.a]);
+  });
+});
+
+describe("the same picture on its side", () => {
+  it("knows a shape on its side", () => {
+    expect(onItsSide({ width: 1200, height: 1600 }, { width: 800, height: 600 })).toBe(true);
+    expect(onItsSide({ width: 1600, height: 1200 }, { width: 800, height: 600 })).toBe(false);
+    expect(onItsSide({ width: 1000, height: 1000 }, { width: 500, height: 500 })).toBe(false);
+    expect(onItsSide({ width: 1200, height: 1600 }, {})).toBe(false);
+  });
+
+  it("puts the camera's original in the place of Google's copy that lost its turn", async () => {
+    const first = await add("saver", "google-takeout", "Italy");
+    const second = await add("sideways", "files");
+    expect(second?.status).toBe("replaced");
+    expect(library.items().map((i) => i.path)).toEqual([second?.path]);
+    const kept = await read(second?.path as string);
+    expect(kept.albums).toEqual(["Italy"]);
+    expect([kept.width, kept.height]).toEqual([1200, 1600]);
+    expect((await deleted()).at(-1)?.supersededBy).toBe(kept.sha256);
+    expect(library.item(first?.path as string)).toBeUndefined();
+    expect(library.questions().duplicates).toEqual([]);
+  });
+
+  it("keeps the original when Google's copy comes later", async () => {
+    const first = await add("sideways", "files");
+    const second = await add("saver", "google-takeout", "Italy");
+    expect(second).toMatchObject({ status: "worse", path: first?.path });
+    expect(library.items()).toHaveLength(1);
+    expect((await read(first?.path as string)).albums).toEqual(["Italy"]);
+  });
+
+  it("folds such copies that came in before, when it looks for copies", async () => {
+    const first = await add("sideways", "files");
+    const path = first?.path as string;
+    // As an older import left it: Google's copy beside it, with its own sidecar.
+    const copy = path.replace(/\.jpg$/, "_2.jpg");
+    await writeFile(join(root, copy), images.saver as Buffer);
+    const { createHash } = await import("node:crypto");
+    const record = await read(path);
+    record.sha256 = createHash("sha256")
+      .update(images.saver as Buffer)
+      .digest("hex");
+    record.width = 800;
+    record.height = 600;
+    record.phash = (await dhash(images.saver as Buffer)) as string;
+    delete record.device;
+    record.provenance = [{ source: "google-takeout", at: "2099-01-01T00:00:00Z" }];
+    record.albums = ["Trip"];
+    const { formatXmp } = await import("../src/index.ts");
+    await writeFile(join(root, `${copy}.xmp`), formatXmp(record));
+    await library.rebuildIndex();
+    expect(library.items().map((i) => i.path)).toEqual([path]);
+    expect(library.questions().duplicates).toEqual([]);
+    expect((await read(path)).albums).toContain("Trip");
+    expect((await deleted()).at(-1)).toMatchObject({ sha256: record.sha256 });
+  });
+
+  it("leaves another picture of the same moment alone, though its shape is turned", async () => {
+    await add("original", "phone");
+    const second = await add("tall", "files");
+    expect(second?.status).toBe("added");
+    expect(library.items()).toHaveLength(2);
+    expect(library.questions().duplicates).toEqual([]);
   });
 });
 
