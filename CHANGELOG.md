@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.21.1 — 2026-12-05
 
 - **Search reads documents beside the server, not in its way.** The text of documents for search
