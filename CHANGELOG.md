@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.21.0 — 2026-12-05
 
 - **A home page.** Allod now opens on Home, not on Photos: one large search across the apps, and
