@@ -26,7 +26,7 @@ afterAll(async () => {
 const text = (id: string, time: string, extra: Partial<IncomingMessage> = {}): IncomingMessage => ({
   id,
   time,
-  sender: "Mara",
+  sender: "Marabel",
   text: `secret ${id}`,
   ...extra,
 });
@@ -50,7 +50,7 @@ describe("an archive that encrypts", () => {
         service: "whatsapp",
         title: "Mara Lighthouse",
         kind: "direct",
-        participants: ["Mara", "Me"],
+        participants: ["Marabel", "Me"],
       },
       [
         text("a", "2024-05-01T10:00:00Z", {
@@ -73,15 +73,24 @@ describe("an archive that encrypts", () => {
     );
     // A new chat comes in encrypted.
     await lib.importChat(
-      { service: "telegram", title: "Ben Night", kind: "direct" },
-      [text("c", "2024-05-03T10:00:00Z", { sender: "Ben" })],
+      { service: "telegram", title: "Benedikt Night", kind: "direct" },
+      [text("c", "2024-05-03T10:00:00Z", { sender: "Benedikt" })],
       "test",
     );
     expect(await lib.sealedCount()).toEqual({ encrypted: 2, plain: 0 });
 
-    // Nothing readable on disk: not names, texts, media or the conversation's title.
+    // Nothing readable on disk: not names, texts, media or the conversation's title. The words
+    // are long: encrypted files hold base64, where a short one ("Ben") turns up by chance.
     const disk = await everything(root);
-    for (const word of ["Mara", "Lighthouse", "secret", "PHOTO-BYTES", "IMG-1", "Ben", "keeper"])
+    for (const word of [
+      "Marabel",
+      "Lighthouse",
+      "secret",
+      "PHOTO-BYTES",
+      "IMG-1",
+      "Benedikt",
+      "keeper",
+    ])
       expect(disk.includes(word), word).toBe(false);
 
     // Locked: there, and how many, nothing else.
@@ -103,7 +112,7 @@ describe("an archive that encrypts", () => {
       kind: "direct",
       count: 2,
       encrypted: true,
-      participants: ["Mara", "Me"],
+      participants: ["Marabel", "Me"],
     });
     const msgs = await lib.chatMessages(mara, identity);
     expect(msgs.map((x) => x.text)).toEqual(["secret a", "secret b"]);
