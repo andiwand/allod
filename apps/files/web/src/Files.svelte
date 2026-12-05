@@ -335,6 +335,9 @@ function shut() {
   navigate(at(path));
 }
 
+/** The name being opened (an encrypted file may wait for its key): not opened twice. */
+let showing = "";
+
 // What the address names is shown, once the folder is listed; nothing named, nothing shown.
 $effect(() => {
   const name = shownName;
@@ -348,13 +351,15 @@ $effect(() => {
       if (preview) closePreview();
       return;
     }
-    if (!list || (reading ?? preview)?.name === name) return;
+    if (!list || showing === name || (reading ?? preview)?.name === name) return;
     const e = list.find((x) => x.name === name && !x.dir);
     if (!e) return;
     reading = undefined;
     if (preview) closePreview();
     // A file that only downloads (encrypted, of no kind shown here) leaves the address as it was.
-    show(e).then(() => {
+    showing = name;
+    show(e).finally(() => {
+      showing = "";
       if (!reading && !preview && shownName === name) navigate(at(path), true);
     });
   });
@@ -1121,7 +1126,7 @@ const daysLeft = (i: BinItem, days: number) =>
 
 {#if reading}
   {@const doc = reading}
-  <DocumentView name={label(doc)} page={docPage(doc)} download={doc.encrypted ? `${fileUrl(doc)}&decrypt=1&download=1` : fileUrl(doc, true)} unlock={unlockDoc(doc)} edit={editable && !doc.encrypted} {...writable && (doc.encrypted || /\.pdf$/i.test(label(doc))) ? { save: saveDoc(doc) } : {}} onClose={shut} />
+  <DocumentView name={label(doc)} page={docPage(doc)} download={doc.encrypted ? `${fileUrl(doc)}&decrypt=1&download=1` : fileUrl(doc, true)} unlock={unlockDoc(doc)} edit={editable && !doc.encrypted} {...(writable && doc.encrypted) || (editable && !doc.encrypted && /\.pdf$/i.test(doc.name)) ? { save: saveDoc(doc) } : {}} onClose={shut} />
 {/if}
 
 {#if preview}

@@ -547,10 +547,27 @@ function onKey(e: KeyboardEvent) {
   }
 }
 
+/** Changes that are only here: marks on a pdf, or an encrypted document's edits. */
+const unsaved = $derived(unsavedMarks || (editing && !live && dirty));
+
+/** Leaving the page (a reload, the tab closed) asks first while something isn't saved. */
+function onBeforeUnload(e: BeforeUnloadEvent) {
+  if (unsaved) e.preventDefault();
+}
+
 onMount(() => {
   const from = document.activeElement as HTMLElement | null;
   closeButton?.focus();
   return () => {
+    // Closed another way than by Close (Back, another page): the others see at once that this
+    // one left. It outlives the page if it has to.
+    if (live)
+      fetch(`/api/live/${live.key}`, {
+        method: "POST",
+        keepalive: true,
+        headers: { "content-type": "application/json", "x-allod": "1" },
+        body: JSON.stringify({ type: "leave" }),
+      }).catch(() => {});
     disconnect();
     clearTimeout(alertTimer);
     clearTimeout(sheetsTimer);
@@ -563,7 +580,7 @@ const canMark = $derived(!!save && facts.annotatable && !marking);
 const tabs = $derived(facts.sheet && (sheets.length > 1 || (editing && facts.sheetEdits)));
 </script>
 
-<svelte:window onmessage={onMessage} onkeydown={onKey} />
+<svelte:window onmessage={onMessage} onkeydown={onKey} onbeforeunload={onBeforeUnload} />
 
 <div class="doc" role="dialog" aria-modal="true" aria-label={name}>
   <header>

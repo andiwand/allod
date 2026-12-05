@@ -100,8 +100,11 @@ function go(to: string, open = "") {
 }
 addEventListener("popstate", () => {
   const params = new URLSearchParams(location.search);
+  const was = shown;
   path = params.get("path") ?? "";
   shown = params.get("open") ?? "";
+  // A document closed by Back may have changed what is listed.
+  if (was && !shown) load();
 });
 
 const fileUrl = (p: string, dl = false) =>

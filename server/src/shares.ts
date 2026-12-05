@@ -522,17 +522,19 @@ export function shareRoutes(
   router.post("/api/public/:token/doc/save", async (req) => {
     noIndex(req);
     const body = await readJson<{ path?: string; annotations?: string }>(req, 32 * 1024 * 1024);
-    const { space, path, changed } = await writing(req, String(body.path ?? ""));
+    const { space, path, changed, owner } = await writing(req, String(body.path ?? ""));
     const annotations = String(body.annotations ?? "");
     if (!annotations) throw new HttpError(400, "no marks");
     const abs = await inFiles(() => space.file(path));
     if (!/\.pdf$/i.test(abs)) throw new HttpError(415, "only a pdf takes marks");
+    if ((await stat(abs)).size > 200 * 1024 * 1024)
+      throw new HttpError(413, "this file is too big to change here");
     try {
-      const saved = await ctx.documents.annotate(
-        new Uint8Array(await readFile(abs)),
-        basename(abs),
-        annotations,
-      );
+      const bytes = new Uint8Array(await readFile(abs));
+      const saved = await ctx.documents.annotate(bytes, basename(abs), annotations);
+      // What it grows by counts towards its owner's quota.
+      if (owner && saved.length > bytes.length)
+        await ctx.checkQuota(owner, saved.length - bytes.length);
       await inFiles(() =>
         space.write(path, Readable.from([Buffer.from(saved)]), { overwrite: true }),
       );

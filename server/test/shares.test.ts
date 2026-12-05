@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { serve } from "../src/serve.ts";
+import { pdf } from "./pdf.ts";
 
 let work: string;
 let base: string;
@@ -240,6 +241,37 @@ it("lets people change things through a link that says so, and only what is shar
   await anna("POST", `/api/files/${lib}/move`, { path: "Club", name: "Team" });
   expect((await guest("GET", `/api/public/${edit}`)).status).toBe(200);
   await anna("POST", `/api/files/${lib}/move`, { path: "Team", name: "Club" });
+});
+
+it("lets people mark up a pdf through a link that says so", async () => {
+  const anna = client();
+  await anna("POST", "/api/login", { username: "anna", password: "long enough" });
+  const lib = await filesOf(anna);
+  const root = join(work, "data", "users", "anna", "files");
+  await mkdir(join(root, "Forms"), { recursive: true });
+  await writeFile(join(root, "Forms", "form.pdf"), pdf("Sign here"));
+  await writeFile(join(root, "Forms", "note.txt"), "hi");
+  const share = async (body: object) =>
+    ((await anna("POST", "/api/shares", { libraryId: lib, ...body })).data.url as string).slice(3);
+  const look = await share({ path: "Forms" });
+  const edit = await share({ path: "Forms", role: "write" });
+  // A single pdf can be shared to mark up.
+  const one = await share({ path: "Forms/form.pdf", role: "write" });
+  const marks = JSON.stringify({ version: 1, annotations: [] });
+  const guest = client();
+  const save = (token: string, path: string, annotations = marks) =>
+    guest("POST", `/api/public/${token}/doc/save`, { path, annotations });
+  expect((await save(look, "form.pdf")).status).toBe(403);
+  expect((await save(edit, "note.txt")).status).toBe(415);
+  expect((await save(edit, "form.pdf", "")).status).toBe(400);
+  expect((await save(edit, "form.pdf", "not json")).status).toBe(400);
+  expect((await save(edit, "form.pdf")).status).toBe(200);
+  expect((await save(one, "")).status).toBe(200);
+  const page = await guest("GET", `/api/public/${one}/doc`);
+  expect(page.status).toBe(200);
+  expect((await readFile(join(root, "Forms", "form.pdf"), "latin1")).startsWith("%PDF-")).toBe(
+    true,
+  );
 });
 
 it("shares with people who have an account, in their Files", async () => {

@@ -404,8 +404,9 @@ function withBridge(
 ): string {
   const host =
     "<script>window.allodHost={post:function(m){parent.postMessage({allodDocument:true,type:'page',message:m},'*')}};</script>";
-  const head = html.indexOf("<head>");
-  const at = head < 0 ? 0 : head + "<head>".length;
+  // After `<head …>`, or else after the doctype: before it, the page would be in quirks mode.
+  const head = /<head\b[^>]*>/i.exec(html) ?? /<!doctype[^>]*>/i.exec(html);
+  const at = head ? head.index + head[0].length : 0;
   html = html.slice(0, at) + host + html.slice(at);
   const page = { cut: false, annotatable: false, sheets: [], live: null, ...facts };
   const script = `<script>window.allodPage=${JSON.stringify(page).replace(/</g, "\\u003c")};${BRIDGE}</script>`;

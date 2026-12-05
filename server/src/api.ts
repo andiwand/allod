@@ -1134,7 +1134,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
    * changed while the server holds the session's key, and written encrypted again.
    */
   router.post("/api/files/:id/doc/save", async (req) => {
-    const { space, changed } = await place(req);
+    const { space, changed, owner } = await place(req);
     if (!space.writable) throw new HttpError(403, "you can only look at this folder");
     const body = await readJson<{ path?: string; operations?: string; annotations?: string }>(
       req,
@@ -1149,6 +1149,9 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const sealed = encryptedNameOf(basename(abs)) ? await sealedFile(req, space, abs) : undefined;
     const name = sealed?.details.name ?? basename(abs);
     if (!isDocument(name)) throw new HttpError(415, "not a document");
+    // Changed in memory, as it is shown: a huge file isn't.
+    if (!sealed && (await stat(abs)).size > 200 * 1024 * 1024)
+      throw new HttpError(413, "this file is too big to change here");
     const bytes = sealed
       ? await decryptToMemory(abs, sealed.identity, 200 * 1024 * 1024)
       : new Uint8Array(await readFile(abs));
@@ -1161,6 +1164,9 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       if (error instanceof DocumentError) throw new HttpError(400, error.message);
       throw error;
     }
+    // What it grows by counts towards its owner's quota.
+    if (owner && saved.length > bytes.length)
+      await ctx.checkQuota(owner, saved.length - bytes.length);
     if (sealed) {
       const line = await space.encryptedAt(abs);
       const recipients = (await readRecipients(space.root)).map((r) => r.recipient);
