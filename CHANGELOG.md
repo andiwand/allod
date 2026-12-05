@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.20.0 — 2026-12-05
 
 - **A new document viewer.** Documents open in a lighter frame in Allod's own colours, with
   zoom, page-by-page text documents, sheet tabs, and a search that counts its matches.
