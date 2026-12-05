@@ -1,11 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.21.1 — 2026-12-05
 
 - **Search reads documents beside the server, not in its way.** The text of documents for search
   is read in a thread of its own, one at a time, none for longer than a minute. Before, the
   first reading of a big folder held up every page (Photos waited minutes after the home page
   started it). The home page no longer waits for a folder read for the first time.
+- **Photos: a faster index rebuild.** Sidecars are read 32 at a time, not one after another: on
+  spinning disks each read waited for the disk.
 
 ## 0.21.0 — 2026-12-05
 
