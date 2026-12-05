@@ -24,6 +24,7 @@ import Account from "./Account.svelte";
 import Libraries from "./admin/Libraries.svelte";
 import Server from "./admin/Server.svelte";
 import Users from "./admin/Users.svelte";
+import Home from "./Home.svelte";
 import Import from "./Import.svelte";
 import { route } from "./router.svelte.ts";
 import Search from "./Search.svelte";
@@ -81,7 +82,7 @@ const notesLibs = $derived(libraries.filter((l) => l.app === "notes"));
 const calendarLibs = $derived(libraries.filter((l) => l.app === "calendar"));
 const contactLibs = $derived(libraries.filter((l) => l.app === "contacts"));
 const parts = $derived(route.parts);
-const section = $derived(parts[0] ?? "photos");
+const section = $derived(parts[0] ?? "home");
 
 function pick(list: Library[], id: string | undefined): Library | undefined {
   return list.find((l) => String(l.id) === id) ?? list[0];
@@ -115,7 +116,7 @@ $effect(() => {
     search: "Search",
     admin: "Admin",
   };
-  document.title = `${titles[section] ?? "Allod"} · Allod`;
+  document.title = titles[section] ? `${titles[section]} · Allod` : "Allod";
 });
 </script>
 
@@ -135,12 +136,12 @@ $effect(() => {
 {:else}
   <div class="shell">
     <aside class="side">
-      <a class="brand" href="/photos" onclick={(e) => { e.preventDefault(); route.go("/photos"); }}>
+      <a class="brand" href="/" onclick={(e) => { e.preventDefault(); route.go("/"); }}>
         <img src="/brand/allod.svg" alt="" width="30" height="30" /><span>allod</span>
       </a>
       <nav aria-label="Apps">
-        <a href="/search" class:active={section === "search"} onclick={(e) => { e.preventDefault(); route.go("/search"); }}>
-          <span class="ico"><Icon name="search" /></span> Search
+        <a href="/" class:active={section === "home" || section === "search"} onclick={(e) => { e.preventDefault(); route.go("/"); }}>
+          <span class="ico"><Icon name="home" /></span> Home
         </a>
         {#each nav as item (item.id)}
           <a
@@ -228,6 +229,8 @@ $effect(() => {
         {#if lib}<Contacts library={lib} />{:else}<p class="none">You have no address book.</p>{/if}
       {:else if section === "files"}
         <Files placeId={parts[1]} path={parts.slice(2).join("/")} opened={route.params.get("open") ?? undefined} navigate={route.go} />
+      {:else if section === "home"}
+        <Home name={user.displayName.split(" ")[0]} navigate={route.go} />
       {:else if section === "search"}
         <Search q={route.params.get("q") ?? ""} navigate={route.go} />
       {:else if section === "import"}
@@ -257,8 +260,8 @@ $effect(() => {
           <img src={item.mark} alt="" width="24" height="24" /><span>{item.label}</span>
         </a>
       {/each}
-      <a href="/search" class:active={section === "search"} onclick={(e) => { e.preventDefault(); route.go("/search"); }}>
-        <Icon name="search" size={24} /><span>Search</span>
+      <a href="/" class:active={section === "home" || section === "search"} onclick={(e) => { e.preventDefault(); route.go("/"); }}>
+        <Icon name="home" size={24} /><span>Home</span>
       </a>
       <button class:active={account} onclick={() => (account = true)}>
         <span class="you">

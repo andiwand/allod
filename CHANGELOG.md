@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A home page.** Allod now opens on Home, not on Photos: one large search across the apps, and
+  below it the latest photos, the files changed lately and the notes written in last. Home takes
+  Search's place in the side bar (results still open on their own page). `GET /api/recent`
+  gives what it shows.
+- **Photos: a level header.** The search, the buttons and the tabs sit on the title's line, the
+  search box as tall as the tabs; the count and notes run below.
+
 - **Photos: copies on their side.** A camera often stores a photo on its side with a note to turn
   it; Google Photos gives such a photo back with the note lost. Allod now knows the two as the
   same picture: the camera's larger original stays and gets what the other knew, without

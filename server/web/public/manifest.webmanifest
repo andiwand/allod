@@ -3,7 +3,7 @@
   "short_name": "Allod",
   "description": "Your photos, messages and files, owned outright.",
   "id": "/",
-  "start_url": "/photos",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#F4EEE3",

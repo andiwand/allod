@@ -128,6 +128,22 @@ export class FileIndex {
   }
 
   /** Files and folders whose name or text has all the words; best first. */
+  /** The files changed last (not folders), newest first. */
+  recent(limit = 10): FileHit[] {
+    const rows = this.db
+      .prepare(
+        "SELECT path, name, size, mtime FROM files WHERE dir = 0 ORDER BY mtime DESC LIMIT ?",
+      )
+      .all(limit) as { path: string; name: string; size: number; mtime: number }[];
+    return rows.map((r) => ({
+      path: r.path,
+      name: r.name,
+      dir: false,
+      size: r.size,
+      modified: new Date(r.mtime).toISOString(),
+    }));
+  }
+
   search(q: string, limit = 50): FileHit[] {
     const query = ftsQuery(q);
     if (!query) return [];

@@ -222,6 +222,59 @@ export async function searchAll(
   return out;
 }
 
+export interface RecentResults {
+  photos: Group<GalleryItem>[];
+  files: (Group<FileHit> & { reading: boolean })[];
+  notes: Group<unknown>[];
+}
+
+/**
+ * What is new, for the home page: the newest photos of each library, the files changed last in
+ * each place, the notes written in last. An app that fails is left out.
+ */
+export async function recentAll(ctx: Context, user: User): Promise<RecentResults> {
+  const out: RecentResults = { photos: [], files: [], notes: [] };
+  const tasks: Promise<void>[] = [];
+  const libs = ctx.state.librariesFor(user.id);
+  for (const lib of libs) {
+    const library = { id: lib.id, name: lib.name };
+    if (lib.app === "photos") {
+      tasks.push(
+        (async () => {
+          const photos = await ctx.photoLibrary(lib);
+          const hits = photos.items({ area: "library", primaryOnly: true, limit: 16 });
+          if (hits.length) out.photos.push({ library, hits });
+        })(),
+      );
+    } else if (lib.app === "files") {
+      tasks.push(
+        (async () => {
+          const { index, reading } = await freshIndex(ctx, lib);
+          const hits = index.recent(8);
+          if (hits.length || reading) out.files.push({ library, hits, reading });
+        })(),
+      );
+    } else if (lib.app === "notes") {
+      tasks.push(
+        (async () => {
+          const notes = await ctx.notesLibrary(lib).list();
+          const hits = notes
+            .sort((a, b) => b.updated.localeCompare(a.updated))
+            .slice(0, 6)
+            .map(({ path, title, snippet, updated }) => ({ path, title, snippet, updated }));
+          if (hits.length) out.notes.push({ library, hits });
+        })(),
+      );
+    }
+  }
+  await Promise.all(tasks.map((t) => t.catch(() => {})));
+  // Each app's libraries in the usual order (one's own first), whichever answered first.
+  const rank = new Map(libs.map((l, i) => [l.id, i]));
+  for (const list of [out.photos, out.files, out.notes])
+    list.sort((a, b) => (rank.get(a.library.id) ?? 0) - (rank.get(b.library.id) ?? 0));
+  return out;
+}
+
 export function searchRoutes(
   router: Router,
   ctx: Context,
@@ -244,4 +297,6 @@ export function searchRoutes(
     const user = userOf(req);
     return searchAll(ctx, user, q, ctx.keys.sessionIdentity(user, sessionOf(req)));
   });
+
+  router.get("/api/recent", (req) => recentAll(ctx, userOf(req)));
 }

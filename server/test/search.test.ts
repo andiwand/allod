@@ -170,3 +170,16 @@ it("writes marks made in a pdf's page into it", async () => {
   });
   expect(broken.status).toBe(400);
 });
+
+it("shows what is new for the home page: files changed last, notes written in last", async () => {
+  const me = (await call("GET", "/api/me")).data;
+  const files = me.libraries.find((l: { app: string }) => l.app === "files").id;
+  const notes = me.libraries.find((l: { app: string }) => l.app === "notes").id;
+  const id = await upload("latest.txt", new TextEncoder().encode("Newest of all"));
+  await call("POST", `/api/files/${files}/upload`, { path: "", uploads: [id] });
+  await call("POST", `/api/notes/${notes}/note`, { title: "Shopping", body: "Milk" });
+  const r = (await call("GET", "/api/recent")).data;
+  expect(r.files[0].library.id).toBe(files);
+  expect(r.files[0].hits[0]).toMatchObject({ name: "latest.txt", dir: false });
+  expect(r.notes[0].hits.map((n: { title: string }) => n.title)).toEqual(["Shopping"]);
+});

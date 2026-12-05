@@ -913,13 +913,12 @@ let linkingAlbum = $state(false);
   }
   .search .input {
     width: 100%;
+    /* As tall as the tabs beside it. */
+    height: 38px;
     padding-left: 36px;
   }
   .inplace code {
     font-size: 12px;
-  }
-  .titles {
-    min-width: 0;
   }
   .subtitle .btn {
     margin-left: 6px;
@@ -970,16 +969,41 @@ let linkingAlbum = $state(false);
   .page {
     padding: 0 clamp(16px, 3vw, 36px) 40px;
   }
+  /* The search, buttons and tabs sit on the title's line; what the subtitle says runs below. */
   .head {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 16px;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "back back" "title controls" "sub sub";
+    align-items: center;
+    column-gap: 16px;
     padding: 28px 0 14px;
   }
+  .titles {
+    display: contents;
+  }
   .back {
+    grid-area: back;
+    justify-self: start;
     margin: 0 0 8px -10px;
+  }
+  .head .title,
+  .rename {
+    grid-area: title;
+  }
+  .head .subtitle {
+    grid-area: sub;
+  }
+  .controls {
+    grid-area: controls;
+  }
+  @media (max-width: 1280px) {
+    .head {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: "back" "title" "sub" "controls";
+    }
+    .controls {
+      margin-top: 12px;
+    }
   }
   .controls {
     display: flex;
