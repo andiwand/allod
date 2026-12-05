@@ -32,7 +32,7 @@ import { pipeline } from "node:stream/promises";
 import { DateTime } from "luxon";
 import { parse as parseToml, stringify } from "smol-toml";
 import { type LibraryConfig, loadOrCreateConfig, saveConfig } from "./config.ts";
-import { isoWithOffset, type ResolvedTime, resolveCaptureTime } from "./dates.ts";
+import { isoWithOffset, nameOverFileDate, type ResolvedTime, resolveCaptureTime } from "./dates.ts";
 import { ENCRYPTED_DIR, EncryptedPhotos, encryptsEverything, mediaTypeOf } from "./encrypted.ts";
 import { folderAlbum, JUNK } from "./folders.ts";
 import {
@@ -60,6 +60,8 @@ import { metaTags, SURE } from "./tags.ts";
 import { normalizedExtension, renderTemplate, safeSegment, stem, usesTaken } from "./template.ts";
 import type {
   AlbumRef,
+  DateConfidence,
+  DateSource,
   IngestResult,
   ItemGroup,
   ItemMember,
@@ -860,13 +862,23 @@ export class PhotoLibrary {
     return moved;
   }
 
-  /** One group (a photo and its pair): the new time in the sidecars, then the new place. */
-  private async redate(group: GalleryItem[], taken: DateTime): Promise<string[]> {
+  /**
+   * One group (a photo and its pair): the new time in the sidecars, then the new place. The
+   * user's date, unless Allod found a better one itself.
+   */
+  private async redate(
+    group: GalleryItem[],
+    taken: DateTime,
+    how: { source: DateSource; confidence: DateConfidence } = {
+      source: "user",
+      confidence: "user",
+    },
+  ): Promise<string[]> {
     const records = await Promise.all(group.map((m) => this.readSidecar(m.path)));
     for (const record of records) {
       record.taken = isoWithOffset(taken);
-      record.dateConfidence = "user";
-      record.dateSource = "user";
+      record.dateConfidence = how.confidence;
+      record.dateSource = how.source;
     }
     const primary = group[0] as GalleryItem;
     const first = records[0] as PhotoRecord;
@@ -1983,9 +1995,23 @@ export class PhotoLibrary {
     );
   }
 
+  /**
+   * A photo dated by its file whose name says otherwise (see nameOverFileDate): the time in the
+   * name, else undefined. For photos dated before Allod knew to check.
+   */
+  private nameDate(record: PhotoRecord): DateTime | undefined {
+    if (record.dateSource !== "exif" && record.dateSource !== "quicktime") return undefined;
+    if (!record.taken || record.role !== "original") return undefined;
+    const taken = DateTime.fromISO(record.taken, { setZone: true });
+    if (!taken.isValid) return undefined;
+    return nameOverFileDate(taken, record.originalName, this.config.layout.defaultTimezone);
+  }
+
   /** Builds the index again from the sidecars in library/ and received/. */
   async rebuildIndex(): Promise<number> {
     let count = 0;
+    // Photos whose date their name shows wrong: dated again once the index is whole.
+    const misdated: string[] = [];
     await this.index.refill(async () => {
       const tops: [string, string][] = [
         [join(this.root, LIBRARY_DIR), join(this.root, LIBRARY_DIR)],
@@ -2024,12 +2050,32 @@ export class PhotoLibrary {
           if (this.withMetaTags(relPath, record)) await this.writeSidecar(relPath, record);
           this.index.put(record.sha256, relPath);
           this.index.putItem(relPath, record);
+          if (this.nameDate(record)) misdated.push(relPath);
           count++;
         }
       }
     });
+    await this.redateByName(misdated);
     await this.scanCopies();
     return count;
+  }
+
+  /** Gives photos (and their pairs) the time in their names; they move where it puts them. */
+  private async redateByName(paths: string[]): Promise<void> {
+    const done = new Set<string>();
+    for (const path of paths) {
+      const item = this.index.item(path);
+      if (!item || done.has(item.path)) continue;
+      const group = [item, ...this.index.pairOf(item)];
+      for (const member of group) done.add(member.path);
+      const taken = this.nameDate(await this.readSidecar(item.path));
+      if (!taken) continue;
+      try {
+        await this.redate(group, taken, { source: "filename", confidence: "medium" });
+      } catch (error) {
+        this.onWarning({ message: `not dated again: ${(error as Error).message}`, path });
+      }
+    }
   }
 }
 

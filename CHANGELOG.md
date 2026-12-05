@@ -7,6 +7,11 @@
   same picture: the camera's larger original stays and gets what the other knew, without
   asking; where it can't tell which to keep, "Needs you" asks. Copies found in the library from
   before are folded the next time Allod looks for copies.
+- **Photos: a wrong camera date gives way to the name.** Some phones write one fixed date into
+  every photo (the Acer Liquid: 8 December 2002) while naming the file by the right time, as in
+  `IMG_20120625_131226.jpg`. When the two are more than 30 hours apart, Allod now takes the time
+  in the name. Photos already in the library are dated again once, when Allod next starts, and
+  move to their right place in the timeline.
 - **Photos: a year in the timeline goes both ways.** After a click on a year, scrolling up
   brings the newer photos back above it, not only the older ones below.
 

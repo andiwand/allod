@@ -106,6 +106,11 @@ Rules:
 - **Upload time is not capture time.** Takeout's `photoTakenTime` equals `creationTime`, the
   upload, when Google knew nothing better. If the two are within a minute of each other and the
   file has no EXIF date, the time counts as `none`.
+- **A name can overrule the file.** When the original name has a date and time (row 4) and the
+  file's own date (rows 1 and 2) is more than 30 hours from it, more than time zones explain,
+  the file's date is wrong (some phones write one fixed date into every photo, the Acer Liquid
+  2002-12-08 12:00): the name's time is used, with confidence `medium`. Photos dated before this
+  rule are dated again when the index is rebuilt, and move where their new date puts them.
 - **Clusters are suspicious.** If many files from one intake without a date in the file get the
   same time to the minute, they get `none` too, whatever the source claims.
 - Times without an offset are read in `default_timezone`.

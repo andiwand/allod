@@ -66,8 +66,12 @@ export interface ItemQuery {
   limit?: number;
 }
 
-/** Bump when the tables change: the index is then dropped and rebuilt from the sidecars. */
-const SCHEMA_VERSION = 5;
+/**
+ * Bump when the tables change: the index is then dropped and rebuilt from the sidecars. Also
+ * bumped to run what a rebuild does once more (6: photos dated by a wrong EXIF date move to the
+ * date in their names).
+ */
+const SCHEMA_VERSION = 6;
 
 /** Which file of a pair the gallery shows: the lowest rank in the pair. */
 const RANK: Record<Role, number> = { original: 0, edited: 1, raw: 2, "live-video": 3 };

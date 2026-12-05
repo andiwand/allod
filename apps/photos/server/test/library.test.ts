@@ -215,4 +215,39 @@ describe("the library", () => {
     expect(library.items().map((i) => i.path)).toEqual([`${DIR}/2024-05-01_143012.jpg`]);
     expect(library.stats()).toEqual({ files: 1, areas: { library: 1 } });
   });
+
+  it("dates photos again by their names when their EXIF date is far off", async () => {
+    // As an earlier Allod left a photo whose camera wrote one fixed date into its EXIF.
+    const [r] = await library.ingest(
+      {
+        members: [
+          await member("IMG_20120625_131226.jpg", "a"),
+          await member("IMG_20120625_131226.mov", "av", "live-video"),
+        ],
+      },
+      "test",
+    );
+    const old = r?.path as string;
+    for (const path of [old, old.replace(/\.jpg$/, ".mov")]) {
+      const record = await sidecar(path);
+      record.taken = "2002-12-08T12:00:00+01:00";
+      record.dateSource = "exif";
+      record.dateConfidence = "high";
+      await writeFile(join(root, `${path}.xmp`), formatXmp(record));
+    }
+    await library.rebuildIndex();
+    expect(library.items().map((i) => i.path)).toEqual([
+      "library/2012/2012-06/2012-06-25_131226.mov",
+      "library/2012/2012-06/2012-06-25_131226.jpg",
+    ]);
+    expect(await sidecar("library/2012/2012-06/2012-06-25_131226.jpg")).toMatchObject({
+      taken: "2012-06-25T13:12:26+02:00",
+      dateSource: "filename",
+      dateConfidence: "medium",
+    });
+    expect(await sidecar("library/2012/2012-06/2012-06-25_131226.mov")).toMatchObject({
+      taken: "2012-06-25T13:12:26+02:00",
+      pair: "2012-06-25_131226",
+    });
+  });
 });

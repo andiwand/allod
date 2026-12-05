@@ -138,6 +138,28 @@ export function dateFromName(name: string, zone: string): NameDate | undefined {
   return undefined;
 }
 
+/**
+ * Further apart than time zones explain: a file's own date this far from the date and time in
+ * its name is wrong (some phones, like the Acer Liquid, write one fixed date into every photo).
+ */
+const NAME_DISAGREES_MS = 30 * 3600_000;
+
+/**
+ * The time in a file's original name, when the name has a date and time and the date the file
+ * gives is too far from it to be right; else undefined.
+ */
+export function nameOverFileDate(
+  fileTime: DateTime,
+  originalName: string,
+  defaultZone: string,
+  now: DateTime = DateTime.now(),
+): DateTime | undefined {
+  const fromName = dateFromName(originalName, defaultZone);
+  if (!fromName?.hasTime || !plausible(fromName.time, now)) return undefined;
+  const apart = Math.abs(fromName.time.toMillis() - fileTime.toMillis());
+  return apart > NAME_DISAGREES_MS ? fromName.time : undefined;
+}
+
 export interface ResolveInput {
   file: FileTimes;
   originalName: string;
@@ -154,11 +176,15 @@ export function resolveCaptureTime(input: ResolveInput): ResolvedTime {
   const accept = (time: DateTime | undefined): DateTime | undefined =>
     time && plausible(time, now) ? time : undefined;
 
+  // The file's own date, unless the date and time in its name says it is wrong.
   const exif = accept(file.exif && fromWallTime(file.exif, defaultZone));
-  if (exif) return { taken: exif, source: "exif", confidence: "high" };
-
   const quicktime = accept(file.quicktime && fromWallTime(file.quicktime, defaultZone));
-  if (quicktime) return { taken: quicktime, source: "quicktime", confidence: "high" };
+  const own = exif ?? quicktime;
+  if (own) {
+    const named = nameOverFileDate(own, originalName, defaultZone, now);
+    if (named) return { taken: named, source: "filename", confidence: "medium" };
+    return { taken: own, source: exif ? "exif" : "quicktime", confidence: "high" };
+  }
 
   const fromSource = sourceTime && accept(sourceDateTime(sourceTime, defaultZone));
   if (sourceTime && fromSource && sourceTime.confidence === "high") {

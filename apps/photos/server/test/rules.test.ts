@@ -78,6 +78,23 @@ describe("capture time", () => {
     expect(r.taken?.toISO()).toBe("2024-05-01T14:30:12.000+02:00");
   });
 
+  it("takes the time in the name over an EXIF date far from it", () => {
+    // The Acer Liquid wrote 2002-12-08 12:00 into every photo; its names were right.
+    const wrong = { exif: { year: 2002, month: 12, day: 8, hour: 12, minute: 0, second: 0 } };
+    const r = resolveCaptureTime({ ...base, originalName: "IMG_20120625_131226.jpg", file: wrong });
+    expect(r).toMatchObject({ source: "filename", confidence: "medium" });
+    expect(r.taken?.toISO()).toBe("2012-06-25T13:12:26.000+02:00");
+    // A day apart, as a time zone can make it: the EXIF date stays.
+    const near = { exif: { year: 2012, month: 6, day: 26, hour: 2, minute: 0, second: 0 } };
+    expect(
+      resolveCaptureTime({ ...base, originalName: "IMG_20120625_131226.jpg", file: near }),
+    ).toMatchObject({ source: "exif", confidence: "high" });
+    // A name with only a day says too little to overrule it.
+    expect(
+      resolveCaptureTime({ ...base, originalName: "IMG-20120625-WA0003.jpg", file: wrong }),
+    ).toMatchObject({ source: "exif" });
+  });
+
   it("reads EXIF without an offset in the default zone", () => {
     const r = resolveCaptureTime({
       ...base,
