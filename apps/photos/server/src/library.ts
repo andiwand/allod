@@ -226,9 +226,17 @@ export class PhotoLibrary {
     );
     library.thumbnails = options.thumbnails;
     library.setLinkedSources(options.linked ?? {});
-    if (index.isEmpty()) await library.rebuildIndex();
+    const rebuilt = index.isEmpty();
+    if (rebuilt) await library.rebuildIndex({ copies: false });
     await library.loadDeleted();
     await library.loadAlbumNames();
+    // The search for copies reads photos from disk: it runs behind, the library opens at once.
+    if (rebuilt)
+      library
+        .scanCopies()
+        .catch((error: Error) =>
+          library.onWarning({ message: `looking for copies failed: ${error.message}`, path: root }),
+        );
     return library;
   }
 
@@ -1396,6 +1404,8 @@ export class PhotoLibrary {
   }
 
   async close(): Promise<void> {
+    // What is under way (a search for copies after opening) finishes first.
+    await this.writes.run(async () => {}).catch(() => {});
     this.index.close();
     await this.metadata.close();
   }
@@ -2007,8 +2017,11 @@ export class PhotoLibrary {
     return nameOverFileDate(taken, record.originalName, this.config.layout.defaultTimezone);
   }
 
-  /** Builds the index again from the sidecars in library/ and received/. */
-  async rebuildIndex(): Promise<number> {
+  /**
+   * Builds the index again from the sidecars in library/ and received/, then (unless asked not
+   * to) looks for copies among the photos.
+   */
+  async rebuildIndex(options: { copies?: boolean } = {}): Promise<number> {
     let count = 0;
     // Photos whose date their name shows wrong: dated again once the index is whole.
     const misdated: string[] = [];
@@ -2077,7 +2090,7 @@ export class PhotoLibrary {
       }
     });
     await this.redateByName(misdated);
-    await this.scanCopies();
+    if (options.copies !== false) await this.scanCopies();
     return count;
   }
 
