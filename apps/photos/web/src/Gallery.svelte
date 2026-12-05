@@ -133,17 +133,19 @@ async function loadNewer() {
       `/api/photos/${library}/items${qs({ area, album, tag, before: `${first.sortMs}:${first.path}`, limit: PAGE })}`,
     );
     if (gen !== generation) return;
-    // What is on screen stays where it is while the newer ones go in above it.
-    const anchor = [...document.querySelectorAll<HTMLElement>(".gallery .tile")].find(
-      (t) => t.getBoundingClientRect().bottom > 0,
-    );
+    // What is on screen stays where it is while the newer ones go in above it. By its path:
+    // the days are drawn anew (their keys count from the top), the elements with them.
+    const tiles = () => [...document.querySelectorAll<HTMLElement>(".gallery .tile")];
+    const anchor = tiles().find((t) => t.getBoundingClientRect().bottom > 0);
+    const anchorPath = anchor?.dataset.path;
     const top = anchor?.getBoundingClientRect().top ?? 0;
     const openPath = open === null ? undefined : shownItems[open]?.path;
     items = [...res.items, ...items];
     newerLeft = res.items.length === PAGE;
     if (openPath !== undefined) open = shownItems.findIndex((i) => i.path === openPath);
     await tick();
-    if (anchor?.isConnected) window.scrollBy(0, anchor.getBoundingClientRect().top - top);
+    const moved = anchorPath && tiles().find((t) => t.dataset.path === anchorPath);
+    if (moved) window.scrollBy(0, moved.getBoundingClientRect().top - top);
   } catch (e) {
     if (gen === generation) error = (e as Error).message;
   } finally {
@@ -271,7 +273,7 @@ function removed(paths: string[]) {
         <div class="row" style:height="{row.height}px">
           {#each row.tiles as tile (tile.item.path)}
             {@const isChosen = selected.includes(tile.item.path)}
-            <div class="tile" class:chosen={isChosen} class:choosing={choosing} style:width="{tile.width}px">
+            <div class="tile" data-path={tile.item.path} class:chosen={isChosen} class:choosing={choosing} style:width="{tile.width}px">
               <button
                 class="open"
                 aria-pressed={choosing ? isChosen : undefined}
