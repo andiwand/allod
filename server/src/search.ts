@@ -4,7 +4,7 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { DocumentRenderer, isDocument } from "@allod/documents-server";
+import { isDocument, TextReader } from "@allod/documents-server";
 import { type FileHit, FileIndex } from "@allod/files-server";
 import type { GalleryItem } from "@allod/photos-server";
 import type { Context } from "./context.ts";
@@ -36,21 +36,24 @@ export function staleFileIndex(libraryId: number): void {
 export function closeFileIndexes(): void {
   for (const i of indexes.values()) i.close();
   indexes.clear();
+  void textReader?.close();
+  textReader = undefined;
 }
 
 /**
- * Documents are read for the index by a renderer of their own: a folder read for the first time
- * would otherwise keep documents people open waiting behind hundreds of others.
+ * Documents are read for the index in a thread of their own: a folder read for the first time
+ * would otherwise hold up every request (the renderer works synchronously), and keep documents
+ * people open waiting behind hundreds of others.
  */
-let indexRenderer: DocumentRenderer | undefined;
+let textReader: TextReader | undefined;
 
 /** A document's text for the index. */
 export function textFor(_ctx: Context) {
   return async (abs: string, name: string, size: number): Promise<string | undefined> => {
     if (!isDocument(name) || size > MAX_DOCUMENT) return undefined;
     if (PLAIN.test(name)) return (await readFile(abs, "utf8")).slice(0, 200_000);
-    indexRenderer ??= new DocumentRenderer();
-    return indexRenderer.text(new Uint8Array(await readFile(abs)), name);
+    textReader ??= new TextReader();
+    return textReader.text(new Uint8Array(await readFile(abs)), name);
   };
 }
 
@@ -64,10 +67,13 @@ const REFRESH_AFTER = 2 * 60_000;
 async function freshIndex(
   ctx: Context,
   lib: Library,
+  wait = true,
 ): Promise<{ index: FileIndex; reading: boolean }> {
   const index = fileIndex(ctx, lib.id);
   if (Date.now() - index.lastRefresh < REFRESH_AFTER) return { index, reading: false };
   const run = index.refresh(lib.path, textFor(ctx)).catch(() => 0);
+  // Never read before: a big folder takes long; asked not to wait, it goes on behind.
+  if (!wait && index.lastRefresh === 0) return { index, reading: true };
   // Never read, or changed through Allod since: waited for (reading again is quick).
   if (index.lastRefresh <= 1) {
     const done = await Promise.race([run.then(() => true), sleep(4000).then(() => false)]);
@@ -249,7 +255,8 @@ export async function recentAll(ctx: Context, user: User): Promise<RecentResults
     } else if (lib.app === "files") {
       tasks.push(
         (async () => {
-          const { index, reading } = await freshIndex(ctx, lib);
+          // What the index has: it is brought up to date behind, the home page doesn't wait.
+          const { index, reading } = await freshIndex(ctx, lib, false);
           const hits = index.recent(8);
           if (hits.length || reading) out.files.push({ library, hits, reading });
         })(),

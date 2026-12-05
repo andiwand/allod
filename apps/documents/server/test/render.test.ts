@@ -120,3 +120,22 @@ it("makes a workbook's page show one sheet at a time, under tabs", async () => {
   if (page.kind !== "page") throw new Error("not a page");
   expect(page.html).toMatch(/"sheets":\[[^\]]*\]/);
 });
+
+it("reads documents' text in a thread of its own, and gives up on one that takes too long", async () => {
+  const { TextReader } = await import("../src/index.ts");
+  const reader = new TextReader();
+  try {
+    expect(await reader.text(await odt("Taxes in a worker"), "taxes.odt")).toContain(
+      "Taxes in a worker",
+    );
+    expect(await reader.text(new Uint8Array([1, 2, 3]), "broken.docx")).toBeUndefined();
+  } finally {
+    await reader.close();
+  }
+  const slow = new TextReader({ timeLimitMs: 1 });
+  try {
+    expect(await slow.text(await odt("Too slow"), "slow.odt")).toBeUndefined();
+  } finally {
+    await slow.close();
+  }
+});

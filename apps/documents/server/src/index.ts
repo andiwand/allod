@@ -11,3 +11,4 @@ export {
   type Transaction,
   textOfPage,
 } from "./render.ts";
+export { TextReader } from "./text.ts";
