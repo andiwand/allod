@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.21.2 — 2026-12-05
+
+- **Photos opens before it has looked for copies.** After the index is built again (on an update
+  that changes it), Photos opens at once; the search for copies, which reads the photos from
+  disk, runs behind it. Before, Photos waited for it, many minutes on a big library.
 
 ## 0.21.1 — 2026-12-05
 
