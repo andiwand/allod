@@ -25,6 +25,9 @@ A user sees these places:
 
 - **List** a folder: folders first, then files, by name (numbers in order: 2 before 10).
   Hidden files (starting with `.`) are not shown.
+- **Addresses:** `/files/<place>/<folder path>`, and `?open=<name>` for the document, picture or
+  video shown, so a copied address shows the same; Back closes it. A link page does the same
+  with `?path=&open=`.
 - **Add:** files and whole folders dropped on the page (or chosen) are uploaded in pieces, like
   imports, then put into the folder under their own names, with the folders they were dropped
   with. A taken name gets " (2)", " (3)", …; nothing is overwritten.

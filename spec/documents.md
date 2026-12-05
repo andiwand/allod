@@ -17,15 +17,26 @@ audio and video keep their own previews in Files.
   (`GET /api/files/:id/doc?path=`): the renderer turns the file into one self-contained HTML
   page, with its own scripts for zoom, sheet tabs, slides and find. A phone downloads that page,
   not the 7 MB engine. One document is rendered at a time; files over 200 MB are offered as a
-  download instead. A sheet is written up to 50,000 cells, and the page says what it left out.
+  download instead. A sheet is written up to 50,000 cells, and the viewer says when a sheet is
+  shown only in part.
+- **As OpenDocument.web's viewer makes it:** a text document is cut into pages as it is scrolled
+  (`textDocumentPagination`), only what is near the view is laid out (`lazyLayout`), a workbook
+  shows one sheet at a time under tabs (`pageLayout: single`), and a pdf keeps the permissions
+  it states.
 - **In its own sandbox.** The page is shown in a frame with `sandbox="allow-scripts"` and no
   `allow-same-origin`, and the server sends it with the same sandbox in its
   Content-Security-Policy (scripts and styles only its own, images and fonts only inline, no
   network): whatever a document holds, it can't reach the app, the session or other files.
 - **A bridge** (after the one in OpenDocument.web) is the only script of Allod's in the page.
-  It talks to the viewer by `postMessage`: `ready` (and whether the page can be searched),
-  `escape`, `find` (Ctrl+F), and the viewer's `search` (next, previous) into the renderer's own
-  search, which reaches pages the browser's find doesn't (they are laid out lazily).
+  It talks to the viewer by `postMessage`: `ready` (what the page can do: search, sheets, styles,
+  slides, zoom, marks), `escape`, `find` (Ctrl+F), and the viewer's commands: `search` into the
+  renderer's own search (which reaches pages the browser's find doesn't, as they are laid out
+  lazily), `zoom`, `set-page` (a sheet's tab), `follow` (keep someone's place in view), and the
+  editing tools below.
+- **The page's callbacks** (`odr.on*`) go to `allodHost.post`, put in the page's head
+  (`hostMessageHandler`), which posts them to the viewer as they are: the selection's style, what
+  can be undone, the sheet shown, the zoom, search hits ("3 of 12"), refused edits (said in plain
+  words), formula cells the page couldn't work out, and marks on a pdf.
 - **Locked files** (a password set in the office app) open with their password: the viewer asks,
   sends it once (`POST /api/files/:id/doc/unlock`), and gets a key for a few minutes, bound to
   the user and the file, which the page's address carries instead of the password. The
@@ -42,6 +53,22 @@ audio and video keep their own previews in Files.
   Edit button where the user may change the file. The page is made again for editing (the
   `edit=1` address), and the bridge turns editing on (`odr.editing.enable()`).
 - A locked document isn't edited: saving would leave its password off.
+- **Tools** under the header, as OpenDocument.web has them: undo and redo; bold, italic,
+  underline, strikethrough, size, colour, highlight (a cell's fill in a sheet) and alignment
+  (`odr.editing.format`, `toggle`); a sheet's rows and columns (insert above or below, left or
+  right, delete) and its sheets (new, move, delete, by the tabs); a presentation's slides (new
+  from a layout, a text box, move, delete). Each is one step in the page, sent to the others like
+  any edit.
+
+### Marking up a pdf
+
+- A pdf that can take marks (`isAnnotatable`) shows Mark up where the user may change the file:
+  highlight, underline, strike out, squiggly underline and drawing, each in a colour of one's
+  own (`odr.annotation`). A tool marks the selection once, or stays armed for every selection.
+- Save hands the marks (`odr.annotation.getAnnotations()`) to
+  `POST /api/files/:id/doc/save {path, annotations}`, which writes them into the pdf
+  (`doc.annotate`); through a link that allows changes, `POST /api/public/:token/doc/save`.
+  Marks aren't shared live; leaving with marks not saved is said once.
 
 ### Writing together
 
@@ -72,6 +99,6 @@ Every plain document is edited live, alone or with others, also through a link t
 
 ## Text for search
 
-- The text of a document comes from the page the renderer makes (every view: sheets, slides),
-  scripts, styles and the head left out, up to 200,000 characters; text, Markdown and CSV are
-  read as they are. OpenDocument.core's coming text export will replace the page route.
+- The text of a document comes from OpenDocument.core's text export (`doc.text()`, control
+  characters left out), up to 200,000 characters; for a type it writes none, from the page the
+  renderer makes (every view: sheets, slides), scripts, styles and the head left out.

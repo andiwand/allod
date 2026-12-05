@@ -10,8 +10,8 @@ link for anyone who has it, to look at or to change; an album of Photos by a lin
 - In Files, "Share" on a file or folder; in Photos, on an album. Whoever may change the library
   may share from it (someone who may only look can't let others in).
 - **View or edit.** A folder shared to edit: what is in it can be added to, renamed, deleted and
-  edited. A single file shared to edit: only documents that can be edited here (see
-  [`documents.md`](documents.md)); it can't be renamed or deleted.
+  edited. A single file shared to edit: only documents that can be edited here, or a pdf to
+  mark up (see [`documents.md`](documents.md)); it can't be renamed or deleted.
 - **Not shared:** encrypted files and folders, and folders that encrypt what comes in (the server
   can't read them); in a shared folder or album, what is encrypted is left out.
 - It ends when it runs out, is taken back, or when who shares it may no longer read it (removed
@@ -64,7 +64,8 @@ sets a cookie for that link only (an HMAC of the link with a key of the server's
   `POST /api/public/:token/unlock` `{password}`, `GET /api/public/:token/file?path=`
   (`&download=1`), `GET /api/public/:token/thumb?path=&size=s|l`,
   `GET /api/public/:token/zip`, `GET /api/public/:token/doc?path=` (`&edit=1`).
-- With a link to edit: `PUT /api/public/:token/file?path=` (the file as the body),
+- With a link to edit: `POST /api/public/:token/doc/save` `{path, annotations}` (a pdf's marks),
+  `PUT /api/public/:token/file?path=` (the file as the body),
   `POST /api/public/:token/folder` `{path, name}`, `POST /api/public/:token/rename`
   `{path, name}`, `DELETE /api/public/:token/item?path=`.
 - Files are sent as everywhere in Allod: a sandbox Content-Security-Policy, `nosniff`, only

@@ -24,6 +24,29 @@ async function odt(text: string): Promise<Uint8Array> {
   return zip.generateAsync({ type: "uint8array" });
 }
 
+/** A one-page pdf saying `text`, its cross-reference table counted out. */
+function pdf(text: string): Uint8Array {
+  const stream = `BT /F1 24 Tf 72 720 Td (${text}) Tj ET`;
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let out = "%PDF-1.4\n";
+  const at: number[] = [];
+  objects.forEach((o, i) => {
+    at.push(out.length);
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const n of at) out += `${String(n).padStart(10, "0")} 00000 n \n`;
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new TextEncoder().encode(out);
+}
+
 it("knows documents by their names", () => {
   expect(isDocument("Report.DOCX")).toBe(true);
   expect(isDocument("taxes.pdf")).toBe(true);
@@ -61,7 +84,8 @@ it("says whether a document can be changed, and saves changes in its format", as
   expect(page.kind).toBe("page");
   if (page.kind !== "page") return;
   expect(page.editable).toBe(true);
-  expect(page.html).toContain("window.allodEditing=true");
+  expect(page.html).toContain(`"editing":true`);
+  expect(page.html).toContain("allodHost");
   // No operations: saved as it was, still a document that opens.
   const none = JSON.stringify({ version: 3, ops: [] });
   const saved = await renderer.save(await odt("Draft"), "draft.odt", none);
@@ -71,4 +95,28 @@ it("says whether a document can be changed, and saves changes in its format", as
   await expect(renderer.save(broken, "x.docx", none)).rejects.toThrow(
     /couldn't be saved|can't be changed/,
   );
+});
+
+it("shows a pdf, and writes marks made in its page into it", async () => {
+  const bytes = pdf("Hello pdf");
+  const page = await renderer.render(bytes, "hello.pdf");
+  expect(page.kind).toBe("page");
+  if (page.kind !== "page") return;
+  expect(page.editable).toBe(false);
+  expect(page.html).toContain(`"annotatable":true`);
+  expect(await renderer.text(bytes, "hello.pdf")).toContain("Hello pdf");
+  // No marks: the same pdf; a broken list of marks: said plainly.
+  const none = await renderer.annotate(
+    bytes,
+    "hello.pdf",
+    JSON.stringify({ version: 1, annotations: [] }),
+  );
+  expect(new TextDecoder().decode(none.slice(0, 5))).toBe("%PDF-");
+  await expect(renderer.annotate(bytes, "hello.pdf", "not json")).rejects.toThrow(/marks/);
+});
+
+it("makes a workbook's page show one sheet at a time, under tabs", async () => {
+  const page = await renderer.render(new TextEncoder().encode("a,b\n1,2\n"), "n.csv");
+  if (page.kind !== "page") throw new Error("not a page");
+  expect(page.html).toMatch(/"sheets":\[[^\]]*\]/);
 });

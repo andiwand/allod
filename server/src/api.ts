@@ -1136,10 +1136,15 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   router.post("/api/files/:id/doc/save", async (req) => {
     const { space, changed } = await place(req);
     if (!space.writable) throw new HttpError(403, "you can only look at this folder");
-    const body = await readJson<{ path?: string; operations?: string }>(req, 32 * 1024 * 1024);
+    const body = await readJson<{ path?: string; operations?: string; annotations?: string }>(
+      req,
+      32 * 1024 * 1024,
+    );
     const path = String(body.path ?? "");
     const operations = String(body.operations ?? "");
-    if (!operations) throw new HttpError(400, "no changes");
+    // A pdf's marks, or the edits of a document edited alone.
+    const annotations = String(body.annotations ?? "");
+    if (!operations && !annotations) throw new HttpError(400, "no changes");
     const abs = await files(() => space.file(path));
     const sealed = encryptedNameOf(basename(abs)) ? await sealedFile(req, space, abs) : undefined;
     const name = sealed?.details.name ?? basename(abs);
@@ -1149,7 +1154,9 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       : new Uint8Array(await readFile(abs));
     let saved: Uint8Array;
     try {
-      saved = await ctx.documents.save(bytes, name, operations);
+      saved = annotations
+        ? await ctx.documents.annotate(bytes, name, annotations)
+        : await ctx.documents.save(bytes, name, operations);
     } catch (error) {
       if (error instanceof DocumentError) throw new HttpError(400, error.message);
       throw error;

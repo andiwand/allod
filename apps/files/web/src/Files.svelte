@@ -78,8 +78,16 @@ interface Sending {
 let {
   placeId,
   path = "",
+  opened: shownName,
   navigate,
-}: { placeId?: string; path?: string; navigate: (path: string) => void } = $props();
+}: {
+  placeId?: string;
+  path?: string;
+  /** The file shown (a document, a picture or a video), by its name in the folder: it is in
+   *  the address (`?open=`), so a copied link shows it too, and Back closes it. */
+  opened?: string;
+  navigate: (path: string, replace?: boolean) => void;
+} = $props();
 
 let places: Place[] | undefined = $state();
 let entries: Entry[] | undefined = $state();
@@ -311,8 +319,48 @@ $effect(() => {
 /** The plain address of the encrypted file shown in the preview. */
 let previewSrc: string | undefined = $state();
 
-async function open(e: Entry) {
+/** Whether a file is shown here (not downloaded, not opened in a tab). */
+const shownHere = (e: Entry) =>
+  e.encrypted !== undefined || isImage(e) || isVideo(e) || isDocumentName(e.name);
+
+/** Opens a folder, or shows a file: by the address, which `opened` then follows. */
+function open(e: Entry) {
   if (e.dir) return navigate(at(e.path));
+  if (shownHere(e)) return navigate(`${at(path)}?open=${encodeURIComponent(e.name)}`);
+  window.open(fileUrl(e), "_blank", "noopener");
+}
+
+/** Closes what is shown: the address goes back to the folder. */
+function shut() {
+  navigate(at(path));
+}
+
+// What the address names is shown, once the folder is listed; nothing named, nothing shown.
+$effect(() => {
+  const name = shownName;
+  const list = entries;
+  untrack(() => {
+    if (!name) {
+      if (reading) {
+        reading = undefined;
+        refresh();
+      }
+      if (preview) closePreview();
+      return;
+    }
+    if (!list || (reading ?? preview)?.name === name) return;
+    const e = list.find((x) => x.name === name && !x.dir);
+    if (!e) return;
+    reading = undefined;
+    if (preview) closePreview();
+    // A file that only downloads (encrypted, of no kind shown here) leaves the address as it was.
+    show(e).then(() => {
+      if (!reading && !preview && shownName === name) navigate(at(path), true);
+    });
+  });
+});
+
+async function show(e: Entry) {
   if (e.encrypted) return openEncrypted(e);
   if (isImage(e) || isVideo(e)) {
     previewFrom = document.activeElement as HTMLElement | null;
@@ -372,8 +420,9 @@ async function downloadEncrypted(e: Entry) {
 let reading: Entry | undefined = $state();
 const docPage = (e: Entry) => (key?: string, edit?: boolean) =>
   `/api/files/${place?.id}/doc${qs({ path: e.path, key, edit: edit ? "1" : undefined })}`;
-const saveDoc = (e: Entry) => async (operations: string) => {
-  await post(`/api/files/${place?.id}/doc/save`, { path: e.path, operations });
+/** Saves what isn't saved as it goes: an encrypted document's edits, or a pdf's marks. */
+const saveDoc = (e: Entry) => async (change: { operations?: string; annotations?: string }) => {
+  await post(`/api/files/${place?.id}/doc/save`, { path: e.path, ...change });
   await refresh();
 };
 const unlockDoc = (e: Entry) => async (password: string) =>
@@ -865,7 +914,7 @@ const daysLeft = (i: BinItem, days: number) =>
   Math.max(0, days - Math.floor((Date.now() - Date.parse(i.deletedAt)) / 86_400_000));
 </script>
 
-<svelte:window onkeydown={(e) => preview && e.key === "Escape" && closePreview()} />
+<svelte:window onkeydown={(e) => preview && e.key === "Escape" && shut()} />
 
 <div
   class="page"
@@ -1072,7 +1121,7 @@ const daysLeft = (i: BinItem, days: number) =>
 
 {#if reading}
   {@const doc = reading}
-  <DocumentView name={label(doc)} page={docPage(doc)} download={doc.encrypted ? `${fileUrl(doc)}&decrypt=1&download=1` : fileUrl(doc, true)} unlock={unlockDoc(doc)} edit={editable && !doc.encrypted} {...writable && doc.encrypted ? { save: saveDoc(doc) } : {}} onClose={() => { reading = undefined; refresh(); }} />
+  <DocumentView name={label(doc)} page={docPage(doc)} download={doc.encrypted ? `${fileUrl(doc)}&decrypt=1&download=1` : fileUrl(doc, true)} unlock={unlockDoc(doc)} edit={editable && !doc.encrypted} {...writable && (doc.encrypted || /\.pdf$/i.test(label(doc))) ? { save: saveDoc(doc) } : {}} onClose={shut} />
 {/if}
 
 {#if preview}
@@ -1085,7 +1134,7 @@ const daysLeft = (i: BinItem, days: number) =>
       {:else}
         <a class="icon-btn" href={fileUrl(shown, true)} download aria-label="Download"><Icon name="download" /></a>
       {/if}
-      <button class="icon-btn" aria-label="Close (Esc)" bind:this={previewClose} onclick={closePreview}><Icon name="close" /></button>
+      <button class="icon-btn" aria-label="Close (Esc)" bind:this={previewClose} onclick={shut}><Icon name="close" /></button>
     </header>
     {#if isVideo(shown)}
       <!-- svelte-ignore a11y_media_has_caption -->

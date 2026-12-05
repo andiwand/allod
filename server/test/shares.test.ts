@@ -309,7 +309,7 @@ it("shares with people who have an account, in their Files", async () => {
 /** Someone writing in a document: what its page says, and what the stream tells it. */
 async function writer(call: ReturnType<typeof client>, doc: string) {
   const html = (await call("GET", doc)).buf.toString();
-  const live = JSON.parse(/window\.allodLive=(\{[^}]*\})/.exec(html)?.[1] ?? "null");
+  const live = JSON.parse(/window\.allodPage=(\{.*?\});/.exec(html)?.[1] ?? "null")?.live;
   const heard: Record<string, unknown>[] = [];
   let stop = new AbortController();
   const listen = async (from: number) => {

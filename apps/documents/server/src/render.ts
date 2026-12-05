@@ -4,7 +4,7 @@
 
 import { readFileSync } from "node:fs";
 import { extname } from "node:path";
-import type { Document, EditResult, Odr } from "@opendocument/odr-core";
+import type { Document, EditResult, Odr, OpenOptions } from "@opendocument/odr-core";
 
 /** File types shown as documents (images, audio and video have their own previews). */
 export const DOCUMENT_EXTENSIONS = new Set([
@@ -62,7 +62,27 @@ export function isEditableDocument(name: string): boolean {
   return EDITABLE.test(name);
 }
 
+/** Documents people can change here: those they write in, and pdfs they mark up. */
+export function isChangeableDocument(name: string): boolean {
+  return EDITABLE.test(name) || /\.pdf$/i.test(name);
+}
+
 const BRIDGE = readFileSync(new URL("./bridge.js", import.meta.url), "utf8");
+
+/**
+ * How a page is made, as OpenDocument.web's viewer makes it: every `odr.on*` callback goes to
+ * `allodHost.post` (the bridge passes it to the app), a text document is cut into pages as it is
+ * scrolled, only what is near the view is laid out, and a pdf keeps the permissions it states.
+ */
+const PAGE: OpenOptions = {
+  hostMessageHandler: "allodHost.post",
+  lazyLayout: true,
+  textDocumentMargin: true,
+  textDocumentPagination: true,
+  pdfAnnotationMarkOnSelection: true,
+  pdfEnforcePermissions: true,
+  spreadsheetCellLimit: SHEET_CELL_BUDGET,
+};
 
 /** The renderer, loaded when first needed; one document at a time (it is single-threaded). */
 export class DocumentRenderer {
@@ -72,6 +92,18 @@ export class DocumentRenderer {
   private load(): Promise<Odr> {
     this.odr ??= import("@opendocument/odr-core").then((m) => m.Odr.load());
     return this.odr;
+  }
+
+  /** The options of a page of this file: a workbook shows one sheet at a time, under tabs. */
+  private pageOptions(odr: Odr, bytes: Uint8Array, name: string): OpenOptions {
+    let sheet = false;
+    try {
+      const type = odr.detect(bytes, name).fileTypes.at(-1);
+      const info = odr.fileTypes().find((t) => t.fileType === type);
+      sheet = info?.documentType === odr.enums.DocumentType.spreadsheet;
+    } catch {}
+    const single = odr.enums.HtmlPageLayout.single;
+    return { ...PAGE, name, ...(sheet && single !== undefined ? { pageLayout: single } : {}) };
   }
 
   render(
@@ -85,8 +117,7 @@ export class DocumentRenderer {
       let doc: ReturnType<Odr["open"]>;
       try {
         doc = odr.open(bytes, {
-          name,
-          spreadsheetCellLimit: SHEET_CELL_BUDGET,
+          ...this.pageOptions(odr, bytes, name),
           ...(options.edit ? { editable: true } : {}),
         });
       } catch (error) {
@@ -102,12 +133,9 @@ export class DocumentRenderer {
           }
         }
         // A locked file isn't edited here: saving would leave its password off.
-        const editable = !password && doc.isEditable() && doc.isSavable();
-        return {
-          kind: "page",
-          html: withBridge(doc.render(0).html, editable, editable && options.edit === true),
-          editable,
-        } as const;
+        const editable = !password && changeable(doc);
+        const page = { editable, editing: editable && options.edit === true, ...about(doc) };
+        return { kind: "page", html: withBridge(doc.render(0).html, page), editable } as const;
       } catch (error) {
         throw new DocumentError(plain(error));
       } finally {
@@ -135,12 +163,11 @@ export class DocumentRenderer {
       let doc: Document | undefined;
       try {
         doc = odr.open(bytes, {
-          name,
+          ...this.pageOptions(odr, bytes, name),
           editable: true,
           collaborativeEditing: true,
-          spreadsheetCellLimit: SHEET_CELL_BUDGET,
         });
-        if (doc.isPasswordEncrypted() || !doc.isEditable() || !doc.isSavable())
+        if (doc.isPasswordEncrypted() || !changeable(doc))
           throw new DocumentError("this document can't be changed here");
         return new LiveDocument(doc, (work) => this.enqueue(work));
       } catch (error) {
@@ -161,7 +188,7 @@ export class DocumentRenderer {
       let doc: ReturnType<Odr["open"]> | undefined;
       try {
         doc = odr.open(bytes, { name, editable: true, spreadsheetCellLimit: SHEET_CELL_BUDGET });
-        if (doc.isPasswordEncrypted() || !doc.isEditable() || !doc.isSavable())
+        if (doc.isPasswordEncrypted() || !changeable(doc))
           throw new DocumentError("this document can't be changed here");
         doc.edit(operations);
         return doc.save();
@@ -177,6 +204,27 @@ export class DocumentRenderer {
   }
 
   /**
+   * A pdf with the marks made in its page (what `odr.annotation.getAnnotations()` collected).
+   * Throws DocumentError in plain words.
+   */
+  annotate(bytes: Uint8Array, name: string, annotations: string): Promise<Uint8Array> {
+    return this.enqueue(async () => {
+      const odr = await this.load();
+      let doc: Document | undefined;
+      try {
+        doc = odr.open(bytes, { name });
+        if (!doc.isAnnotatable()) throw new DocumentError("this pdf can't take marks");
+        return doc.annotate(annotations);
+      } catch (error) {
+        if (error instanceof DocumentError) throw error;
+        throw new DocumentError("the marks couldn't be saved; the file is as it was");
+      } finally {
+        doc?.close();
+      }
+    });
+  }
+
+  /**
    * A document's text, for search: every view (sheets, slides) of it. Undefined for a locked
    * one or one that can't be read.
    */
@@ -187,6 +235,14 @@ export class DocumentRenderer {
       try {
         doc = odr.open(bytes, { name, spreadsheetCellLimit: SHEET_CELL_BUDGET });
         if (doc.isPasswordEncrypted()) return undefined;
+        if (doc.capabilities().translateText) {
+          // Control characters left out: a damaged file read as text is mostly those.
+          const text = printable(doc.text())
+            .replace(/[ \t\f\v]+/g, " ")
+            .replace(/\s*\n\s*/g, "\n")
+            .trim();
+          return text.slice(0, TEXT_LIMIT) || undefined;
+        }
         const views = Math.max(1, doc.listViews().length);
         const parts: string[] = [];
         let size = 0;
@@ -223,7 +279,8 @@ export class LiveDocument {
     return this.enqueue(async () => {
       const revision = this.doc.editRevision();
       const live = { ...as, revision };
-      return { html: withBridge(this.doc.render(0).html, true, true, live), revision };
+      const page = { editable: true, editing: true, live, ...about(this.doc) };
+      return { html: withBridge(this.doc.render(0).html, page), revision };
     });
   }
 
@@ -254,12 +311,22 @@ export class LiveDocument {
   }
 }
 
+/** Without control characters but tab and line breaks. */
+function printable(text: string): string {
+  let out = "";
+  for (const c of text) {
+    const code = c.charCodeAt(0);
+    if (code >= 32 ? code !== 127 : code === 9 || code === 10 || code === 13) out += c;
+  }
+  return out;
+}
+
 /** Most text kept of one document, for search. */
 const TEXT_LIMIT = 200_000;
 
 /**
- * A document's text, for search. For now taken from the page the renderer makes (scripts and
- * styles left out, tags removed); OpenDocument.core's coming text export will replace this.
+ * A document's text, for search, where OpenDocument.core writes none (`text()`): taken from the
+ * page the renderer makes (scripts and styles left out, tags removed).
  */
 export function textOfPage(html: string): string {
   return html
@@ -286,14 +353,62 @@ function plain(error: unknown): string {
   return "this file can't be read; it may be damaged";
 }
 
-/** The bridge goes in after the renderer's scripts, at the end of the body. */
+/** Whether a document can be edited and saved here; asking throws for a pdf. */
+function changeable(doc: Document): boolean {
+  try {
+    return doc.isEditable() && doc.isSavable();
+  } catch {
+    return false;
+  }
+}
+
+/** What the page says about itself to the app, besides what its scripts tell. */
+interface PageFacts {
+  editable: boolean;
+  editing: boolean;
+  live?: LivePage & { revision: number };
+  /** A sheet shown only in part (too many cells for a page). */
+  cut: boolean;
+  /** A pdf that can take marks. */
+  annotatable: boolean;
+  /** The sheets of a workbook (the views after the first, which is all of it). */
+  sheets: string[];
+}
+
+function about(doc: Document): Pick<PageFacts, "cut" | "annotatable" | "sheets"> {
+  let cut = false;
+  let annotatable = false;
+  let sheets: string[] = [];
+  try {
+    const views = doc.listViews();
+    cut = views.some((v) => v.sheetCut !== undefined);
+    sheets = views.slice(1).map((v) => v.name);
+  } catch {}
+  try {
+    annotatable = doc.capabilities().annotate && doc.isAnnotatable();
+  } catch {}
+  return { cut, annotatable, sheets };
+}
+
+/**
+ * The host function goes first in the head: the renderer's scripts look for it when they run,
+ * and a callback can come before the body is complete. The bridge goes in after the renderer's
+ * scripts, at the end of the body.
+ */
 function withBridge(
   html: string,
-  editable = false,
-  editing = false,
-  live?: LivePage & { revision: number },
+  facts: Omit<PageFacts, "cut" | "annotatable" | "sheets"> & Partial<PageFacts> = {
+    editable: false,
+    editing: false,
+  },
 ): string {
-  const script = `<script>window.allodEditable=${editable};window.allodEditing=${editing};window.allodLive=${JSON.stringify(live ?? null)};${BRIDGE}</script>`;
+  const host =
+    "<script>window.allodHost={post:function(m){parent.postMessage({allodDocument:true,type:'page',message:m},'*')}};</script>";
+  const head = html.indexOf("<head>");
+  const at = head < 0 ? 0 : head + "<head>".length;
+  html = html.slice(0, at) + host + html.slice(at);
+  const page = { cut: false, annotatable: false, sheets: [], live: null, ...facts };
+  const script = `<script>window.allodPage=${JSON.stringify(page).replace(/</g, "\\u003c")};${BRIDGE}</script>`;
   const end = html.lastIndexOf("</body>");
   return end < 0 ? html + script : html.slice(0, end) + script + html.slice(end);
 }

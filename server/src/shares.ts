@@ -7,7 +7,8 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { basename, extname, join, posix } from "node:path";
-import { DocumentError, isDocument, isEditableDocument } from "@allod/documents-server";
+import { Readable } from "node:stream";
+import { DocumentError, isChangeableDocument, isDocument } from "@allod/documents-server";
 import { FileBin, type FileSpace, FileSpaceError } from "@allod/files-server";
 import { encryptedNameOf, encryptionRule } from "@allod/seal/node";
 import { clientAddressOf } from "./api.ts";
@@ -150,7 +151,7 @@ export function shareRoutes(
           400,
           "this folder encrypts what is in it; it can't be shared like this",
         );
-      if (role === "write" && !info.dir && !isEditableDocument(info.name))
+      if (role === "write" && !info.dir && !isChangeableDocument(info.name))
         throw new HttpError(400, "this kind of file can't be edited here; share it to look at");
       title = path ? basename(path) : lib.name;
     } else if (lib.app === "photos" && body.album) {
@@ -222,7 +223,7 @@ export function shareRoutes(
       if (share.kind === "album") throw new HttpError(400, "an album is shared to look at");
       const { space } = await ctx.space(user, share.libraryId);
       const info = await inFiles(() => space.info(share.path));
-      if (!info.dir && !isEditableDocument(info.name))
+      if (!info.dir && !isChangeableDocument(info.name))
         throw new HttpError(400, "this kind of file can't be edited here; share it to look at");
     }
     ctx.state.setShareRole(user.id, id, role);
@@ -514,6 +515,32 @@ export function shareRoutes(
     } catch (error) {
       if (!(error instanceof DocumentError)) throw error;
       say(req.query.get("edit") === "1" ? "edit-refused" : "error", error.message);
+    }
+  });
+
+  /** Marks made in a pdf, through a link to change it: written into the file. */
+  router.post("/api/public/:token/doc/save", async (req) => {
+    noIndex(req);
+    const body = await readJson<{ path?: string; annotations?: string }>(req, 32 * 1024 * 1024);
+    const { space, path, changed } = await writing(req, String(body.path ?? ""));
+    const annotations = String(body.annotations ?? "");
+    if (!annotations) throw new HttpError(400, "no marks");
+    const abs = await inFiles(() => space.file(path));
+    if (!/\.pdf$/i.test(abs)) throw new HttpError(415, "only a pdf takes marks");
+    try {
+      const saved = await ctx.documents.annotate(
+        new Uint8Array(await readFile(abs)),
+        basename(abs),
+        annotations,
+      );
+      await inFiles(() =>
+        space.write(path, Readable.from([Buffer.from(saved)]), { overwrite: true }),
+      );
+      changed();
+      return { ok: true, size: saved.length };
+    } catch (error) {
+      if (error instanceof DocumentError) throw new HttpError(400, error.message);
+      throw error;
     }
   });
 

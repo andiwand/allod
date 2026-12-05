@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **A new document viewer.** Documents open in a lighter frame in Allod's own colours, with
+  zoom, page-by-page text documents, sheet tabs, and a search that counts its matches.
+
+- **Tools for editing.** Undo and redo, bold, italic, underline, strikethrough, size, colour,
+  highlight and alignment; rows, columns and sheets of a spreadsheet; slides and text boxes of a
+  presentation. When an edit can't be made, it says why. Click someone's picture to follow
+  where they are in the document.
+
+- **Mark up PDFs.** Highlight, underline, strike out or draw on a PDF in Files or through a link
+  that allows changes, and save the marks into the file.
+
+- **Links to open files.** The address now names the document, picture or video open in Files or
+  in a shared folder, so a copied link opens it, and Back closes it.
+
+- **Fixed:** PDFs didn't open since 0.19.0.
+
 ## 0.19.0 — 2026-12-04
 
 - **Write in documents together.** Several people can edit the same Word, Excel, PowerPoint,

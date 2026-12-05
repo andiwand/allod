@@ -3,6 +3,7 @@ export {
   DocumentError,
   DocumentRenderer,
   EditRefused,
+  isChangeableDocument,
   isDocument,
   isEditableDocument,
   type LiveDocument,

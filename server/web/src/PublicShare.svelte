@@ -85,12 +85,23 @@ async function unlock(e: SubmitEvent) {
   }
 }
 
-function go(to: string) {
+/** The document shown, by its name in the folder: in the address too (`?open=`), so a copied
+ *  link shows it, and Back closes it. */
+let shown = $state(new URLSearchParams(location.search).get("open") ?? "");
+
+function go(to: string, open = "") {
   path = to;
-  history.pushState(null, "", `${location.pathname}${to ? `?path=${encodeURIComponent(to)}` : ""}`);
+  shown = open;
+  history.pushState(
+    null,
+    "",
+    `${location.pathname}${qs({ path: to || undefined, open: open || undefined })}`,
+  );
 }
 addEventListener("popstate", () => {
-  path = new URLSearchParams(location.search).get("path") ?? "";
+  const params = new URLSearchParams(location.search);
+  path = params.get("path") ?? "";
+  shown = params.get("open") ?? "";
 });
 
 const fileUrl = (p: string, dl = false) =>
@@ -101,9 +112,19 @@ const isImage = (name: string) =>
 const isVideo = (name: string) => /\.(mp4|mov|m4v|webm)$/i.test(name);
 
 /** A document open as pages: its path in what is shared ("" for a shared file). */
-let reading: { path: string; name: string } | undefined = $state();
+const reading: { path: string; name: string } | undefined = $derived(
+  !shown || !page
+    ? undefined
+    : page.kind === "file"
+      ? page.file && { path: "", name: page.file.name }
+      : { path: path ? `${path}/${shown}` : shown, name: shown },
+);
 const docPage = (p: string) => (_key?: string, edit?: boolean) =>
   `${base}/doc${qs({ path: p || undefined, edit: edit ? 1 : undefined })}`;
+/** A pdf's marks, written into it (through a link to change). */
+const saveMarks = (p: string) => async (change: { annotations?: string }) => {
+  await post(`${base}/doc/save`, { path: p, annotations: change.annotations });
+};
 
 let busy = $state("");
 let problem = $state("");
@@ -188,7 +209,7 @@ const inFolder = (name: string) => (path ? `${path}/${name}` : name);
           {#if isImage(f.name)}<img src={thumbUrl("", "l")} alt={f.name} />
           {:else if isVideo(f.name)}<!-- svelte-ignore a11y_media_has_caption --><video src={fileUrl("")} controls preload="metadata"></video>
           {:else}<Icon name="file" size={48} />{/if}
-          {#if isDocumentName(f.name)}<button class="btn" onclick={() => (reading = { path: "", name: f.name })}>{page.writable ? "Open and edit" : "Open"}</button>{/if}
+          {#if isDocumentName(f.name)}<button class="btn" onclick={() => go(path, f.name)}>{page.writable ? "Open and edit" : "Open"}</button>{/if}
           <p><strong>{f.name}</strong><br /><span class="muted">{bytes(f.size)} · {formatWhen(f.modified)}</span></p>
         </div>
       {:else if page.kind === "folder" && page.entries}
@@ -219,7 +240,7 @@ const inFolder = (name: string) => (path ? `${path}/${name}` : name);
               {#if e.dir}
                 <button class="row" onclick={() => go(inFolder(e.name))}><Icon name="folder" size={20} /><span>{e.name}</span></button>
               {:else if isDocumentName(e.name)}
-                <button class="row" onclick={() => (reading = { path: inFolder(e.name), name: e.name })}><Icon name="file" size={20} /><span>{e.name}</span><small class="muted">{bytes(e.size)}</small></button>
+                <button class="row" onclick={() => go(path, e.name)}><Icon name="file" size={20} /><span>{e.name}</span><small class="muted">{bytes(e.size)}</small></button>
                 <a class="icon-btn" href={fileUrl(inFolder(e.name), true)} download aria-label="Download {e.name}"><Icon name="download" size={18} /></a>
               {:else}
                 <a class="row" href={fileUrl(inFolder(e.name))} target="_blank" rel="noopener">
@@ -252,7 +273,7 @@ const inFolder = (name: string) => (path ? `${path}/${name}` : name);
 
 {#if reading}
   {@const doc = reading}
-  <DocumentView name={doc.name} page={docPage(doc.path)} download={fileUrl(doc.path, true)} edit={page?.writable === true} onClose={() => { reading = undefined; load(); }} />
+  <DocumentView name={doc.name} page={docPage(doc.path)} download={fileUrl(doc.path, true)} edit={page?.writable === true} {...page?.writable && /\.pdf$/i.test(doc.name) ? { save: saveMarks(doc.path) } : {}} onClose={() => { go(path); load(); }} />
 {/if}
 
 <Dialog bind:open={() => !!naming, (v) => !v && (naming = undefined)} title={naming?.old ? "Rename" : "New folder"} width={400}>
