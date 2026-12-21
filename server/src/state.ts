@@ -130,6 +130,8 @@ export interface AppPassword {
   name: string;
   createdAt: string;
   lastUsedAt: string | null;
+  /** When it ends unless used (made by connecting an app); null: never. */
+  expiresAt: string | null;
 }
 
 const now = () => new Date().toISOString();
@@ -226,6 +228,21 @@ interface UserRow {
   quota_bytes: number | null;
   disabled: number;
   created_at: string;
+}
+
+interface AppPasswordRow {
+  id: number;
+  name: string;
+  created_at: string;
+  last_used_at: string | null;
+  idle_days: number | null;
+}
+
+/** When an app password ends unless it is used: `idle_days` after its last use; null: never. */
+function expiresAt(r: Pick<AppPasswordRow, "created_at" | "last_used_at" | "idle_days">) {
+  if (r.idle_days === null) return null;
+  const from = Date.parse(r.last_used_at ?? r.created_at);
+  return new Date(from + r.idle_days * 86_400_000).toISOString();
 }
 
 function user(r: UserRow): User {
@@ -431,6 +448,8 @@ export class State {
         (c) => c.name === column,
       );
     if (!has("uploads", "url")) this.db.exec("ALTER TABLE uploads ADD COLUMN url TEXT");
+    if (!has("app_passwords", "idle_days"))
+      this.db.exec("ALTER TABLE app_passwords ADD COLUMN idle_days INTEGER");
     if (!has("uploads", "error")) this.db.exec("ALTER TABLE uploads ADD COLUMN error TEXT");
     if (!has("uploads", "paused")) this.db.exec("ALTER TABLE uploads ADD COLUMN paused INTEGER");
     if (!has("uploads", "ahead")) this.db.exec("ALTER TABLE uploads ADD COLUMN ahead TEXT");
@@ -970,11 +989,21 @@ export class State {
 
   // ---------- app passwords (WebDAV and other apps that keep a password on the device) ----------
 
-  /** Stores an app password by its hash; the password itself is shown once and never kept. */
-  createAppPassword(userId: number, name: string, password: string): AppPassword {
+  /**
+   * Stores an app password by its hash; the password itself is shown once and never kept. With
+   * `idleDays`, it ends that many days after it was last used (or made).
+   */
+  createAppPassword(
+    userId: number,
+    name: string,
+    password: string,
+    idleDays: number | null = null,
+  ): AppPassword {
     const result = this.db
-      .prepare("INSERT INTO app_passwords (user_id, name, hash, created_at) VALUES (?, ?, ?, ?)")
-      .run(userId, name, sha256(password), now());
+      .prepare(
+        "INSERT INTO app_passwords (user_id, name, hash, created_at, idle_days) VALUES (?, ?, ?, ?, ?)",
+      )
+      .run(userId, name, sha256(password), now(), idleDays);
     return this.appPasswords(userId).find(
       (p) => p.id === Number(result.lastInsertRowid),
     ) as AppPassword;
@@ -984,10 +1013,16 @@ export class State {
     return (
       this.db
         .prepare(
-          "SELECT id, name, created_at, last_used_at FROM app_passwords WHERE user_id = ? ORDER BY id",
+          "SELECT id, name, created_at, last_used_at, idle_days FROM app_passwords WHERE user_id = ? ORDER BY id",
         )
-        .all(userId) as { id: number; name: string; created_at: string; last_used_at: string }[]
-    ).map((r) => ({ id: r.id, name: r.name, createdAt: r.created_at, lastUsedAt: r.last_used_at }));
+        .all(userId) as unknown as AppPasswordRow[]
+    ).map((r) => ({
+      id: r.id,
+      name: r.name,
+      createdAt: r.created_at,
+      lastUsedAt: r.last_used_at,
+      expiresAt: expiresAt(r),
+    }));
   }
 
   /** Revokes one of the user's app passwords; false if there is no such one. */
@@ -1002,14 +1037,22 @@ export class State {
   appPasswordUser(username: string, password: string): User | undefined {
     const r = this.db
       .prepare(
-        `SELECT users.*, app_passwords.id AS password_id, app_passwords.last_used_at
+        `SELECT users.*, app_passwords.id AS password_id, app_passwords.last_used_at,
+           app_passwords.created_at AS password_created_at, app_passwords.idle_days
          FROM app_passwords JOIN users ON users.id = app_passwords.user_id
          WHERE app_passwords.hash = ? AND users.username = ?`,
       )
       .get(sha256(password), username) as
-      | (UserRow & { password_id: number; last_used_at: string | null })
+      | (UserRow & {
+          password_id: number;
+          last_used_at: string | null;
+          password_created_at: string;
+          idle_days: number | null;
+        })
       | undefined;
     if (!r || r.disabled === 1) return undefined;
+    const ends = expiresAt({ ...r, created_at: r.password_created_at });
+    if (ends && Date.parse(ends) <= Date.now()) return undefined;
     // Written at most once a minute: a backup sends many requests.
     const at = now();
     if (!r.last_used_at || Date.parse(at) - Date.parse(r.last_used_at) > 60_000)

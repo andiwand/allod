@@ -729,6 +729,13 @@ export class PhotoLibrary {
     return this.deleted.has(sha256);
   }
 
+  /** True if an import would leave this content out: the library has it, or let it go. */
+  has(sha256: string): boolean {
+    const path = this.index.get(sha256);
+    // What only a linked source has, an import takes in as the library's own.
+    return this.deleted.has(sha256) || (path !== undefined && !inLinked(path));
+  }
+
   /**
    * Deletes a file for good: the file, its sidecar and its album links go; its fingerprint
    * stays in deleted.jsonl so that no later import brings it back. With `withPair`, the other

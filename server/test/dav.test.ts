@@ -460,6 +460,22 @@ describe("the upload collection", () => {
     );
     expect(existsSync(spool)).toBe(true);
   });
+
+  it("tells which files the library has, so they need not be sent", async () => {
+    const { createHash } = await import("node:crypto");
+    const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+    const have = sha(await picture("#2a7"));
+    const other = sha(await picture("#72a"));
+    const ask = (path: string, body: unknown, type = "application/json") =>
+      dav("POST", path, { body: JSON.stringify(body), headers: { "content-type": type } });
+    const answer = await ask("/dav/Photos%20upload/", { sha256: [have, other] });
+    expect(answer.status).toBe(200);
+    expect(JSON.parse(answer.text)).toEqual({ known: [have] });
+    expect((await ask("/dav/Photos%20upload/", { sha256: ["x"] })).status).toBe(400);
+    expect((await ask("/dav/Photos%20upload/", { sha256: [] }, "text/plain")).status).toBe(415);
+    // My files keeps no hashes.
+    expect((await ask("/dav/My%20files/", { sha256: [] })).status).toBe(405);
+  });
 });
 
 describe("guessing", () => {

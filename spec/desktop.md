@@ -1,6 +1,6 @@
 # Phone backup
 
-Draft, 2026-12-21. The Android tasks work (to a folder); the server as a target and the iPhone are planned. A desktop app (Tauri 2, in `desktop/`) that
+Draft, 2026-12-21. The Android tasks work (to a folder or the server); the iPhone is planned. A desktop app (Tauri 2, in `desktop/`) that
 gets what Allod can't fetch by itself off a phone: photos, the messengers' backups, a whole
 iPhone. Nothing is installed on the phone. The app only lists, compares and copies; Allod's
 sources (see [`sources.md`](sources.md)) read the copies and do the merging.
@@ -101,8 +101,18 @@ Connect, then copy. Nothing to prepare on the phone.
   phone's own paths in it (`Pixel 8/DCIM/Camera/…`,
   `Pixel 8/Android/media/com.whatsapp/WhatsApp/…`); an iPhone's backup as Apple writes it, in
   `iPhone/Backup/`. Allod reads the folder in place, or it is imported.
-- **The server,** the same layout over WebDAV (`/dav/`, an app password) into a folder the user
-  picks. Later the app starts the import there itself.
+- **The server,** the same layout over WebDAV (`/dav/`) into a folder the user picks there. The
+  app connects through the browser: the user types the address, allows the app in Allod (signed
+  in as usual, the same code shown in both), and the app gets an app password of its own, which
+  ends 90 days after its last use and is revoked under Devices and apps (see "Connecting an app"
+  in spec/files.md). It is kept in the system's keychain (macOS Keychain, Windows Credential
+  Manager, the Secret Service on Linux); without one, in the app's data folder, which only the
+  user can read. The folder is a place (`My files/Phones/`) or "Photos upload", which takes
+  photos and videos into Photos (other files are left out and counted). A folder only to look
+  at is told before anything is copied. Each file goes straight from the phone into its upload,
+  nothing kept on this computer on the way; a file cut short is not kept (its length is sent
+  first). Certificates are checked against the system's, so a home server's own certificate
+  works once the system trusts it. Later the app starts the import there itself.
 
 What is new is told by name, size and time (to two seconds: FAT and exFAT disks keep no finer
 times). Hidden files and folders (thumbnails, Android's trash, WhatsApp's statuses) are left
@@ -110,6 +120,19 @@ out; on Windows, characters it doesn't take in names become `_`. A folder that i
 disk not connected) is not made anew. Nothing is deleted from the copy because it is gone
 from the phone. A file that changed under the same name (`msgstore.db.crypt15`) doesn't
 replace the copy: the one before it is kept beside it, its date added to its name.
+
+On the server this needs nothing the app remembers: each run compares the phone with what is
+there (PROPFIND, a folder at a time), so a copy made before by hand or by another app counts.
+
+**What the server has elsewhere.** Photos renames what it takes in and files it by date, so a
+photo imported before is not where the phone's layout would put it. When the chosen folder is
+in a Photos library ("Photos upload", or a folder of a library read in place), the app asks it
+which files it has: the phone works out the SHA-256 of each new file itself (`sha256sum`, so
+only the hashes come over), the app sends them (`POST` with `{"sha256": [...]}`, see "WebDAV" in
+spec/files.md), and leaves out what the library has, or had and let go (deleted, or a worse
+copy). Hashes are kept in the app's data folder by phone, path, size and time, a cache: the next
+run asks the phone only about files new to it. A place that is no Photos library answers 405,
+and everything new is sent.
 
 ## Keys
 
@@ -135,6 +158,9 @@ its own, asked for each time.
 - **iPhone:** libimobiledevice, over USB.
 
 ## Open
+
+- **A server certificate the system doesn't trust** (self-signed, without installing it): to
+  pin it on first sign-in.
 
 - **Wireless debugging** without an adb server: pairing (a code or QR) and the TLS connection.
 - **Checking a key** while the backup is still at hand ("this key opens it"), without storing

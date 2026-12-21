@@ -27,6 +27,11 @@ adb_client = { version = "4", default-features = false, features = ["usb"] }
 rsa = { version = "0.10", features = ["encoding", "getrandom"] }
 rand = { version = "0.10", features = ["thread_rng"] }
 rusb = "0.9"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+percent-encoding = "2"
+base64 = "0.23.1"
+keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "crypto-rust", "async-io"] }
+gethostname = "1"
 
 [dev-dependencies]
 tempfile = "3"

@@ -2,17 +2,32 @@
 
 mod android;
 mod copy;
+mod dav;
+mod known;
 mod plan;
+mod target;
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
+use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{Manager, State};
 
 use crate::copy::{Progress, Summary};
+use crate::dav::{Account, Server};
 use crate::plan::RemoteFile;
+use crate::target::{Folder, Target};
+
+/// The app's own folder: the server signed in to, the hashes worked out.
+static DATA: OnceLock<PathBuf> = OnceLock::new();
+
+fn data_dir() -> Result<&'static Path, String> {
+    DATA.get()
+        .map(PathBuf::as_path)
+        .ok_or_else(|| "the app has no folder of its own".into())
+}
 
 /// Set by "Stop" in the window; the copy stops, also inside a file.
 #[derive(Default)]
@@ -67,47 +82,126 @@ fn folder_name(name: &str) -> String {
     }
 }
 
-/// Copies what is new below `paths` on the phone into `target`/`phone`/.
+/// Where the copy goes, as the window says: a folder here, or one on the server.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Where {
+    Folder(String),
+    Server(String),
+}
+
+/// The server signed in to, as the window shows it.
+#[derive(Debug, Serialize)]
+struct ServerInfo {
+    url: String,
+    user: String,
+}
+
+#[tauri::command]
+fn server_account() -> Option<ServerInfo> {
+    let a = Account::load(data_dir().ok()?)?;
+    Some(ServerInfo {
+        url: a.url,
+        user: a.user,
+    })
+}
+
+/// Asks the server to connect this app: the page to allow it on, and the code it shows.
+#[tauri::command]
+async fn server_connect(url: String) -> Result<dav::Asked, String> {
+    blocking(move || dav::connect(&url)).await
+}
+
+/// Whether the user allowed it yet: `waiting`, `denied` or `connected` (then kept).
+#[tauri::command]
+async fn server_connect_answer(url: String, secret: String) -> Result<&'static str, String> {
+    blocking(move || {
+        Ok(match dav::answer_of(&url, &secret)? {
+            dav::Answer::Waiting => "waiting",
+            dav::Answer::Denied => "denied",
+            dav::Answer::Approved(account) => {
+                account.save(data_dir()?)?;
+                "connected"
+            }
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+fn server_sign_out() -> Result<(), String> {
+    Account::forget(data_dir()?);
+    Ok(())
+}
+
+/// The folders in a folder on the server (`/` for its places).
+#[tauri::command]
+async fn server_folders(path: String) -> Result<Vec<String>, String> {
+    blocking(move || {
+        let account = Account::load(data_dir()?).ok_or("Sign in to the server first.")?;
+        Server::new(&account).folders(&path)
+    })
+    .await
+}
+
+/// Copies what is new below `paths` on the phone into the phone's folder at `target`.
 #[tauri::command]
 async fn backup(
     id: String,
     paths: Vec<String>,
-    target: String,
+    target: Where,
     phone: String,
     copying: State<'_, Copying>,
     on_progress: Channel<Progress>,
 ) -> Result<Summary, String> {
     copying.cancel.store(false, Ordering::Relaxed);
-    let target = PathBuf::from(target);
-    // A disk that isn't connected: its path is not made anew.
-    if !target.is_dir() {
-        return Err(format!(
-            "The folder {} isn't there (a disk not connected?). Choose another.",
-            target.display()
-        ));
-    }
-    let phone_dir = target.join(folder_name(&phone));
-    let folder = phone_dir.to_string_lossy().into_owned();
-    let lister = id.clone();
-    let items = blocking(move || {
+    let cancel = copying.cancel.clone();
+    blocking(move || {
+        let name = folder_name(&phone);
+        let target: Box<dyn Target> = match target {
+            Where::Folder(dir) => Box::new(Folder::open(Path::new(&dir), &name)?),
+            Where::Server(dir) => {
+                let account = Account::load(data_dir()?).ok_or("Sign in to the server first.")?;
+                Box::new(Server::open(&account, &dir, &name)?)
+            }
+        };
+        let send = |p: Progress| {
+            let _ = on_progress.send(p);
+        };
+        send(Progress {
+            stage: "listing",
+            ..Progress::default()
+        });
         let mut files = Vec::new();
         for path in &paths {
-            files.extend(android::list_files(&lister, path)?);
+            files.extend(android::list_files(&id, path)?);
         }
-        Ok(plan::plan(&phone_dir, android::STORAGE, files))
-    })
-    .await?;
-    let cancel = copying.cancel.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+        let items = plan::plan(&*target, android::STORAGE, files)?;
+        let mut cache = known::Hashes::load(data_dir()?);
+        let hash = |paths: &[String]| android::sha256(&id, paths);
+        let (items, known) = known::leave_out_known(
+            items,
+            &*target,
+            &name,
+            &mut cache,
+            &hash,
+            &cancel,
+            &mut |files, files_total| {
+                send(Progress {
+                    stage: "hashing",
+                    files,
+                    files_total,
+                    ..Progress::default()
+                })
+            },
+        )?;
         let pull = |path: &str, out: &mut dyn std::io::Write| android::pull(&id, path, out);
-        let mut summary = copy::run(&items, &pull, &cancel, &mut |p| {
-            let _ = on_progress.send(p.clone());
-        });
-        summary.folder = Some(folder);
-        summary
+        let mut summary = copy::run(&items, &*target, &pull, &cancel, &mut |p| send(p.clone()));
+        summary.known = known;
+        summary.folder = target.local_folder();
+        Ok(summary)
     })
     .await
-    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -123,7 +217,8 @@ pub fn run() {
         .setup(|app| {
             // The key phones are signed in to with, when the Android SDK has none.
             if let Ok(dir) = app.path().app_data_dir() {
-                android::set_key_dir(dir);
+                android::set_key_dir(dir.clone());
+                let _ = DATA.set(dir);
             }
             Ok(())
         })
@@ -134,7 +229,12 @@ pub fn run() {
             phone_find_dir,
             phone_open_app,
             backup,
-            cancel_backup
+            cancel_backup,
+            server_account,
+            server_connect,
+            server_connect_answer,
+            server_sign_out,
+            server_folders
         ])
         .run(tauri::generate_context!())
         .expect("the app failed to start");

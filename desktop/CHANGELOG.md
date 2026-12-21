@@ -5,6 +5,19 @@ the section of its version from here.
 
 ## Unreleased
 
+## 0.2.0 — 2026-12-21
+
+- **Straight to your Allod server** (0.25.5 or later). Choose "On your Allod server", type its
+  address and allow the app in the browser (it shows the same code); then pick a folder there.
+  The app gets a password of its own, kept in the system's keychain, which ends 90 days after
+  its last use and is revoked in Allod under your name → Devices and apps. Files go from the
+  phone straight into the upload, nothing kept on this computer; a copy made there before, by
+  hand or by another app, counts.
+- **What Photos has already is left out,** also when it was renamed and filed by date: with
+  "Photos upload" (or a folder of a Photos library) the phone works out each new file's hash and
+  the server says which it has. Only the hashes come over; the next run asks the phone only
+  about new files.
+
 ## 0.1.0 — 2026-12-21
 
 - **Get things off an Android phone, guided.** Pick what you want (photos and videos, WhatsApp

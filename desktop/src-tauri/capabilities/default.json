@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window: the app's own commands, choosing a folder, and showing the copy",
+  "description": "The main window: the app's own commands, choosing a folder, showing the copy, and opening Allod in the browser to connect",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open", "opener:allow-reveal-item-in-dir"]
+  "permissions": ["core:default", "dialog:allow-open", "opener:default"]
 }

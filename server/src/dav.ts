@@ -1,8 +1,9 @@
 // WebDAV at /dav/, for phone backup apps (PhotoSync, FolderSync, …), the Files app, Finder and
 // Windows. The root lists the user's places as Files shows them, and an upload collection for
 // each Photos library they may add to: what is put there goes through the Photos intake. Basic
-// auth with app passwords only; cookies and the X-Allod header play no part here. See "WebDAV"
-// in spec/files.md.
+// auth with app passwords only; cookies and the X-Allod header play no part here. A POST asks
+// a Photos library which files it has, so an app sends only the rest. See "WebDAV" in
+// spec/files.md.
 
 import { randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -30,7 +31,7 @@ import { diskSpace } from "./usage.ts";
 
 export const DAV_PREFIX = "/dav";
 const METHODS =
-  "OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, COPY, MOVE, LOCK, UNLOCK";
+  "OPTIONS, GET, HEAD, PUT, POST, DELETE, PROPFIND, PROPPATCH, MKCOL, COPY, MOVE, LOCK, UNLOCK";
 const XML_TYPE = 'application/xml; charset="utf-8"';
 const MAX_XML = 1024 * 1024;
 const INTAKE_KIND = "webdav";
@@ -1280,6 +1281,37 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
     }
   }
 
+  /**
+   * POST {"sha256": [...]} on an upload collection or in a Photos library's folder: answers
+   * {"known": [...]}, those the library has or let go (an import would leave them out).
+   */
+  async function known(req: Request, user: User, c: Collection): Promise<void> {
+    const lib =
+      c.kind === "intake"
+        ? c.lib
+        : ctx.state.librariesFor(user.id).find((l) => l.id === c.id && l.app === "photos");
+    if (!lib) throw new HttpError(405, "only a Photos library tells what it has");
+    // JSON only: a form on another site can't send it without asking first.
+    if (!String(req.raw.headers["content-type"] ?? "").startsWith("application/json"))
+      throw new HttpError(415, "send JSON");
+    let asked: unknown;
+    try {
+      asked = (JSON.parse(await readText(req)) as { sha256?: unknown }).sha256;
+    } catch {
+      asked = undefined;
+    }
+    if (
+      !Array.isArray(asked) ||
+      asked.length > 10_000 ||
+      !asked.every((h) => typeof h === "string" && /^[0-9a-f]{64}$/.test(h))
+    )
+      throw new HttpError(400, 'send {"sha256": [...]}: up to 10,000 hashes, lower-case hex');
+    const photos = await ctx.photoLibrary(lib);
+    const out: string[] = [];
+    for (const sha of asked as string[]) if (photos.has(sha)) out.push(sha);
+    send(req, 200, JSON.stringify({ known: out }), { "content-type": "application/json" });
+  }
+
   async function spoolFor(lib: LibraryAccess): Promise<{ spool: string; root: string }> {
     const library = await ctx.photoLibrary(lib);
     const spool = spoolOf(library.root);
@@ -1318,7 +1350,8 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
       }
       const c = await collectionOf(user, segments[0]);
       if (!c) throw new HttpError(404, "no such place");
-      if (c.kind === "intake") await intake(req, user, c, segments.slice(1));
+      if (req.method === "POST") await known(req, user, c);
+      else if (c.kind === "intake") await intake(req, user, c, segments.slice(1));
       else await place(req, user, c, segments.slice(1));
     } catch (error) {
       if (req.res.headersSent) {

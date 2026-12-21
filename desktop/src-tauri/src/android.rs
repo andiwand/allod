@@ -336,6 +336,27 @@ pub fn open_app(id: &str, package: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The SHA-256 of files on the phone, worked out there (only the hashes come): by path.
+pub fn sha256(id: &str, paths: &[String]) -> Result<HashMap<String, String>, String> {
+    let quoted: Vec<String> = paths.iter().map(|p| quote(p)).collect();
+    let out = shell(
+        id,
+        &format!("sha256sum {} 2>/dev/null; true", quoted.join(" ")),
+    )?;
+    Ok(parse_sums(&out))
+}
+
+/// `sha256sum`'s lines: the hash, two spaces, the path.
+pub fn parse_sums(out: &str) -> HashMap<String, String> {
+    out.lines()
+        .filter_map(|line| {
+            let (hash, path) = line.trim_end_matches('\r').split_once("  ")?;
+            (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| (path.to_string(), hash.to_ascii_lowercase()))
+        })
+        .collect()
+}
+
 /// Copies a file from the phone into `out`.
 pub fn pull(id: &str, path: &str, out: &mut dyn Write) -> Result<(), String> {
     device(id)?.pull(path, out).map_err(|e| {
@@ -413,27 +434,96 @@ mod tests {
                 .any(|f| f.path == "/sdcard/DCIM/Camera/my photo.jpg")
         );
 
-        let tmp = tempfile::tempdir().unwrap();
-        let items = crate::plan::plan(tmp.path(), STORAGE, files.clone());
-        let pull = |path: &str, out: &mut dyn Write| pull(&id, path, out);
-        let summary = crate::copy::run(
-            &items,
-            &pull,
-            &std::sync::atomic::AtomicBool::new(false),
-            &mut |_| {},
-        );
-        assert!(summary.failed.is_empty(), "{:?}", summary.failed);
+        let sums = sha256(&id, &["/sdcard/DCIM/Camera/my photo.jpg".into()]).unwrap();
+        // "hi\n"
         assert_eq!(
-            std::fs::read(tmp.path().join("DCIM/Camera/my photo.jpg")).unwrap(),
+            sums["/sdcard/DCIM/Camera/my photo.jpg"],
+            "98ea6e4f216f2fb4b69fff9b3a44842c38686ca685f3f55dc48c5d3fb1107be4"
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = crate::target::Folder::open(tmp.path(), "P").unwrap();
+        copies_twice(&id, &folder, &files);
+        assert_eq!(
+            std::fs::read(tmp.path().join("P/DCIM/Camera/my photo.jpg")).unwrap(),
             b"hi\n"
         );
-        assert!(crate::plan::plan(tmp.path(), STORAGE, files).is_empty());
+    }
+
+    /// Copies `files` to `target`; the second time nothing is new.
+    fn copies_twice(id: &str, target: &dyn crate::target::Target, files: &[RemoteFile]) {
+        let items = crate::plan::plan(target, STORAGE, files.to_vec()).unwrap();
+        assert!(!items.is_empty());
+        let pull = |path: &str, out: &mut dyn Write| pull(id, path, out);
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let summary = crate::copy::run(&items, target, &pull, &never, &mut |_| {});
+        assert!(summary.failed.is_empty(), "{:?}", summary.failed);
+        assert_eq!(summary.copied, items.len());
+        assert!(
+            crate::plan::plan(target, STORAGE, files.to_vec())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// Against an Allod server too: `ALLOD_TEST_DAV="<url> <user> <app password> <folder>"`, and
+    /// `ALLOD_TEST_DAV_KNOWN`: how many files the server should have already.
+    #[test]
+    #[ignore = "needs an emulator and an Allod server"]
+    fn sends_an_emulator_to_a_server() {
+        use crate::known::{Hashes, leave_out_known};
+        let id = std::env::var("ALLOD_TEST_PHONE").expect("ALLOD_TEST_PHONE");
+        assert!(id.starts_with("emulator-"));
+        let dav = std::env::var("ALLOD_TEST_DAV").expect("ALLOD_TEST_DAV");
+        let [url, user, password, folder] = dav.splitn(4, ' ').collect::<Vec<_>>()[..] else {
+            panic!("ALLOD_TEST_DAV: <url> <user> <app password> <folder>");
+        };
+        let account = crate::dav::Account {
+            url: crate::dav::dav_url(url),
+            user: user.into(),
+            password: password.into(),
+        };
+        let server = crate::dav::Server::open(&account, folder, "Emulator").unwrap();
+        let files = list_files(&id, "/sdcard/DCIM").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let hash = |paths: &[String]| sha256(&id, paths);
+        let to_send = || {
+            let items = crate::plan::plan(&server, STORAGE, files.clone()).unwrap();
+            let mut cache = Hashes::load(tmp.path());
+            leave_out_known(
+                items,
+                &server,
+                "E",
+                &mut cache,
+                &hash,
+                &never,
+                &mut |_, _| {},
+            )
+            .unwrap()
+        };
+        let (items, known) = to_send();
+        if let Ok(n) = std::env::var("ALLOD_TEST_DAV_KNOWN") {
+            assert_eq!(known, n.parse::<usize>().unwrap());
+        }
+        let pull = |path: &str, out: &mut dyn Write| pull(&id, path, out);
+        let summary = crate::copy::run(&items, &server, &pull, &never, &mut |_| {});
+        assert!(summary.failed.is_empty(), "{:?}", summary.failed);
+        assert_eq!(summary.copied + summary.refused, items.len());
+        assert!(to_send().0.is_empty());
     }
 
     #[test]
     fn quotes_for_the_shell() {
         assert_eq!(quote("/sdcard/DCIM"), "'/sdcard/DCIM'");
         assert_eq!(quote("Ben's"), "'Ben'\\''s'");
+    }
+
+    #[test]
+    fn reads_sums() {
+        let sums = parse_sums(&format!("{}  /sdcard/a b.jpg\r\nnope\n", "AB".repeat(32)));
+        assert_eq!(sums.len(), 1);
+        assert_eq!(sums["/sdcard/a b.jpg"], "ab".repeat(32));
     }
 
     #[test]

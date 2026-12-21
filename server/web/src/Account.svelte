@@ -45,6 +45,8 @@ interface AppPassword {
   name: string;
   createdAt: string;
   lastUsedAt: string | null;
+  /** Made by connecting an app: ends unless used. */
+  expiresAt: string | null;
 }
 
 // App passwords: for backup apps and file managers that speak WebDAV.
@@ -212,7 +214,7 @@ async function change(e: SubmitEvent) {
           <li>
             <span>
               <strong>{d.name}</strong>
-              <small>{d.lastUsedAt ? `Last used ${formatWhen(d.lastUsedAt)}` : "Not used yet"}</small>
+              <small>{d.lastUsedAt ? `Last used ${formatWhen(d.lastUsedAt)}` : "Not used yet"}{d.expiresAt ? (Date.parse(d.expiresAt) < Date.now() ? " · ended" : ` · ends ${formatWhen(d.expiresAt)} unless used`) : ""}</small>
             </span>
             <button type="button" class="btn small quiet" onclick={() => revoke(d)}>Revoke</button>
           </li>

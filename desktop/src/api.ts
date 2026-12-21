@@ -4,6 +4,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type { PhoneInfo, RemoteStat } from "./guides/engine.ts";
 
 export interface Progress {
+  stage: "listing" | "hashing" | "copying";
   files: number;
   filesTotal: number;
   bytes: number;
@@ -15,10 +16,34 @@ export interface Summary {
   copied: number;
   kept: number;
   bytes: number;
+  known: number;
+  refused: number;
   cancelled: boolean;
   folder: string | null;
   failed: [string, string][];
 }
+
+/** Where the copy goes: a folder here, or one on the server (`/My files/Phone`). */
+export type Target = { folder: string } | { server: string };
+
+export interface ServerInfo {
+  url: string;
+  user: string;
+}
+
+export const serverAccount = () => invoke<ServerInfo | null>("server_account");
+/** Asked to connect: the code shown here and in the browser, the page to allow it on. */
+export interface Asked {
+  code: string;
+  secret: string;
+  page: string;
+}
+
+export const serverConnect = (url: string) => invoke<Asked>("server_connect", { url });
+export const serverConnectAnswer = (url: string, secret: string) =>
+  invoke<"waiting" | "denied" | "connected">("server_connect_answer", { url, secret });
+export const serverSignOut = () => invoke<void>("server_sign_out");
+export const serverFolders = (path: string) => invoke<string[]>("server_folders", { path });
 
 export const phones = () => invoke<PhoneInfo[]>("phones");
 export const stat = (id: string, path: string) =>
@@ -30,7 +55,7 @@ export const openApp = (id: string, pkg: string) =>
 export const cancelBackup = () => invoke<void>("cancel_backup");
 
 export function backup(
-  args: { id: string; paths: string[]; target: string; phone: string },
+  args: { id: string; paths: string[]; target: Target; phone: string },
   onProgress: (p: Progress) => void,
 ): Promise<Summary> {
   const channel = new Channel<Progress>();

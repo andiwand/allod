@@ -1,5 +1,4 @@
 <script lang="ts">
-import { open } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { onDestroy } from "svelte";
 import * as api from "./api.ts";
@@ -16,6 +15,7 @@ import {
   type RemoteStat,
 } from "./guides/engine.ts";
 import type { Guide } from "./guides/index.ts";
+import TargetPicker from "./TargetPicker.svelte";
 
 let {
   guide,
@@ -36,7 +36,8 @@ const trouble: Partial<Record<PhoneInfo["state"], string>> = {
 };
 let done = $state(new Set<string>());
 const vars: Record<string, string> = {};
-let target = $state<string | undefined>(localStorage.getItem(TARGET_KEY) ?? undefined);
+let target = $state<api.Target | undefined>(savedTarget());
+let picking = $state(false);
 let copied = $state(false);
 let startedAt = Date.now() / 1000;
 let hints = $state<string[]>([]);
@@ -53,13 +54,26 @@ const share = $derived(
   progress?.bytesTotal ? Math.min(100, (100 * progress.bytes) / progress.bytesTotal) : 0,
 );
 
+/** The place chosen before; a plain path from before servers is a folder. */
+function savedTarget(): api.Target | undefined {
+  const saved = localStorage.getItem(TARGET_KEY);
+  if (!saved) return undefined;
+  try {
+    const t = JSON.parse(saved) as api.Target;
+    if (typeof t === "object" && t !== null && ("folder" in t || "server" in t)) return t;
+  } catch {}
+  return { folder: saved };
+}
+
+const label = (t: api.Target) => ("folder" in t ? t.folder : `Allod server: ${t.server}`);
+
 function context(): Context {
   const id = phone?.id;
   return {
     phones,
     phone,
     vars,
-    target,
+    target: target && label(target),
     copied,
     startedAt,
     now: Date.now() / 1000,
@@ -102,13 +116,11 @@ function skip() {
   tick();
 }
 
-async function chooseTarget() {
-  const dir = await open({ directory: true, title: "Where the copy goes" });
-  if (typeof dir === "string") {
-    target = dir;
-    localStorage.setItem(TARGET_KEY, dir);
-    tick();
-  }
+function chooseTarget(t: api.Target) {
+  target = t;
+  picking = false;
+  localStorage.setItem(TARGET_KEY, JSON.stringify(t));
+  tick();
 }
 
 async function start() {
@@ -177,11 +189,21 @@ async function start() {
             {#if s.check.kind === "target" || s.check.kind === "copied"}
               <div class="fact">
                 <Glyph name="folder" size={16} />
-                <b class="path">{target ?? "No folder chosen"}</b>
+                <b class="path">{target ? label(target) : "Nothing chosen yet"}</b>
               </div>
             {/if}
 
-            {#if s.check.kind === "copied" && progress}
+            {#if s.check.kind === "target" || (s.check.kind === "copied" && picking)}
+              <TargetPicker onchoose={chooseTarget} />
+            {/if}
+            {#if s.check.kind === "copied" && progress?.stage === "listing"}
+              <p class="current">Looking at what is on the phone and what is there already…</p>
+            {:else if s.check.kind === "copied" && progress?.stage === "hashing"}
+              <p class="current">
+                Asking the server what it has: {progress.files} of {progress.filesTotal} files looked at
+                on the phone
+              </p>
+            {:else if s.check.kind === "copied" && progress}
               <div class="progress">
                 <div class="bar"><i style:width="{share}%"></i></div>
                 <div class="numbers">
@@ -214,9 +236,6 @@ async function start() {
                   {s.open.label}
                 </button>
               {/if}
-              {#if s.check.kind === "target"}
-                <button class="btn" onclick={chooseTarget}>Choose a folder</button>
-              {/if}
               {#if s.check.kind === "copied"}
                 {#if copying}
                   <button class="btn ghost" onclick={() => api.cancelBackup()}>Stop</button>
@@ -224,7 +243,9 @@ async function start() {
                   <button class="btn" disabled={phone?.state !== "ready"} onclick={start}>
                     <Glyph name="download" size={16} /> Start copying
                   </button>
-                  <button class="btn quiet" onclick={chooseTarget}>Another folder</button>
+                  {#if !picking}
+                    <button class="btn quiet" onclick={() => (picking = true)}>Another place</button>
+                  {/if}
                 {/if}
               {/if}
               {#if s.skip}
@@ -257,6 +278,8 @@ async function start() {
           <div><b>{summary.copied}</b><span>files copied</span></div>
           <div><b>{bytes(summary.bytes)}</b><span>new</span></div>
           {#if summary.kept > 0}<div><b>{summary.kept}</b><span>older copies kept</span></div>{/if}
+          {#if summary.known > 0}<div><b>{summary.known}</b><span>on the server already</span></div>{/if}
+          {#if summary.refused > 0}<div><b>{summary.refused}</b><span>not photos, left out</span></div>{/if}
         </div>
       {/if}
       {#each guide.after as p}

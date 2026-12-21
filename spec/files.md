@@ -152,6 +152,15 @@ drive").
   Cookies and the X-Allod header play no part in `/dav/`, and the API takes no app passwords.
   The API at `/api/me/app-passwords`: GET lists, POST `{name}` answers the password once,
   DELETE `/:id` revokes.
+- **Connecting an app** (the phone backup), so it gets an app password without anyone typing
+  one: the app asks (`POST /api/connect` `{name}`, no sign-in) and gets a code (`ABCD-EFGH`, ten
+  minutes), a secret and the page `/connect?code=…`, which it opens in the browser. There the
+  user, signed in as usual, sees the app's name and the code (the app shows it too) and allows
+  it or not (`POST /api/connect/:code` `{approve}`). The app asks for the answer with its secret
+  every few seconds (`POST /api/connect-answer` `{secret}`: waiting, denied, or approved with
+  the username and the password, given once). Such an app password ends 90 days after it was
+  last used (or made); Devices and apps shows when, and revoking ends it at once. At most 100
+  codes wait at once. The app never sees the account password.
 - **The root** lists collections, named after the places (unique, ignoring case; of two with
   the same name the newer gets its id added, " (12)"):
   - each **place** as Files shows it, with the same rights: My files, folders an admin gives
@@ -177,7 +186,10 @@ drive").
   kept), COPY and MOVE (Destination, Overwrite T/F, also between places: then copied over),
   PROPPATCH (answered, not stored, except a file's date:
   getlastmodified or Win32LastModifiedTime), LOCK and UNLOCK (tokens only, nothing is really
-  locked: enough for Finder and Windows to write).
+  locked: enough for Finder and Windows to write), and POST on an upload collection or in a
+  Photos library's folder: `{"sha256": [...]}` (up to 10,000, lower-case hex, sent as JSON)
+  answers `{"known": [...]}`, those the library has or let go, so an app (the phone backup)
+  sends only the rest; elsewhere 405.
 - **Rules as in Files:** paths are checked the same way; hidden names can't be reached, and
   what clients write there anyway (Finder's `._` files, `.DS_Store`) is let go: answered, not
   kept. A write into a Photos folder read in place makes Photos read it again.

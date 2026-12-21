@@ -24,6 +24,7 @@ import {
   writeAtomic,
 } from "@allod/seal/node";
 import { appPasswordRoutes } from "./app-passwords.ts";
+import { connectRoutes } from "./connect.ts";
 import { AccessError, type Context, QuotaError } from "./context.ts";
 import { davAccountRoutes } from "./dav-accounts.ts";
 import {
@@ -285,6 +286,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   });
 
   appPasswordRoutes(router, ctx, userOf);
+  connectRoutes(router, ctx, userOf);
   keyRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
   mailRoutes(router, ctx, userOf, (req) => auth.get(req)?.session);
   shareRoutes(router, ctx, userOf, (req) => auth.get(req)?.user);

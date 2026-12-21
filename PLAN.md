@@ -74,7 +74,8 @@ formats in the specs.
    copy of the phone, readable without Allod, which Allod can read in place) or straight to the
    server. Allod's sources do the decrypting and merging, so the app only lists, compares and
    copies; it never stores a key. Built: the Android tasks (photos, WhatsApp, Signal, voice memos
-   and documents) to a folder, over USB; released as `desktop-vX.Y.Z`.
+   and documents) to a folder or the server (WebDAV, leaving out what a Photos library has
+   already, by hash), over USB; released as `desktop-vX.Y.Z`.
    - **Android** over the adb protocol (a Rust client in the app, straight over USB; wireless
      debugging through Google's `adb` for now): WhatsApp's end-to-end
      encrypted backup (with its 64-digit key) and `Media/`, Signal's on-device backup, the

@@ -24,6 +24,7 @@ import Account from "./Account.svelte";
 import Libraries from "./admin/Libraries.svelte";
 import Server from "./admin/Server.svelte";
 import Users from "./admin/Users.svelte";
+import Connect from "./Connect.svelte";
 import Home from "./Home.svelte";
 import Import from "./Import.svelte";
 import { route } from "./router.svelte.ts";
@@ -248,6 +249,8 @@ $effect(() => {
         <Home name={user.displayName.split(" ")[0]} navigate={route.go} />
       {:else if section === "search"}
         <Search q={route.params.get("q") ?? ""} navigate={route.go} />
+      {:else if section === "connect"}
+        <Connect code={route.params.get("code") ?? ""} navigate={route.go} />
       {:else if section === "import"}
         <Import {libraries} params={route.params} onImported={refreshMe} navigate={route.go} />
       {:else if section === "admin" && user.isAdmin}

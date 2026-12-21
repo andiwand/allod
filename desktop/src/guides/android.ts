@@ -33,7 +33,7 @@ const copy: Step[] = [
     id: "target",
     title: "Choose where the copy goes",
     text: [
-      "A folder on this computer, or one Allod reads in place. The phone gets a folder of its own in it, with its files where they are on the phone.",
+      "A folder on this computer (Allod can read it in place), or one on your Allod server. The phone gets a folder of its own in it, with its files where they are on the phone.",
     ],
     check: { kind: "target" },
   },

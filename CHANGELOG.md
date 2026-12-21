@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.25.5 — 2026-12-21
+
+- **WebDAV tells which photos a library has.** A POST with the SHA-256 of files, on "Photos
+  upload" or in a Photos folder, answers which of them the library has (or deleted), so the
+  phone backup sends only the rest. See "WebDAV" in spec/files.md.
+- **Connecting an app through the browser.** The phone backup asks for a code and opens Allod;
+  you allow it there, signed in as usual, and it gets an app password of its own without anyone
+  typing one. Such a password ends 90 days after it was last used; Devices and apps shows when,
+  and revoking it ends it at once. See "Connecting an app" in spec/files.md.
+
 ## 0.25.4 — 2026-12-21
 
 - **A photo folder that turns out to be read-only no longer fails its scan.** A library told it
