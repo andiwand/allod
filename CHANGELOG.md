@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.22.1 — 2026-12-21
 
 - **Allod opens at once again.** Before showing anything, the app waited for the server to add up
