@@ -16,6 +16,7 @@ import {
   Empty,
   get,
   Icon,
+  MediaStage,
   type Picked,
   pickedFiles,
   plural,
@@ -31,7 +32,6 @@ import {
   uniqueZipNames,
   upload,
   type ZipFile,
-  Zoomable,
   zipBlob,
 } from "@allod/web-ui";
 import { untrack } from "svelte";
@@ -352,19 +352,6 @@ function step(by: 1 | -1) {
 }
 /** Pictures a browser shows itself: zoomed in, the file instead of the large thumbnail. */
 const SHARP = /\.(jpe?g|png|gif|webp|avif)$/i;
-/** Whether the picture is zoomed in (a swipe then moves it, not to the next file). */
-let zoomed = $state(false);
-let swipeX: number | null = null;
-function swipeDown(e: PointerEvent) {
-  // Not on a video: dragging there seeks.
-  swipeX = (e.target as Element).closest("video, header") ? null : e.clientX;
-}
-function swipeUp(e: PointerEvent) {
-  if (swipeX === null) return;
-  const dx = e.clientX - swipeX;
-  swipeX = null;
-  if (Math.abs(dx) > 60) step(dx < 0 ? 1 : -1);
-}
 
 /** Opens a folder, or shows a file: by the address, which `opened` then follows. */
 function open(e: Entry) {
@@ -976,16 +963,8 @@ const daysLeft = (i: BinItem, days: number) =>
   Math.max(0, days - Math.floor((Date.now() - Date.parse(i.deletedAt)) / 86_400_000));
 </script>
 
-<svelte:window
-  onkeydown={(e) => {
-    if (!preview) return;
-    if (e.key === "Escape") shut();
-    // A video's own controls take the arrows (seeking, the volume).
-    else if ((e.target as Element | null)?.closest?.("video")) return;
-    else if (e.key === "ArrowLeft") step(-1);
-    else if (e.key === "ArrowRight") step(1);
-  }}
-/>
+<!-- ← and → are the preview's stage's (MediaStage). -->
+<svelte:window onkeydown={(e) => preview && e.key === "Escape" && shut()} />
 
 <div
   class="page"
@@ -1196,7 +1175,7 @@ const daysLeft = (i: BinItem, days: number) =>
 
 {#if preview}
   {@const shown = preview}
-  <div class="preview" role="dialog" aria-modal="true" aria-label={label(shown)} tabindex="-1" onpointerdown={swipeDown} onpointerup={swipeUp}>
+  <div class="preview" role="dialog" aria-modal="true" aria-label={label(shown)}>
     <header>
       <strong>{label(shown)}</strong>
       {#if shown.encrypted}
@@ -1206,14 +1185,18 @@ const daysLeft = (i: BinItem, days: number) =>
       {/if}
       <button class="icon-btn" aria-label="Close (Esc)" bind:this={previewClose} onclick={shut}><Icon name="close" /></button>
     </header>
-    {#if isVideo(shown)}
-      <!-- svelte-ignore a11y_media_has_caption -->
-      <video src={shown.encrypted ? previewSrc : fileUrl(shown)} controls autoplay></video>
-    {:else}
-      <Zoomable src={shown.encrypted ? previewSrc : thumbUrl(shown, "l")} alt={label(shown)} bind:zoomed {...!shown.encrypted && SHARP.test(shown.name) ? { full: fileUrl(shown) } : {}} />
-    {/if}
-    {#if beside(-1)}<button class="nav prev" onclick={() => step(-1)} aria-label="Previous file" title="Previous (←)"><Icon name="left" size={28} /></button>{/if}
-    {#if beside(1)}<button class="nav next" onclick={() => step(1)} aria-label="Next file" title="Next (→)"><Icon name="right" size={28} /></button>{/if}
+    <MediaStage
+      media={isVideo(shown)
+        ? { kind: "video", src: shown.encrypted ? previewSrc : fileUrl(shown) }
+        : {
+            kind: "image",
+            src: shown.encrypted ? previewSrc : thumbUrl(shown, "l"),
+            alt: label(shown),
+            full: !shown.encrypted && SHARP.test(shown.name) ? fileUrl(shown) : undefined,
+          }}
+      {...beside(-1) ? { onPrevious: () => step(-1) } : {}}
+      {...beside(1) ? { onNext: () => step(1) } : {}}
+    />
   </div>
 {/if}
 
@@ -1763,50 +1746,6 @@ const daysLeft = (i: BinItem, days: number) =>
   }
   .preview .icon-btn {
     color: inherit;
-  }
-  /* As in Photos' viewer: round arrows at the sides, shown on hover; a phone swipes instead. */
-  .preview .nav {
-    position: absolute;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 48px;
-    height: 48px;
-    border-radius: 50%;
-    border: 0;
-    background: rgb(255 255 255 / 0.08);
-    color: #fff;
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-    opacity: 0;
-    transition: opacity 0.2s, background 0.2s;
-  }
-  .preview:hover .nav,
-  .preview .nav:focus-visible {
-    opacity: 1;
-  }
-  .preview .nav:hover {
-    background: rgb(255 255 255 / 0.18);
-  }
-  .preview .prev {
-    left: 16px;
-  }
-  .preview .next {
-    right: 16px;
-  }
-  @media (hover: none) {
-    .preview .nav {
-      display: none;
-    }
-  }
-
-  .preview img,
-  .preview video {
-    max-width: 100%;
-    max-height: 100%;
-    margin: auto;
-    object-fit: contain;
-    min-height: 0;
   }
   @media (max-width: 800px) {
     .page {

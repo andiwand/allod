@@ -79,6 +79,8 @@ folder they are in, people set for all of them at once.
   double-click) to zoom in there and back out, a trackpad's pinch or the wheel on a computer.
   Zoomed in, a picture a browser shows itself (JPEG, PNG, GIF, WebP, AVIF) is loaded whole
   instead of the large thumbnail; zoomed, a swipe moves the picture, not to the next file.
+  Photos' viewer is the same stage (`MediaStage` in web-ui: the picture or video, the arrows,
+  ← →, the swipe, the zoom), with its own header, details and versions around it.
 
 ## Search
 

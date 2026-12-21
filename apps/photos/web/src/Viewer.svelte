@@ -1,7 +1,16 @@
 <script lang="ts">
 // Full-screen viewer: one photo or video at a time, arrows and swipes to move, an info panel
 // that shows what Allod knows about the file and where it came from.
-import { Dialog, del, formatDateTime, get, Icon, post } from "@allod/web-ui";
+import {
+  Dialog,
+  del,
+  formatDateTime,
+  get,
+  Icon,
+  type Media,
+  MediaStage,
+  post,
+} from "@allod/web-ui";
 import { onMount, untrack } from "svelte";
 import {
   deleteEncrypted,
@@ -205,9 +214,8 @@ function key(e: KeyboardEvent) {
   if (confirmDelete || e.metaKey || e.ctrlKey || e.altKey) return;
   // Typing or choosing in a field (the tag menu) isn't a shortcut.
   if ((e.target as Element | null)?.closest?.("input, select, textarea")) return;
-  if (e.key === "ArrowRight") go(1);
-  else if (e.key === "ArrowLeft") go(-1);
-  else if (e.key === "Escape") onClose();
+  // ← and → are the stage's (MediaStage).
+  if (e.key === "Escape") onClose();
   else if (e.key === "i") info = !info;
   else if (e.key.toLowerCase() === "r" && rotatable) rotate(e.shiftKey ? -90 : 90);
   else if ((e.key === "Delete" || e.key === "Backspace") && canWrite) {
@@ -223,17 +231,28 @@ function openDelete() {
   confirmDelete = true;
 }
 
-// Swipes move to the neighbours; a drag on a video's controls doesn't.
-let startX: number | null = null;
-function pointerDown(e: PointerEvent) {
-  startX = (e.target as Element).closest("video") ? null : e.clientX;
-}
-function pointerUp(e: PointerEvent) {
-  if (startX === null) return;
-  const dx = e.clientX - startX;
-  startX = null;
-  if (Math.abs(dx) > 60) go(dx < 0 ? 1 : -1);
-}
+/** What the stage shows: the live photo's moment while it plays, else the video or picture. */
+const media: Media = $derived(
+  playingLive && live
+    ? {
+        kind: "video",
+        src: fileUrl(library, live.path),
+        controls: false,
+        onended: () => (playingLive = false),
+      }
+    : shown.kind === "video"
+      ? {
+          kind: "video",
+          src: fileUrl(library, shown.path),
+          poster: thumbUrl(library, shown.path, "l", shown.rotation),
+        }
+      : {
+          kind: "image",
+          src: viewUrl(library, shown.path, shown.rotation),
+          alt: "",
+          placeholder: thumbUrl(library, shown.path, "s", shown.rotation),
+        },
+);
 
 async function remove() {
   deleting = true;
@@ -340,22 +359,8 @@ async function stackAction(action: "cover" | "unstack") {
     </div>
   </header>
 
-  <div class="stage" onpointerdown={pointerDown} onpointerup={pointerUp} role="presentation">
-    {#key shown.path + (playingLive ? ":live" : "")}
-      {#if playingLive && live}
-        <!-- svelte-ignore a11y_media_has_caption -->
-        <video src={fileUrl(library, live.path)} autoplay playsinline onended={() => (playingLive = false)}></video>
-      {:else if shown.kind === "video"}
-        <!-- svelte-ignore a11y_media_has_caption -->
-        <video src={fileUrl(library, shown.path)} poster={thumbUrl(library, shown.path, "l", shown.rotation)} controls autoplay playsinline></video>
-      {:else}
-        <img
-          src={viewUrl(library, shown.path, shown.rotation)}
-          alt=""
-          style:background-image="url({thumbUrl(library, shown.path, "s", shown.rotation)})"
-        />
-      {/if}
-    {/key}
+  <div class="stage">
+    <MediaStage media={media} {...index > 0 ? { onPrevious: () => go(-1) } : {}} {...index < items.length - 1 ? { onNext: () => go(1) } : {}} />
     {#if versions.length > 1}
       <div class="versions" role="group" aria-label="Versions" onpointerdown={(e) => e.stopPropagation()}>
         {#each versions as v, n (v.path)}
@@ -370,12 +375,6 @@ async function stackAction(action: "cover" | "unstack") {
           <button class="pill" onclick={() => stackAction("unstack")}><Icon name="close" size={15} /> Take out</button>
         {/if}
       </div>
-    {/if}
-    {#if index > 0}
-      <button class="nav prev" onclick={() => go(-1)} aria-label="Previous"><Icon name="left" size={28} /></button>
-    {/if}
-    {#if index < items.length - 1}
-      <button class="nav next" onclick={() => go(1)} aria-label="Next"><Icon name="right" size={28} /></button>
     {/if}
   </div>
 
@@ -618,53 +617,6 @@ async function stackAction(action: "cover" | "unstack") {
     display: grid;
     place-items: center;
     min-height: 0;
-    padding: 0 12px 16px;
-    touch-action: pan-y;
-  }
-  .stage img,
-  .stage video {
-    max-width: 100%;
-    max-height: calc(100dvh - 80px);
-    object-fit: contain;
-    border-radius: 4px;
-    background-size: contain;
-    background-position: center;
-    background-repeat: no-repeat;
-    animation: fade 0.25s var(--ease);
-    user-select: none;
-  }
-  .nav {
-    position: absolute;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 48px;
-    height: 48px;
-    border-radius: 50%;
-    border: 0;
-    background: rgb(255 255 255 / 0.08);
-    color: #fff;
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-    opacity: 0;
-    transition: opacity 0.2s, background 0.2s;
-  }
-  .stage:hover .nav {
-    opacity: 1;
-  }
-  .nav:hover {
-    background: rgb(255 255 255 / 0.18);
-  }
-  .prev {
-    left: 16px;
-  }
-  .next {
-    right: 16px;
-  }
-  @media (hover: none) {
-    .nav {
-      display: none;
-    }
   }
   aside {
     grid-row: 2;

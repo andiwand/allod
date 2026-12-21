@@ -6,6 +6,7 @@ export * from "./drop.ts";
 export { default as Empty } from "./Empty.svelte";
 export * from "./format.ts";
 export { default as Icon, type IconName } from "./Icon.svelte";
+export { default as MediaStage, type Media } from "./MediaStage.svelte";
 export { default as ShareLink } from "./ShareLink.svelte";
 export { default as EncryptionSection } from "./seal/EncryptionSection.svelte";
 export type { KeyringState, SealMode } from "./seal/keyring.ts";

@@ -2,9 +2,12 @@
 
 ## Unreleased
 
-- **Zoom in Files' preview.** Pinch a picture on a phone (one finger moves it), tap twice or
-  double-click to zoom in and out, pinch on a trackpad or use the wheel on a computer. Zoomed in,
-  the picture itself is loaded instead of its preview, so the detail is there.
+- **Zoom in Photos and in Files' preview.** Pinch a picture on a phone (one finger moves it),
+  tap twice or double-click to zoom in and out, pinch on a trackpad or use the wheel on a
+  computer. Zoomed in, Files loads the picture itself instead of its preview, so the detail is
+  there (Photos shows the picture itself already).
+- **One viewer for pictures.** Photos and Files' preview show a picture or video the same way:
+  the same arrows, keys, swipe and zoom.
 
 ## 0.25.2 — 2026-12-21
 

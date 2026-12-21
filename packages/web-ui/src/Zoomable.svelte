@@ -7,8 +7,16 @@ let {
   src,
   full,
   alt,
+  placeholder,
   zoomed = $bindable(false),
-}: { src: string | undefined; full?: string; alt: string; zoomed?: boolean } = $props();
+}: {
+  src: string | undefined;
+  full?: string | undefined;
+  alt: string;
+  /** A small picture shown under it until it has loaded. */
+  placeholder?: string | undefined;
+  zoomed?: boolean;
+} = $props();
 
 const MAX = 8;
 let box: HTMLDivElement | undefined = $state();
@@ -198,6 +206,7 @@ $effect(() => {
     draggable="false"
     class:moving
     style:transform="translate({x}px, {y}px) scale({scale})"
+    style:background-image={placeholder ? `url("${placeholder}")` : undefined}
     style:width={sharp ? `${sharp.w}px` : undefined}
     style:height={sharp ? `${sharp.h}px` : undefined}
   />
@@ -223,11 +232,21 @@ $effect(() => {
     max-width: 100%;
     max-height: 100%;
     object-fit: contain;
+    border-radius: 4px;
     user-select: none;
     -webkit-user-select: none;
     transform-origin: center;
     transition: transform 0.18s ease-out;
     will-change: transform;
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+    animation: appear 0.25s ease-out;
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
   }
   img.moving {
     transition: none;
