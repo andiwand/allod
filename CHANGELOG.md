@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.25.4 — 2026-12-21
+
 - **A photo folder that turns out to be read-only no longer fails its scan.** A library told it
   may change a folder read in place (`write = true`), on a mount that takes no writing, failed
   the whole scan when it folded a worse copy into a better one: the copy couldn't be deleted,
