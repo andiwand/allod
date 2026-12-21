@@ -1,7 +1,6 @@
 // A small HTTP toolkit: a router with path parameters, JSON in and out, files with byte ranges.
 
-import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { type FileHandle, open } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, extname } from "node:path";
 
@@ -174,12 +173,30 @@ export async function sendFile(
   path: string,
   options: { cache?: string; download?: string; type?: string; untrusted?: boolean } = {},
 ): Promise<void> {
-  let info: Awaited<ReturnType<typeof stat>>;
+  // Size and bytes from one open file: a file replaced meanwhile (written next to it, then
+  // renamed over it) would otherwise send the new one's bytes cut to the old one's length.
+  let file: FileHandle;
   try {
-    info = await stat(path);
+    file = await open(path, "r");
   } catch {
     throw new HttpError(404, "not found");
   }
+  let streaming = false;
+  try {
+    await sendOpen(req, path, file, options, () => (streaming = true));
+  } finally {
+    if (!streaming) await file.close().catch(() => {});
+  }
+}
+
+async function sendOpen(
+  req: Request,
+  path: string,
+  file: FileHandle,
+  options: { cache?: string; download?: string; type?: string; untrusted?: boolean },
+  streams: () => void,
+): Promise<void> {
+  const info = await file.stat();
   if (!info.isFile()) throw new HttpError(404, "not found");
   const size = info.size;
   const etag = `"${info.size.toString(36)}-${Math.floor(info.mtimeMs).toString(36)}"`;
@@ -235,8 +252,10 @@ export async function sendFile(
     req.res.end();
     return;
   }
+  streams();
   await new Promise<void>((resolve, reject) => {
-    const stream = createReadStream(path, { start, end });
+    // It closes the file when done or destroyed.
+    const stream = file.createReadStream({ start, end });
     stream.on("error", reject);
     req.res.on("close", () => {
       stream.destroy();
