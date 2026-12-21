@@ -278,7 +278,7 @@ $effect(() => {
           <img src={item.mark} alt="" width="24" height="24" /><span>{item.label}</span>
         </a>
       {/each}
-      <button class:active={account} onclick={() => (account = true)}>
+      <button class:active={account || more.some((n) => n.id === section)} onclick={() => (account = true)}>
         <span class="you">
           <Icon name="users" size={24} />
           {#if seal.ready && seal.setUp}<span class="badge" class:open={!seal.locked} title={seal.locked ? "Locked" : "Unlocked"}><Icon name={seal.locked ? "lock" : "unlock"} size={12} stroke={2.2} /></span>{/if}

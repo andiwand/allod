@@ -62,8 +62,11 @@ export interface UsageStore {
   save(all: Record<string, Known>): void;
 }
 
-/** A walked usage and when it was walked; `at` 0: something changed since. */
-type Known = { bytes: number; at: number };
+/**
+ * A walked usage, when it was walked (`at` 0: something changed since) and over which folders:
+ * a sum over others (a library added, read in place, given to someone) is out of date.
+ */
+type Known = { bytes: number; at: number; folders?: string };
 
 /** Watches folders, telling every change (see TreeWatch); `ok` false once it stopped working. */
 export interface UsageWatch {
@@ -122,9 +125,10 @@ export class UsageCache {
     );
   }
 
-  private fresh(key: string): Known | undefined {
+  private fresh(key: string, folders: string[]): Known | undefined {
     const k = this.known.get(key);
     if (!k || k.at === 0) return undefined;
+    if (k.folders !== undefined && k.folders !== folders.join("\0")) return undefined;
     const ttl = this.watched.has(key) ? this.watchedTtlMs : this.ttlMs;
     return Date.now() - k.at < ttl ? k : undefined;
   }
@@ -155,7 +159,7 @@ export class UsageCache {
 
   /** The usage as it is: walks unless the last walk is recent and nothing changed since. */
   async get(key: string, folders: string[]): Promise<number> {
-    const hit = this.fresh(key);
+    const hit = this.fresh(key, folders);
     if (hit) return hit.bytes;
     const running = this.pending.get(key);
     if (running) return running;
@@ -168,7 +172,7 @@ export class UsageCache {
       ({ bytes, watched }) => {
         // Keep it only if nothing changed meanwhile (an invalidate drops the pending walk).
         if (this.pending.get(key) === promise) {
-          this.known.set(key, { bytes, at: Date.now() });
+          this.known.set(key, { bytes, at: Date.now(), folders: folders.join("\0") });
           if (watched && this.watches.get(key)?.watch.ok) this.watched.add(key);
           else this.watched.delete(key);
           this.pending.delete(key);
@@ -190,7 +194,7 @@ export class UsageCache {
    * while a fresh walk runs behind. Waits only when the key was never walked.
    */
   async peek(key: string, folders: string[]): Promise<number> {
-    const hit = this.fresh(key);
+    const hit = this.fresh(key, folders);
     if (hit) return hit.bytes;
     const walking = this.get(key, folders);
     const known = this.known.get(key);

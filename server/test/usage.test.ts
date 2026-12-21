@@ -64,4 +64,13 @@ describe("UsageCache.peek", () => {
     await writeFile(join(dir, "three"), "x".repeat(5));
     expect(await new UsageCache({ store }).get("k", [dir])).toBe(35);
   });
+  it("walks again when the folders are others (a library added), not only when they change", async () => {
+    const cache = new UsageCache();
+    const other = join(dir, "other");
+    await mkdir(other);
+    await writeFile(join(dir, "one"), "x".repeat(10));
+    await writeFile(join(other, "two"), "x".repeat(20));
+    expect(await cache.get("k", [join(dir, "one-only")])).toBe(0);
+    expect(await cache.get("k", [other])).toBe(20);
+  });
 });
