@@ -7,6 +7,11 @@
 - **A file replaced while it downloads comes whole.** The server took a file's size, then opened
   it again by name: one replaced in between (a photo's details while Allod looks at it) came cut
   to the old length, and an encrypted one then wouldn't open. It now sends the file it measured.
+- **Storage counts every folder of yours.** A folder of a user's own outside the data folder
+  (a disk of their own), and the photo folder a Photos library of theirs reads in place, count
+  towards their storage, as they did not since 0.25.0 (nor read in place before).
+- **Home first on a phone.** The tabs are Home and up to four apps with something in them
+  (Photos, Messages, Mail and Files first); the others are under More, the empty ones greyed.
 - **Edit a library: one button.** Done saves what was changed and closes; a refusal keeps the
   dialog open, saying why. The Save button beside it is gone.
 

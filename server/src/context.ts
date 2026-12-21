@@ -834,14 +834,16 @@ export class Context {
   }
 
   /**
-   * Bytes a user uses: their own libraries in the data folder, and their uploads. A folder an
-   * admin gives them from elsewhere (a disk of their own) doesn't count.
+   * Bytes a user uses: their own libraries wherever they are (a disk of their own too), the
+   * folders their Photos libraries read in place, and their uploads. A file in two counts once.
    */
   async usedBytes(user: User, opts: { stale?: boolean } = {}): Promise<number> {
-    const folders = this.state
-      .libraries()
-      .filter((l) => l.ownerId === user.id && within(this.dataDir, l.path))
-      .map((l) => l.path);
+    const own = this.state.libraries().filter((l) => l.ownerId === user.id);
+    const folders = own.map((l) => l.path);
+    for (const l of own) {
+      const inPlace = l.app === "photos" ? (await this.inPlaceOf(l))?.folder : undefined;
+      if (inPlace) folders.push(inPlace);
+    }
     folders.push(this.uploadDir(user));
     const key = `user:${user.id}`;
     // Showing it may use the last value: a walk of a big library takes seconds.

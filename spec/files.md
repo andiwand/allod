@@ -12,8 +12,9 @@ A user sees these places:
   one; accounts from before Files get theirs when the server starts. It counts towards the
   user's quota, also what others with access add to it.
 - **Folders of their own:** an admin can give a user more folders as theirs (Add folder → Belongs
-  to), Files, Photos or any other app. They show with the user's own libraries, and count towards
-  their quota only when they are in the data folder (a disk of their own doesn't).
+  to), Files, Photos or any other app. They show with the user's own libraries and count towards
+  their storage, wherever they are (a disk of their own too), with the folder a Photos library
+  reads in place. A file in two of them counts once.
 - **Folders an admin gives them:** a Files library is a folder anywhere on the server (Admin →
   Libraries → Add folder, see below), shared with the people the admin adds, who can look
   ("can view") or change ("can add and delete"). It doesn't count towards anyone's quota.

@@ -31,7 +31,7 @@ let {
   /** On a phone, Import is here (the tab bar has Search in its place). */
   onImport?: () => void;
   /** On a phone, the apps without a tab of their own. */
-  apps?: { id: string; label: string; mark: string; to: string }[];
+  apps?: { id: string; label: string; mark: string; to: string; empty?: boolean }[];
   onApp?: (to: string) => void;
 } = $props();
 
@@ -160,7 +160,7 @@ async function change(e: SubmitEvent) {
   {#if apps.length && onApp}
     <nav class="apps phone-only" aria-label="More apps">
       {#each apps as a, i (a.id)}
-        <button class="app" data-autofocus={i === 0 ? "" : undefined} onclick={() => { open = false; onApp(a.to); }}><img src={a.mark} alt="" width="30" height="30" /><span>{a.label}</span></button>
+        <button class="app" class:empty={a.empty} title={a.empty ? "Nothing yet" : undefined} data-autofocus={i === 0 ? "" : undefined} onclick={() => { open = false; onApp(a.to); }}><img src={a.mark} alt="" width="30" height="30" /><span>{a.label}</span></button>
       {/each}
       {#if onImport}<button class="app" onclick={() => { open = false; onImport(); }}><span class="ico"><Icon name="import" size={24} /></span><span>Import</span></button>{/if}
     </nav>
@@ -371,6 +371,13 @@ async function change(e: SubmitEvent) {
     .phone-only {
       display: inline-flex;
     }
+  }
+  .app.empty {
+    color: var(--muted);
+  }
+  .app.empty img {
+    opacity: 0.4;
+    filter: grayscale(1);
   }
   .apps {
     grid-template-columns: repeat(4, minmax(0, 1fr));

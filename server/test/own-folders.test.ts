@@ -89,9 +89,9 @@ it("gives a user a folder of their own, beside the ones every account has", asyn
   ]);
   expect(files[1]?.id).toBe(id);
 
-  // A disk of their own, outside the data folder: not on their quota.
+  // A disk of their own, outside the data folder, counts towards their storage too.
   const user = server.context.state.userById(annaId);
-  expect(await server.context.usedBytes(user as never)).toBeLessThan(1_000_000);
+  expect(await server.context.usedBytes(user as never)).toBeGreaterThanOrEqual(1_000_000);
 
   expect(
     (
@@ -225,3 +225,21 @@ it.skipIf(process.getuid?.() === 0)(
     }
   },
 );
+
+it("counts the photo folder a library of theirs reads in place towards their storage", async () => {
+  const user = server.context.state.userById(annaId) as never;
+  const before = await server.context.usedBytes(user);
+  const album = join(work, "anna-album");
+  await mkdir(album, { recursive: true });
+  await writeFile(join(album, "IMG_2.jpg"), Buffer.alloc(700_000));
+  const made = await admin.call("POST", "/api/admin/libraries", {
+    app: "photos",
+    name: "Album",
+    path: join(work, "data", "users", "anna", "folders", "anna-album", "photos"),
+    inPlace: { folder: album },
+    ownerId: annaId,
+  });
+  expect(made.status).toBe(200);
+  server.context.usage.invalidate();
+  expect((await server.context.usedBytes(user)) - before).toBeGreaterThanOrEqual(700_000);
+});
