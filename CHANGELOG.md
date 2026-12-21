@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Zoom in Files' preview.** Pinch a picture on a phone (one finger moves it), tap twice or
+  double-click to zoom in and out, pinch on a trackpad or use the wheel on a computer. Zoomed in,
+  the picture itself is loaded instead of its preview, so the detail is there.
+
 ## 0.25.2 — 2026-12-21
 
 - **Storage counts every folder of yours.** A folder of a user's own outside the data folder

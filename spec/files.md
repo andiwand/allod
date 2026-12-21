@@ -75,6 +75,10 @@ folder they are in, people set for all of them at once.
   order; on a phone a swipe does it. In a document the page tells the app of the swipe, not
   where it moves sideways itself (a wide sheet, a zoomed page), nor while writing or marking.
   The address changes in place: Back leaves the preview.
+- **Zoom a picture** in the preview: pinch on a phone and move it with one finger, tap twice (or
+  double-click) to zoom in there and back out, a trackpad's pinch or the wheel on a computer.
+  Zoomed in, a picture a browser shows itself (JPEG, PNG, GIF, WebP, AVIF) is loaded whole
+  instead of the large thumbnail; zoomed, a swipe moves the picture, not to the next file.
 
 ## Search
 

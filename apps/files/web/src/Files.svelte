@@ -31,6 +31,7 @@ import {
   uniqueZipNames,
   upload,
   type ZipFile,
+  Zoomable,
   zipBlob,
 } from "@allod/web-ui";
 import { untrack } from "svelte";
@@ -349,6 +350,10 @@ function step(by: 1 | -1) {
   const to = beside(by);
   if (to) navigate(`${at(path)}?open=${encodeURIComponent(to.name)}`, true);
 }
+/** Pictures a browser shows itself: zoomed in, the file instead of the large thumbnail. */
+const SHARP = /\.(jpe?g|png|gif|webp|avif)$/i;
+/** Whether the picture is zoomed in (a swipe then moves it, not to the next file). */
+let zoomed = $state(false);
 let swipeX: number | null = null;
 function swipeDown(e: PointerEvent) {
   // Not on a video: dragging there seeks.
@@ -1205,7 +1210,7 @@ const daysLeft = (i: BinItem, days: number) =>
       <!-- svelte-ignore a11y_media_has_caption -->
       <video src={shown.encrypted ? previewSrc : fileUrl(shown)} controls autoplay></video>
     {:else}
-      <img src={shown.encrypted ? previewSrc : thumbUrl(shown, "l")} alt={label(shown)} draggable="false" />
+      <Zoomable src={shown.encrypted ? previewSrc : thumbUrl(shown, "l")} alt={label(shown)} bind:zoomed {...!shown.encrypted && SHARP.test(shown.name) ? { full: fileUrl(shown) } : {}} />
     {/if}
     {#if beside(-1)}<button class="nav prev" onclick={() => step(-1)} aria-label="Previous file" title="Previous (←)"><Icon name="left" size={28} /></button>{/if}
     {#if beside(1)}<button class="nav next" onclick={() => step(1)} aria-label="Next file" title="Next (→)"><Icon name="right" size={28} /></button>{/if}
@@ -1794,10 +1799,7 @@ const daysLeft = (i: BinItem, days: number) =>
       display: none;
     }
   }
-  .preview img {
-    touch-action: pan-y;
-    user-select: none;
-  }
+
   .preview img,
   .preview video {
     max-width: 100%;

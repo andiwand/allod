@@ -30,4 +30,5 @@ export {
 } from "./seal/seal.svelte.ts";
 export { default as Unlock } from "./seal/Unlock.svelte";
 export * from "./upload.ts";
+export { default as Zoomable } from "./Zoomable.svelte";
 export * from "./zip.ts";
