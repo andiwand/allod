@@ -1121,7 +1121,11 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
         sealedDoc?.name ?? basename(abs),
         password,
         // Editing only where the user may change the file.
-        { edit: req.query.get("edit") === "1" && space.writable },
+        {
+          edit: req.query.get("edit") === "1" && space.writable,
+          // One page at a time, as the reader asked.
+          paged: req.query.get("paged") === "1",
+        },
       );
       if (r.kind === "locked") {
         sendPage(

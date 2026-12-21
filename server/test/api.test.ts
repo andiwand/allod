@@ -1048,7 +1048,11 @@ describe("documents", () => {
     await anna.call("POST", `/api/files/${id}/upload`, { path: "", uploads: [up.id] });
     const page = await anna.call("GET", `/api/files/${id}/doc?path=list.md`);
     expect(page.status).toBe(200);
-    expect(page.headers.get("content-security-policy")).toMatch(/^sandbox allow-scripts;/);
+    // Scripts, and print (allow-modals), but never the app's origin.
+    expect(page.headers.get("content-security-policy")).toMatch(
+      /^sandbox allow-scripts allow-modals;/,
+    );
+    expect(page.headers.get("content-security-policy")).not.toContain("allow-same-origin");
     expect(page.headers.get("x-frame-options")).toBe("SAMEORIGIN");
     expect(new TextDecoder().decode(page.data)).toContain("apples");
     // Not a document, and not hers.

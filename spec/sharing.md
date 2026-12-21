@@ -42,7 +42,8 @@ the app or an account:
 - an album: its photos as a grid, each shown large or played, and "Download all".
 
 With a link to edit, the page also adds, renames and deletes, and documents can be written in, with
-whoever else is in them (a guest is "Guest 2"). Nothing is overwritten: a taken name gets " (2)".
+whoever else is in them (a guest is an animal no one else in the document is at the time, as
+"Anonymous Squirrel"). Nothing is overwritten: a taken name gets " (2)".
 Without a quota of the owner's, only the disk limits what people add.
 
 It shows only what is inside what was shared: paths are

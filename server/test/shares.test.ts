@@ -406,7 +406,7 @@ it("lets people write in one document together, and keeps the file up to date", 
   expect(g.heard.find((m) => m.type === "transaction")).toMatchObject({ client: 1, revision: 1 });
   expect(a.heard.filter((m) => m.type === "people").at(-1)?.people).toMatchObject([
     { name: "anna" },
-    { name: "Guest 2" },
+    { name: expect.stringMatching(/^Anonymous [A-Z][a-z]+$/) },
   ]);
   // Away for a moment: told what was missed.
   g.drop();

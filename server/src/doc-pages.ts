@@ -1,4 +1,5 @@
 // Documents as pages in a frame of the app: their own sandbox, scripts only their own, no network.
+// `allow-modals` lets the page print itself (the browser ignores a sandboxed frame's print without).
 
 import type { Request } from "./http.ts";
 
@@ -9,7 +10,7 @@ export function sendPage(req: Request, html: string): void {
     "cache-control": "private, no-store",
     "x-frame-options": "SAMEORIGIN",
     "content-security-policy":
-      "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-ancestors 'self'",
+      "sandbox allow-scripts allow-modals; default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-ancestors 'self'",
     "content-length": Buffer.byteLength(html),
   });
   req.res.end(html);

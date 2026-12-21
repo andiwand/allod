@@ -88,6 +88,25 @@ export const ICONS = {
   send: "M20.5 3.5 10 14M20.5 3.5l-6.5 17-4-6.5-6.5-4z",
   sun: "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2.5V4M12 20v1.5M4.2 4.2l1.1 1.1M18.7 18.7l1.1 1.1M2.5 12H4M20 12h1.5M4.2 19.8l1.1-1.1M18.7 5.3l1.1-1.1",
   link: "M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1",
+  // From OpenDocument.web's viewer, for the document tools.
+  printer:
+    "M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v8H6v-8Z",
+  book: "M2 4h6a4 4 0 0 1 4 4v13a3 3 0 0 0-3-3H2zM22 4h-6a4 4 0 0 0-4 4v13a3 3 0 0 1 3-3h7z",
+  table: "M3 4h18v16H3zM3 10h18M3 15h18M9 4v16",
+  tableAdd: "M3 4h18v7M3 4v16h9M3 10h18M9 4v16M18 14v7M14.5 17.5h7",
+  tableDelete: "M3 4h18v8M3 4v16h9M3 10h18M9 4v16M15 15l6 6M21 15l-6 6",
+  listBullet: "M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01",
+  listNumber: "M10 6h11M10 12h11M10 18h11M4 4l1.5-1v6M3.5 15.5a1.5 1.5 0 1 1 2.6 1L3.5 20H6.5",
+  indent: "M21 5H3M21 12h-9M21 19H3M3 9l4 3-4 3",
+  outdent: "M21 5H3M21 12h-9M21 19H3M7 9l-4 3 4 3",
+  listRestart: "M3 4l1.5-1v6M9 6h12M3 14h14a4 4 0 0 1 0 8h-6M14 19l-3 3 3 3",
+  comment: "M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10Z",
+  signature: "M3 21h18M4 11l4 4M8 11l-4 4M12 17l1-3 6.5-6.5a1.4 1.4 0 0 1 2 2L15 16l-3 1Z",
+  page: "M6 3h8l4 4v14H6zM14 3v4h4",
+  pageRotate: "M4 10h10v11H4zM10 4h5a5 5 0 0 1 5 5v3M17 9.5l3 3 3-3",
+  pageAdd: "M13 21H5V3h8l4 4v4M13 3v4h4M18 15v6M15 18h6",
+  pageDelete: "M13 21H5V3h8l4 4v4M13 3v4h4M16 16l5 5M21 16l-5 5",
+  fill: "m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2c.8.8 2 .8 2.8 0L19 11ZM5 2l5 5M2 13h15M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4Z",
 } as const;
 export type IconName = keyof typeof ICONS;
 </script>

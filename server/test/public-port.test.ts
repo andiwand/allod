@@ -1,7 +1,7 @@
 // The port for the internet: share links open there, and nothing else does (no sign-in, no app,
 // no WebDAV, no session even with its cookie). New links are given with the public address.
 
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,6 +33,7 @@ beforeAll(async () => {
       text: async () => new Float32Array(8),
     },
     webDir: web,
+    liveSaveMs: 20,
     log: (line) => logs.push(line),
   });
   inside = `http://127.0.0.1:${server.port}`;
@@ -43,8 +44,8 @@ afterAll(async () => {
   await rm(work, { recursive: true, force: true });
 });
 
-function client(base: string) {
-  let cookie = "";
+function client(base: string, start = "") {
+  let cookie = start;
   const call = async (method: string, path: string, body?: unknown, headers = {}) => {
     const res = await fetch(base + path, {
       method,
@@ -179,4 +180,81 @@ it("opens share links on the public port, and nothing else", async () => {
   expect((await anna("GET", "/api/me")).status).toBe(200);
   expect((await anna("GET", "/files")).text).toContain("<title>Allod</title>");
   expect((await anna("GET", "/api/version")).status).toBe(200);
+});
+
+/** Someone writing in a document, on one port: its page, and what its stream tells it. */
+async function writer(base: string, call: ReturnType<typeof client>, doc: string) {
+  const html = (await call("GET", doc)).text;
+  const live = JSON.parse(/window\.allodPage=(\{.*?\});/.exec(html)?.[1] ?? "null")?.live;
+  const heard: Record<string, unknown>[] = [];
+  const stop = new AbortController();
+  const res = await fetch(`${base}/api/live/${live.key}?from=${live.revision}`, {
+    signal: stop.signal,
+  });
+  expect(res.status).toBe(200);
+  (async () => {
+    let text = "";
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      text += Buffer.from(chunk).toString();
+      const parts = text.split("\n\n");
+      text = parts.pop() ?? "";
+      for (const p of parts) {
+        const data = /^data: (.*)$/m.exec(p)?.[1];
+        if (data) heard.push(JSON.parse(data));
+      }
+    }
+  })().catch(() => {});
+  let id = 0;
+  return {
+    heard,
+    stop: () => stop.abort(),
+    type: (offset: number, text: string) =>
+      call("POST", `/api/live/${live.key}`, {
+        type: "transaction",
+        client: 999,
+        id: ++id,
+        base: live.revision,
+        version: 3,
+        ops: [{ op: "insertText", offset, text }],
+      }),
+  };
+}
+
+it("lets a guest on the public port write in a document together with its owner", async () => {
+  const anna = client(inside);
+  expect(
+    (await anna("POST", "/api/login", { username: "anna", password: "long enough" })).status,
+  ).toBe(200);
+  const lib = (await anna("GET", "/api/me")).data.libraries.find(
+    (l: { app: string }) => l.app === "files",
+  ).id;
+  const path = join(work, "data", "users", "anna", "files", "plan.txt");
+  await writeFile(path, "one two");
+  const made = await anna("POST", "/api/shares", {
+    libraryId: lib,
+    path: "plan.txt",
+    role: "write",
+  });
+  const token = (made.data.url as string).split("/s/")[1];
+
+  // The guest's browser has the owner's session too: on the public port it counts for nothing.
+  const guest = client(outside, anna.cookie());
+  const a = await writer(inside, anna, `/api/files/${lib}/doc?path=plan.txt&edit=1`);
+  const g = await writer(outside, guest, `/api/public/${token}/doc?edit=1`);
+  try {
+    await a.type(0, "A ");
+    await g.type(7, " G");
+    // Merged, written to the file, and each told of the other.
+    await expect.poll(() => readFile(path, "utf8")).toBe("A one two G");
+    await expect.poll(() => a.heard.some((m) => m.type === "transaction")).toBe(true);
+    await expect.poll(() => g.heard.some((m) => m.type === "transaction")).toBe(true);
+    // On the public port the guest is a guest (an animal), even with the owner's cookie.
+    expect(a.heard.filter((m) => m.type === "people").at(-1)?.people).toMatchObject([
+      { name: "anna" },
+      { name: expect.stringMatching(/^Anonymous [A-Z][a-z]+$/) },
+    ]);
+  } finally {
+    a.stop();
+    g.stop();
+  }
 });

@@ -8,7 +8,7 @@
 // theirs come in on a stream (see spec/documents.md). An encrypted one is edited alone, and
 // saved; a pdf is marked up, and saved.
 import { ApiError, Icon, plural, post as send } from "@allod/web-ui";
-import { onMount } from "svelte";
+import { onMount, untrack } from "svelte";
 import EditBar from "./EditBar.svelte";
 
 let {
@@ -46,6 +46,18 @@ interface Facts {
   zoom: number | null;
   annotatable: boolean;
   cut: boolean;
+  /** The keys the page's `format` takes, and what goes in at the caret. */
+  formatKeys: string[];
+  inserts: string[];
+  /** The text's size, 1 as it states it; null where the document has no such text. */
+  textScale: number | null;
+  /** What can be shown one page at a time, and whether it is, with the pages laid out so far. */
+  pagedKind: PagedKind | null;
+  paged: boolean;
+  pages: number;
+  printable: boolean;
+  /** A pdf's pages can be turned, moved, added and removed. */
+  arrange: boolean;
 }
 const NONE: Facts = {
   searchable: false,
@@ -58,8 +70,125 @@ const NONE: Facts = {
   zoom: null,
   annotatable: false,
   cut: false,
+  formatKeys: [],
+  inserts: [],
+  textScale: null,
+  pagedKind: null,
+  paged: false,
+  pages: 0,
+  printable: false,
+  arrange: false,
 };
 let facts: Facts = $state(NONE);
+
+// ---------- reading: the text's size, a page at a time, printing ----------
+
+/** The sizes of the text for reading, the same ten as in OpenDocument.web; kept in this browser. */
+const SCALE_STEPS = [0.75, 0.85, 1, 1.15, 1.3, 1.5, 1.75, 2, 2.5, 3];
+const SCALE_KEY = "allod-text-scale";
+function keptScale(): number {
+  try {
+    const kept = Number(localStorage.getItem(SCALE_KEY));
+    return SCALE_STEPS.includes(kept) ? kept : 1;
+  } catch {
+    return 1;
+  }
+}
+let textScale = $state(1);
+let scaleOpen = $state(false);
+let scaleButton: HTMLButtonElement | undefined = $state();
+let scaleAt = $state({ top: 0, left: 0 });
+const scaleStep = (direction: number) =>
+  direction < 0
+    ? SCALE_STEPS.findLast((s) => s < textScale - 0.001)
+    : SCALE_STEPS.find((s) => s > textScale + 0.001);
+function setScale(scale: number) {
+  textScale = scale;
+  try {
+    localStorage.setItem(SCALE_KEY, String(scale));
+  } catch {}
+  post({ type: "call", call: "setTextScale", args: [scale] });
+}
+function toggleScale() {
+  scaleOpen = !scaleOpen;
+  if (!scaleOpen || !scaleButton) return;
+  const at = scaleButton.getBoundingClientRect();
+  scaleAt = { top: at.bottom + 6, left: Math.max(8, Math.min(at.right - 190, innerWidth - 198)) };
+}
+
+/**
+ * One page at a time, turned like a book's: for a pdf, and for a document of text, kept apart
+ * (a book reads well this way, a form doesn't). Off until the reader turns it on, then kept in
+ * this browser. Told by the name before the page says it, so the page is made that way at once.
+ */
+type PagedKind = "pdf" | "text";
+const pagedGuess: PagedKind | null = untrack(() =>
+  /\.pdf$/i.test(name)
+    ? "pdf"
+    : /\.(odt|fodt|ott|doc[xm]?|dot[xm]?|rtf|pages)$/i.test(name)
+      ? "text"
+      : null,
+);
+const PAGED_KEY = (kind: PagedKind) => `allod-${kind}-page-by-page`;
+function keptPaged(kind: PagedKind | null): boolean {
+  try {
+    return !!kind && localStorage.getItem(PAGED_KEY(kind)) === "true";
+  } catch {
+    return false;
+  }
+}
+let paged = $state(keptPaged(pagedGuess));
+let pageIndex = $state(0);
+let pageCount = $state(0);
+/** Where the reader was, for the page made again. */
+let positionOnReady: unknown = null;
+let printing = $state(false);
+
+async function setPaged(on: boolean) {
+  const kind = facts.pagedKind;
+  if (!kind || editMode || marking) return;
+  positionOnReady = await ask("getPosition").catch(() => null);
+  paged = on;
+  try {
+    localStorage.setItem(PAGED_KEY(kind), String(on));
+  } catch {}
+  loading = true;
+  opening++;
+}
+
+function print() {
+  if (printing || !facts.printable) return;
+  printing = true;
+  post({ type: "print" });
+  // The browser's print dialog may never say it closed.
+  setTimeout(() => (printing = false), 3000);
+}
+
+/** The address of the page, a page at a time where the reader wants it so (not to edit). */
+function pageUrl(key: string | undefined, editing: boolean, pagedOn: boolean) {
+  const url = page(key, editing);
+  return pagedOn && !editing ? `${url}${url.includes("?") ? "&" : "?"}paged=1` : url;
+}
+
+/** Asks the page for an answer (a call of its API by name); gives up after a few seconds. */
+let asked = 0;
+const answers = new Map<number, (m: Record<string, unknown>) => void>();
+function ask(call: string, ...args: unknown[]): Promise<unknown> {
+  const id = ++asked;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      answers.delete(id);
+      reject(new Error("no answer"));
+    }, 3000);
+    answers.set(id, (m) => {
+      clearTimeout(timer);
+      answers.delete(id);
+      if (typeof m.error === "string") reject(new Error(m.error));
+      else resolve(m.value);
+    });
+    post({ type: "call", call, args, id });
+  });
+}
 
 /** The page is opened for editing (a second page, made editable on the server). */
 let editMode = $state(false);
@@ -79,6 +208,8 @@ let sheetShown = $state(0);
 let zoom = $state(1);
 let hits = $state("");
 let stale = $state(0);
+/** The caret is in a table of a text. */
+let inTable = $state(false);
 
 // Marking up a pdf: the marks not saved yet, and the tool armed.
 let marking = $state(false);
@@ -147,13 +278,17 @@ let heard = 0;
 /** Called once everything typed has been answered. */
 let finished: (() => void) | undefined;
 const others = $derived(people.filter((p) => p.client !== live?.client));
-const initials = (name: string) =>
-  name
+// Someone without an account by their animal ("Anonymous Squirrel": Sq), so two of them differ.
+const initials = (name: string) => {
+  const animal = /^Anonymous (\S+)/.exec(name)?.[1];
+  if (animal) return animal.slice(0, 2);
+  return name
     .split(/\s+/)
     .map((w) => w.charAt(0))
     .join("")
     .slice(0, 2)
     .toUpperCase();
+};
 
 function follow(client: number) {
   following = following === client ? null : client;
@@ -401,8 +536,27 @@ function ready(m: Record<string, unknown>) {
     zoom: typeof m.zoom === "number" ? m.zoom : null,
     annotatable: m.annotatable === true,
     cut: m.cut === true,
+    formatKeys: Array.isArray(m.formatKeys) ? m.formatKeys.map(String) : [],
+    inserts: Array.isArray(m.inserts) ? m.inserts.map(String) : [],
+    textScale: typeof m.textScale === "number" ? m.textScale : null,
+    pagedKind: m.pagedKind === "pdf" || m.pagedKind === "text" ? m.pagedKind : null,
+    paged: m.paged === true,
+    pages: Number(m.pages) || 0,
+    printable: m.printable === true,
+    arrange: m.arrange === true,
   };
   sheets = Array.isArray(m.sheets) ? m.sheets.map(String) : [];
+  pageIndex = Number(m.page) || 0;
+  pageCount = facts.pages;
+  inTable = false;
+  // The text at the size the reader picked last.
+  if (facts.textScale !== null) {
+    textScale = keptScale();
+    if (textScale !== facts.textScale)
+      post({ type: "call", call: "setTextScale", args: [textScale] });
+  } else scaleOpen = false;
+  if (positionOnReady) post({ type: "call", call: "setPosition", args: [positionOnReady] });
+  positionOnReady = null;
   sheetShown = Number(m.page) || 0;
   zoom = facts.zoom ?? 1;
   style = {};
@@ -437,8 +591,15 @@ function fromPage(message: unknown) {
     if (facts.sheetEdits) askSheets();
   } else if (type === "editModeChange") {
     if (detail?.reason) say(REFUSALS[detail.reason] ?? detail.message ?? "It can't be edited.");
-  } else if (type === "pageChange") sheetShown = Number(detail?.page) || 0;
-  else if (type === "editRefused")
+  } else if (type === "pageChange") {
+    sheetShown = pageIndex = Number(detail?.page) || 0;
+    if (Number(detail?.count) > 0) pageCount = Number(detail.count);
+  } else if (type === "paginationChange") {
+    if (Number(detail?.count) > 0) pageCount = Number(detail.count);
+  } else if (type === "textScaleChange") {
+    const scale = Number(typeof detail === "number" ? detail : detail?.scale);
+    if (scale > 0) textScale = scale;
+  } else if (type === "editRefused")
     say(REFUSALS[detail?.reason] ?? detail?.message ?? "That change wasn't taken.");
   else if (type === "cellsStale") stale = Array.isArray(detail?.cells) ? detail.cells.length : 0;
   else if (type === "selectionChange") style = detail ?? {};
@@ -466,6 +627,10 @@ function onMessage(event: MessageEvent) {
   if (!m || m.allodDocument !== true) return;
   if (m.type === "ready") ready(m);
   else if (m.type === "page") fromPage(m.message);
+  else if (m.type === "answer") answers.get(Number(m.id))?.(m);
+  else if (m.type === "table") inTable = m.inside === true;
+  else if (m.type === "printed") printing = false;
+  else if (m.type === "page-removed") say(`Page ${(Number(m.page) || 0) + 1} was deleted.`);
   else if (m.type === "sheets") {
     if (Array.isArray(m.names) && m.names.length) sheets = m.names.map(String);
   } else if (m.type === "editing") {
@@ -537,8 +702,21 @@ async function submitPassword(e: SubmitEvent) {
 }
 
 function onKey(e: KeyboardEvent) {
+  if (
+    (e.ctrlKey || e.metaKey) &&
+    !e.altKey &&
+    !e.shiftKey &&
+    e.key.toLowerCase() === "p" &&
+    facts.printable &&
+    !loading
+  ) {
+    e.preventDefault();
+    print();
+    return;
+  }
   if (e.key === "Escape") {
-    if (finding) closeFind();
+    if (scaleOpen) scaleOpen = false;
+    else if (finding) closeFind();
     else if (marking) stopMarking();
     else close();
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && facts.searchable) {
@@ -580,7 +758,8 @@ const canMark = $derived(!!save && facts.annotatable && !marking);
 const tabs = $derived(facts.sheet && (sheets.length > 1 || (editing && facts.sheetEdits)));
 </script>
 
-<svelte:window onmessage={onMessage} onkeydown={onKey} onbeforeunload={onBeforeUnload} />
+<!-- A press outside the size popup closes it; one in the document moves the focus into it. -->
+<svelte:window onmessage={onMessage} onkeydown={onKey} onbeforeunload={onBeforeUnload} onblur={() => (scaleOpen = false)} onpointerdown={(e) => { if (scaleOpen && !(e.target as Element).closest(".scale, [aria-label='Text size']")) scaleOpen = false; }} />
 
 <div class="doc" role="dialog" aria-modal="true" aria-label={name}>
   <header>
@@ -610,6 +789,19 @@ const tabs = $derived(facts.sheet && (sheets.length > 1 || (editing && facts.she
       {:else if facts.searchable}
         <button class="round" aria-label="Find (Ctrl+F)" title="Find (Ctrl+F)" onclick={openFind}><Icon name="search" size={18} /></button>
       {/if}
+      {#if facts.textScale !== null && !loading}
+        <button class="round" class:on={scaleOpen} bind:this={scaleButton} aria-label="Text size" title="Text size" aria-expanded={scaleOpen} aria-haspopup="dialog" onclick={toggleScale}><span class="aa" aria-hidden="true">A<small>A</small></span></button>
+      {/if}
+      {#if facts.pagedKind && !editMode && !marking && !loading}
+        <button class="round" class:on={paged} aria-pressed={paged} aria-label="Page by page" title={paged ? "Page by page: on" : "Page by page"} onclick={() => setPaged(!paged)}><Icon name="book" size={17} /></button>
+      {/if}
+      {#if facts.paged && !loading}
+        <span class="turn">
+          <button class="round flat" aria-label="Previous page" title="Previous page" disabled={pageIndex <= 0} onmousedown={(e) => e.preventDefault()} onclick={() => post({ type: "set-page", page: pageIndex - 1 })}><Icon name="left" size={16} /></button>
+          <small aria-live="polite">{pageIndex + 1}{pageCount ? ` / ${pageCount}` : ""}</small>
+          <button class="round flat" aria-label="Next page" title="Next page" disabled={pageCount > 0 && pageIndex >= pageCount - 1} onmousedown={(e) => e.preventDefault()} onclick={() => post({ type: "set-page", page: pageIndex + 1 })}><Icon name="right" size={16} /></button>
+        </span>
+      {/if}
       {#if facts.zoom !== null && !loading}
         <span class="zoom">
           <button class="round" aria-label="Zoom out" title="Zoom out" disabled={zoom <= 0.25} onclick={() => nudge(1 / ZOOM_STEP)}><Icon name="minus" size={16} /></button>
@@ -630,12 +822,22 @@ const tabs = $derived(facts.sheet && (sheets.length > 1 || (editing && facts.she
       {:else if canMark}
         <button class="round accent" aria-label="Mark up" title="Mark up: highlight, underline, draw" onclick={startMarking}><Icon name="highlighter" size={18} /></button>
       {/if}
+      {#if facts.printable && !loading && !locked && !problem}
+        <button class="round" aria-label="Print (Ctrl+P)" title="Print (Ctrl+P)" disabled={printing} onclick={print}><Icon name="printer" size={17} /></button>
+      {/if}
       <a class="round" href={download} download aria-label="Download" title="Download"><Icon name="download" size={18} /></a>
       <button class="round" bind:this={closeButton} aria-label="Close (Esc)" title="Close (Esc)" onclick={close}><Icon name="close" size={18} /></button>
     </div>
   </header>
+  {#if scaleOpen && facts.textScale !== null}
+    <div class="scale" role="dialog" aria-label="Text size" style:top="{scaleAt.top}px" style:left="{scaleAt.left}px">
+      <button class="round flat" aria-label="Smaller text" title="Smaller text" disabled={scaleStep(-1) === undefined} onclick={() => { const s = scaleStep(-1); if (s) setScale(s); }}><span class="aa small" aria-hidden="true">A</span></button>
+      <button class="level" title="Back to 100%" onclick={() => setScale(1)}>{Math.round(textScale * 100)}%</button>
+      <button class="round flat" aria-label="Larger text" title="Larger text" disabled={scaleStep(1) === undefined} onclick={() => { const s = scaleStep(1); if (s) setScale(s); }}><span class="aa large" aria-hidden="true">A</span></button>
+    </div>
+  {/if}
   {#if editing || marking}
-    <EditBar send={post} sheet={facts.sheet} formats={facts.formats} slideLayouts={facts.slideLayouts} textBoxes={facts.textBoxes} {marking} {style} {tool} canUndo={marking ? marks > 0 : canUndo} {canRedo} />
+    <EditBar send={post} sheet={facts.sheet} formats={facts.formats} formatKeys={facts.formatKeys} inserts={facts.inserts} {inTable} slideLayouts={facts.slideLayouts} textBoxes={facts.textBoxes} {marking} arrange={facts.arrange} {style} {tool} canUndo={marking ? marks > 0 : canUndo} {canRedo} onAlert={say} />
   {/if}
   {#if tabs}
     <div class="sheet-tabs" role="tablist" aria-label="Sheets">
@@ -655,15 +857,16 @@ const tabs = $derived(facts.sheet && (sheets.length > 1 || (editing && facts.she
   <div class="stage">
     {#key `${key}:${editMode}:${opening}`}
       <!-- allow-scripts without allow-same-origin: the document's own scripts run, in an
-           opaque origin that can't reach the app (the server sends the same sandbox). -->
-      <iframe bind:this={frame} title={name} src={page(key, editMode)} sandbox="allow-scripts"></iframe>
+           opaque origin that can't reach the app (the server sends the same sandbox).
+           allow-modals: the page prints itself, which a browser ignores without it. -->
+      <iframe bind:this={frame} title={name} src={pageUrl(key, editMode, paged)} sandbox="allow-scripts allow-modals"></iframe>
     {/key}
     {#if facts.cut && !loading}
       <p class="banner">This sheet is big: only its first part is shown. Download it to see all of it.</p>
     {:else if stale && editing}
       <p class="banner">{plural(stale, "formula cell")} couldn't be worked out here; the saved file has them right.</p>
     {/if}
-    {#if alert}<p class="toast" role="alert">{alert}</p>{/if}
+    {#if alert}<p class="toast" role="alert">{alert}</p>{:else if tool === "stamp"}<p class="toast" role="status">Tap where your signature goes.</p>{/if}
     {#if loading}<div class="veil"><span class="spinner" aria-label="Opening"></span></div>{/if}
     {#if locked}
       <form class="card lock" onsubmit={submitPassword}>
@@ -785,6 +988,47 @@ const tabs = $derived(facts.sheet && (sheets.length > 1 || (editing && facts.she
   .round.accent:hover {
     background: var(--accent);
     color: var(--accent-ink);
+  }
+  .round.on {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--accent-ink);
+  }
+  .aa {
+    font: 600 13px/1 var(--body);
+  }
+  .aa small {
+    font-size: 10px;
+  }
+  .aa.small {
+    font-size: 11px;
+  }
+  .aa.large {
+    font-size: 17px;
+  }
+  .turn {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .turn small {
+    min-width: 52px;
+    text-align: center;
+    color: var(--ink-2);
+    font: 500 12px var(--body);
+    font-variant-numeric: tabular-nums;
+  }
+  .scale {
+    position: fixed;
+    z-index: 120;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--raised);
+    box-shadow: var(--shadow-lg, 0 12px 32px rgb(0 0 0 / 0.18));
   }
   .zoom {
     display: inline-flex;
@@ -930,6 +1174,7 @@ const tabs = $derived(facts.sheet && (sheets.length > 1 || (editing && facts.she
     color: var(--surface);
     box-shadow: var(--shadow-lg);
     font-size: 14px;
+    pointer-events: none;
     animation: rise 0.2s var(--ease);
   }
   @keyframes rise {

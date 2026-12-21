@@ -121,6 +121,46 @@ it("makes a workbook's page show one sheet at a time, under tabs", async () => {
   expect(page.html).toMatch(/"sheets":\[[^\]]*\]/);
 });
 
+it("shows a pdf or a text document a page at a time, where the reader asks, but not to edit", async () => {
+  const facts = (html: string) =>
+    JSON.parse(/window\.allodPage=(\{.*?\});/s.exec(html)?.[1] ?? "{}") as Record<string, unknown>;
+  const single = /data-odr-page-layout="single"/;
+
+  const book = await renderer.render(pdf("Chapter one"), "book.pdf", undefined, { paged: true });
+  if (book.kind !== "page") throw new Error("not a page");
+  expect(book.html).toMatch(single);
+  expect(facts(book.html)).toMatchObject({
+    pagedKind: "pdf",
+    paged: true,
+    printable: true,
+    annotatable: true,
+    arrange: true,
+  });
+  const scroll = await renderer.render(pdf("Chapter one"), "book.pdf");
+  if (scroll.kind !== "page") throw new Error("not a page");
+  expect(scroll.html).not.toMatch(single);
+  expect(facts(scroll.html)).toMatchObject({ pagedKind: "pdf", paged: false });
+
+  const text = await renderer.render(await odt("A story"), "story.odt", undefined, { paged: true });
+  if (text.kind !== "page") throw new Error("not a page");
+  expect(text.html).toMatch(single);
+  expect(facts(text.html)).toMatchObject({ pagedKind: "text", paged: true });
+  // Edited, it scrolls: turning to a page would make it again.
+  const edited = await renderer.render(await odt("A story"), "story.odt", undefined, {
+    paged: true,
+    edit: true,
+  });
+  if (edited.kind !== "page") throw new Error("not a page");
+  expect(facts(edited.html)).toMatchObject({ pagedKind: "text", paged: false, editing: true });
+
+  // A sheet has no pages to turn; it shows a sheet at a time anyway.
+  const sheet = await renderer.render(new TextEncoder().encode("a,b\n"), "n.csv", undefined, {
+    paged: true,
+  });
+  if (sheet.kind !== "page") throw new Error("not a page");
+  expect(facts(sheet.html)).toMatchObject({ pagedKind: null, paged: false });
+});
+
 it("reads documents' text in a thread of its own, and gives up on one that takes too long", async () => {
   const { TextReader } = await import("../src/index.ts");
   const reader = new TextReader();

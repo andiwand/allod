@@ -30,7 +30,7 @@ export interface LiveFile {
 
 /** Someone coming in. */
 export interface Joining {
-  /** Someone without an account: "Guest 2". */
+  /** Someone with an account; without one, an animal no one else in the document has now. */
   name?: string;
   /** Whether they may (still) change the file; asked again and again. */
   allowed: () => Promise<boolean>;
@@ -68,6 +68,28 @@ interface Session {
   tail: Promise<unknown>;
   timer?: NodeJS.Timeout;
   ended: boolean;
+}
+
+/** What someone without an account is called, as in "Anonymous Squirrel". */
+export const ANIMALS = [
+  ...["Badger", "Beaver", "Bison", "Capybara", "Chameleon", "Cheetah", "Chinchilla", "Coyote"],
+  ...["Dolphin", "Dormouse", "Elk", "Ferret", "Flamingo", "Fox", "Gecko", "Giraffe", "Hedgehog"],
+  ...["Heron", "Ibex", "Iguana", "Kangaroo", "Kingfisher", "Koala", "Lemur", "Lynx", "Manatee"],
+  ...["Marmot", "Meerkat", "Mink", "Moose", "Narwhal", "Ocelot", "Octopus", "Otter", "Owl"],
+  ...["Panda", "Pangolin", "Pelican", "Penguin", "Platypus", "Puffin", "Quokka", "Raccoon"],
+  ...["Raven", "Salamander", "Seal", "Sloth", "Squirrel", "Stork", "Tapir", "Tortoise", "Walrus"],
+  ...["Wolf", "Wombat", "Yak", "Zebra"],
+];
+
+/** An animal name none of `taken` has; with all taken, one with a number. */
+export function anonymousName(taken: Iterable<string>): string {
+  const used = new Set(taken);
+  const free = ANIMALS.map((a) => `Anonymous ${a}`).filter((n) => !used.has(n));
+  if (free.length) return free[Math.floor(Math.random() * free.length)] as string;
+  for (let n = 2; ; n++) {
+    const name = `Anonymous ${ANIMALS[n % ANIMALS.length]} ${n}`;
+    if (!used.has(name)) return name;
+  }
 }
 
 const COLORS = ["#d93025", "#1a73e8", "#188038", "#e37400", "#9334e6", "#007b83", "#c2185b"];
@@ -135,7 +157,7 @@ export class LiveDocs {
         const client = ++s.clients;
         const person: Person = {
           ...who,
-          name: who.name ?? `Guest ${client}`,
+          name: who.name ?? anonymousName([...s.people.values()].map((p) => p.name)),
           key: randomBytes(24).toString("base64url"),
           client,
           color: COLORS[(client - 1) % COLORS.length] as string,

@@ -510,7 +510,14 @@ export function shareRoutes(
       if ((await stat(f.abs)).size > 200 * 1024 * 1024)
         return say("error", "this file is too big to show here");
       await ctx.live.flush(f.abs);
-      const r = await ctx.documents.render(new Uint8Array(await readFile(f.abs)), f.name);
+      const r = await ctx.documents.render(
+        new Uint8Array(await readFile(f.abs)),
+        f.name,
+        undefined,
+        {
+          paged: req.query.get("paged") === "1",
+        },
+      );
       if (r.kind === "locked") say("error", "this document is locked with a password");
       else sendPage(req, r.html);
     } catch (error) {

@@ -41,6 +41,18 @@
   );
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !event.defaultPrevented) post({ type: "escape" });
+    // Ctrl+P prints the document, as the app's button does; the browser's own print would take
+    // the page as it is laid out now, only near the view.
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === "p" &&
+      facts.printable !== false
+    ) {
+      event.preventDefault();
+      print();
+    }
     // Ctrl+F opens the viewer's find: the page lays out only what is near the viewport, so the
     // browser's own find doesn't reach the rest, but odr.search does.
     if (
@@ -69,6 +81,88 @@
     var shown = typeof odr.getPage === "function" ? Number(odr.getPage()) : 0;
     return Math.max(0, Math.min(all.length - 1, shown || 0));
   }
+
+  // The calls of the page's API the app's tools make by name (an `id` asks for the answer), as
+  // OpenDocument.web's viewer makes them of a page rendered with `hostOrigin`.
+  var CALLS = [
+    "getPosition",
+    "setPosition",
+    "setPage",
+    "setTextScale",
+    "editing.insertImage",
+    "editing.insertTable",
+    "editing.insertComment",
+    "editing.insertTableRow",
+    "editing.removeTableRow",
+    "editing.insertTableColumn",
+    "editing.removeTableColumn",
+    "editing.removeTable",
+    "annotation.setStamp",
+    "annotation.setColor",
+    "annotation.setWidth",
+    "annotation.setTool",
+  ];
+  function callOf(name) {
+    if (CALLS.indexOf(name) < 0) return null;
+    var path = name.split(".");
+    var last = path.pop();
+    var owner = path.reduce((on, key) => on?.[key], odr);
+    var fn = owner?.[last];
+    return typeof fn === "function" ? fn.bind(owner) : null;
+  }
+  // What can be posted of an answer: plain data, never the page's own objects.
+  function plainOf(value) {
+    try {
+      return value === undefined ? null : JSON.parse(JSON.stringify(value));
+    } catch {
+      return null;
+    }
+  }
+
+  // The page in view of a pdf: its page edits act on it, and the view follows them.
+  function pdfPage(edit, step) {
+    var at = Number(odr.getPage()) || 0;
+    var to = at + step;
+    if (edit === "rotatePage") annotation.rotatePage(at);
+    else if (edit === "removePage") {
+      // Which one went is not always plain to see.
+      if (annotation.removePage(at)) post({ type: "page-removed", page: at });
+    } else if (edit === "insertPage") {
+      annotation.insertPage(at + 1);
+      odr.setPage(at + 1);
+    } else if (edit === "movePage") {
+      // Past either end is no move.
+      if (to < 0 || to >= annotation.getPages().length) return;
+      annotation.movePage(at, to);
+      odr.setPage(to);
+    }
+  }
+
+  // Printed by the frame itself, once the page has laid out every part of it.
+  function print() {
+    var ready = typeof odr.preparePrint === "function" ? odr.preparePrint() : null;
+    var now = () => {
+      try {
+        window.print();
+      } finally {
+        post({ type: "printed" });
+      }
+    };
+    Promise.resolve(ready).then(now, now);
+  }
+
+  // The row and column buttons of a text act on the table the caret is in: the app hears when
+  // it goes into one and out.
+  var inTable = false;
+  if (supports("insertTable"))
+    document.addEventListener("selectionchange", () => {
+      var node = window.getSelection()?.anchorNode;
+      var element = node && (node.nodeType === 1 ? node : node.parentElement);
+      var now = !!element?.closest("td");
+      if (now === inTable) return;
+      inTable = now;
+      post({ type: "table", inside: now });
+    });
 
   // Past either end is no move, and no refusal either.
   function moveSlide(at, step) {
@@ -125,6 +219,21 @@
     },
     "annotations-get": () =>
       post({ type: "annotations", annotations: annotation ? annotation.getAnnotations() : null }),
+    "pdf-page": (m) => annotation && pdfPage(String(m.edit), Number(m.step) || 0),
+    print: print,
+    call: (m) => {
+      var fn = callOf(String(m.call));
+      var value = null;
+      var error;
+      try {
+        if (!fn) throw new Error("not here");
+        value = plainOf(fn.apply(null, Array.isArray(m.args) ? m.args : []));
+      } catch (e) {
+        error = String(e?.message || e);
+      }
+      if (m.id !== undefined) post({ type: "answer", id: m.id, value: value, error: error });
+      else if (error) post({ type: "refused", message: error });
+    },
   };
 
   window.addEventListener("message", (event) => {
@@ -200,6 +309,11 @@
     }
   });
   var layouts = editing && typeof editing.slideLayouts === "function" ? editing.slideLayouts() : [];
+  var capabilities = null;
+  try {
+    capabilities = typeof odr.getCapabilities === "function" ? odr.getCapabilities() : null;
+  } catch {}
+  var formatKeys = capabilities?.editing?.formats;
   post({
     type: "ready",
     searchable: typeof odr.search === "function",
@@ -215,6 +329,23 @@
     formats: supports("format"),
     slideLayouts: Array.isArray(layouts) ? layouts.map(String) : [],
     textBoxes: supports("insertTextBox"),
+    // The keys `format` takes here (list, font, position…), and what goes in at the caret.
+    formatKeys: Array.isArray(formatKeys) ? formatKeys.map(String) : [],
+    inserts: ["picture", "table", "comment"].filter((what) =>
+      supports({ picture: "insertImage", table: "insertTable", comment: "insertComment" }[what]),
+    ),
+    // A text document's text at another size, wrapping anew; null where it has none.
+    textScale:
+      capabilities?.textScale && typeof odr.getTextScale === "function"
+        ? Number(odr.getTextScale()) || 1
+        : null,
+    // One page at a time: which kind it is, whether it is, and how many pages there are so far.
+    pagedKind: facts.pagedKind || null,
+    paged: !!facts.paged,
+    pages:
+      facts.paged && typeof odr.getPageCount === "function" ? Number(odr.getPageCount()) || 0 : 0,
+    printable: facts.printable !== false,
+    arrange: !!facts.arrange && !!annotation,
     zoom: typeof odr.getZoom === "function" ? odr.getZoom() : null,
     annotatable: !!annotation && !!facts.annotatable,
     cut: !!facts.cut,

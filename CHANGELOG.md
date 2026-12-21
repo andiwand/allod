@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Documents: the tools of OpenDocument.web.** The edit strip is in the order the apps have it:
+  highlighter, text colour (both with the apps' forty colours), bold, italic, underline, then
+  groups that fold into a button each on a narrow screen: Aa (strikethrough, superscript and
+  subscript, font, size steps, alignment), lists (bulleted, numbered, indent, the label, numbering
+  started again), insert (a picture, a table, a comment), table (rows and columns of a sheet, or
+  of a table in a text, and deleting it) and slides.
+- **Reading documents.** Text size (AA, from 75% to 300%, wraps anew, remembered), page by page
+  for pdfs and text documents (a book button, then previous and next; remembered apart for each),
+  and print (also Ctrl+P), which prints the whole document, not only what was laid out.
+- **Signing a pdf.** Draw your signature once and place it with a tap, as ink on the page; marking
+  up a pdf can also turn, move, add and delete its pages, saved with the marks.
+- **Anonymous animals.** Someone writing in a document through a link without signing in is shown
+  as "Anonymous Squirrel", "Anonymous Otter" and so on, as Google does, instead of "Guest 1".
+- OpenDocument.core 7.16.1.
+
 ## 0.23.0 — 2026-12-21
 
 - **Share links from the internet, the rest of Allod not.** A second port

@@ -94,32 +94,58 @@ export class DocumentRenderer {
     return this.odr;
   }
 
-  /** The options of a page of this file: a workbook shows one sheet at a time, under tabs. */
-  private pageOptions(odr: Odr, bytes: Uint8Array, name: string): OpenOptions {
+  /**
+   * The options of a page of this file: a workbook shows one sheet at a time, under tabs; a pdf
+   * or a text document `paged` shows one page at a time, turned like a book's.
+   */
+  private pageOptions(
+    odr: Odr,
+    bytes: Uint8Array,
+    name: string,
+    paged = false,
+  ): { options: OpenOptions; kind: PagedKind | null } {
     let sheet = false;
+    let kind: PagedKind | null = null;
     try {
       const type = odr.detect(bytes, name).fileTypes.at(-1);
       const info = odr.fileTypes().find((t) => t.fileType === type);
       sheet = info?.documentType === odr.enums.DocumentType.spreadsheet;
+      if (info?.extensions.includes("pdf")) kind = "pdf";
+      else if (
+        info?.documentType === odr.enums.DocumentType.text &&
+        info?.category === odr.enums.FileCategory.document
+      )
+        kind = "text";
     } catch {}
     const single = odr.enums.HtmlPageLayout.single;
-    return { ...PAGE, name, ...(sheet && single !== undefined ? { pageLayout: single } : {}) };
+    const options: OpenOptions = { ...PAGE, name };
+    if (sheet && single !== undefined) options.pageLayout = single;
+    // As OpenDocument.web lays one page out: it fills the frame's width, without the column's
+    // gaps and shadows.
+    if (paged && kind && single !== undefined) {
+      options.pageLayout = single;
+      options.pageBorders = false;
+      options.textDocumentPageBorders = false;
+      const fitWidth = odr.enums.HtmlViewportMode.fit_width_by_view;
+      if (fitWidth !== undefined) options.viewportMode = fitWidth;
+    }
+    return { options, kind };
   }
 
   render(
     bytes: Uint8Array,
     name: string,
     password?: string,
-    options: { edit?: boolean } = {},
+    options: { edit?: boolean; paged?: boolean } = {},
   ): Promise<Rendered> {
     const run = this.queue.then(async () => {
       const odr = await this.load();
       let doc: ReturnType<Odr["open"]>;
+      // Edited, a document scrolls: turning to a page renders it again.
+      const paged = options.paged === true && options.edit !== true;
+      const { options: open, kind } = this.pageOptions(odr, bytes, name, paged);
       try {
-        doc = odr.open(bytes, {
-          ...this.pageOptions(odr, bytes, name),
-          ...(options.edit ? { editable: true } : {}),
-        });
+        doc = odr.open(bytes, { ...open, ...(options.edit ? { editable: true } : {}) });
       } catch (error) {
         throw new DocumentError(plain(error));
       }
@@ -134,7 +160,13 @@ export class DocumentRenderer {
         }
         // A locked file isn't edited here: saving would leave its password off.
         const editable = !password && changeable(doc);
-        const page = { editable, editing: editable && options.edit === true, ...about(doc) };
+        const page = {
+          editable,
+          editing: editable && options.edit === true,
+          pagedKind: kind,
+          paged: paged && kind !== null,
+          ...about(doc),
+        };
         return { kind: "page", html: withBridge(doc.render(0).html, page), editable } as const;
       } catch (error) {
         throw new DocumentError(plain(error));
@@ -163,7 +195,7 @@ export class DocumentRenderer {
       let doc: Document | undefined;
       try {
         doc = odr.open(bytes, {
-          ...this.pageOptions(odr, bytes, name),
+          ...this.pageOptions(odr, bytes, name).options,
           editable: true,
           collaborativeEditing: true,
         });
@@ -362,6 +394,9 @@ function changeable(doc: Document): boolean {
   }
 }
 
+/** What can be shown one page at a time: a pdf, or a document of text (not a txt or a sheet). */
+export type PagedKind = "pdf" | "text";
+
 /** What the page says about itself to the app, besides what its scripts tell. */
 interface PageFacts {
   editable: boolean;
@@ -371,13 +406,24 @@ interface PageFacts {
   cut: boolean;
   /** A pdf that can take marks. */
   annotatable: boolean;
+  /** A pdf whose pages may be turned, moved, added and removed (its permissions can refuse that
+   *  and still take marks). */
+  arrange: boolean;
+  /** Not a pdf that refuses to be printed. */
+  printable: boolean;
+  /** What it is, if it can be shown a page at a time, and whether it is. */
+  pagedKind: PagedKind | null;
+  paged: boolean;
   /** The sheets of a workbook (the views after the first, which is all of it). */
   sheets: string[];
 }
 
-function about(doc: Document): Pick<PageFacts, "cut" | "annotatable" | "sheets"> {
+function about(
+  doc: Document,
+): Pick<PageFacts, "cut" | "annotatable" | "arrange" | "printable" | "sheets"> {
   let cut = false;
   let annotatable = false;
+  let arrange = false;
   let sheets: string[] = [];
   try {
     const views = doc.listViews();
@@ -386,8 +432,17 @@ function about(doc: Document): Pick<PageFacts, "cut" | "annotatable" | "sheets">
   } catch {}
   try {
     annotatable = doc.capabilities().annotate && doc.isAnnotatable();
+    // Either permission lets a reader rearrange the pages, as in OpenDocument.web.
+    const allowed = annotatable ? doc.permissions() : null;
+    arrange = annotatable && (!allowed || allowed.assemble || allowed.modifyContents);
   } catch {}
-  return { cut, annotatable, sheets };
+  let printable = true;
+  try {
+    // Only a pdf states permissions; asking another document throws.
+    const allowed = doc.permissions();
+    printable = !allowed || allowed.print || allowed.printHighQuality;
+  } catch {}
+  return { cut, annotatable, arrange, printable, sheets };
 }
 
 /**
@@ -397,7 +452,7 @@ function about(doc: Document): Pick<PageFacts, "cut" | "annotatable" | "sheets">
  */
 function withBridge(
   html: string,
-  facts: Omit<PageFacts, "cut" | "annotatable" | "sheets"> & Partial<PageFacts> = {
+  facts: Pick<PageFacts, "editable" | "editing"> & Partial<PageFacts> = {
     editable: false,
     editing: false,
   },
@@ -408,7 +463,17 @@ function withBridge(
   const head = /<head\b[^>]*>/i.exec(html) ?? /<!doctype[^>]*>/i.exec(html);
   const at = head ? head.index + head[0].length : 0;
   html = html.slice(0, at) + host + html.slice(at);
-  const page = { cut: false, annotatable: false, sheets: [], live: null, ...facts };
+  const page = {
+    cut: false,
+    annotatable: false,
+    arrange: false,
+    printable: true,
+    pagedKind: null,
+    paged: false,
+    sheets: [],
+    live: null,
+    ...facts,
+  };
   const script = `<script>window.allodPage=${JSON.stringify(page).replace(/</g, "\\u003c")};${BRIDGE}</script>`;
   const end = html.lastIndexOf("</body>");
   return end < 0 ? html + script : html.slice(0, end) + script + html.slice(end);

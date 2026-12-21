@@ -467,7 +467,9 @@ export function mailRoutes(
         ? lock.password
         : undefined;
     try {
-      const r = await ctx.documents.render(a.bytes, basename(a.name), password);
+      const r = await ctx.documents.render(a.bytes, basename(a.name), password, {
+        paged: req.query.get("paged") === "1",
+      });
       if (r.kind === "locked")
         sendPage(
           req,

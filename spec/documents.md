@@ -23,16 +23,31 @@ audio and video keep their own previews in Files.
   (`textDocumentPagination`), only what is near the view is laid out (`lazyLayout`), a workbook
   shows one sheet at a time under tabs (`pageLayout: single`), and a pdf keeps the permissions
   it states.
-- **In its own sandbox.** The page is shown in a frame with `sandbox="allow-scripts"` and no
-  `allow-same-origin`, and the server sends it with the same sandbox in its
+- **In its own sandbox.** The page is shown in a frame with `sandbox="allow-scripts allow-modals"`
+  (modals only so that it can print itself) and no `allow-same-origin`, and the server sends it
+  with the same sandbox in its
   Content-Security-Policy (scripts and styles only its own, images and fonts only inline, no
   network): whatever a document holds, it can't reach the app, the session or other files.
 - **A bridge** (after the one in OpenDocument.web) is the only script of Allod's in the page.
   It talks to the viewer by `postMessage`: `ready` (what the page can do: search, sheets, styles,
   slides, zoom, marks), `escape`, `find` (Ctrl+F), and the viewer's commands: `search` into the
   renderer's own search (which reaches pages the browser's find doesn't, as they are laid out
-  lazily), `zoom`, `set-page` (a sheet's tab), `follow` (keep someone's place in view), and the
-  editing tools below.
+  lazily), `zoom`, `set-page` (a sheet's tab, a page), `follow` (keep someone's place in view),
+  `print`, and the editing tools below. `call` makes one of a short list of the page's own
+  calls by name (`setTextScale`, `getPosition`, `editing.insertImage`, `annotation.setStamp`,
+  …), as OpenDocument.web's viewer makes them of a page rendered with `hostOrigin`; with an `id`
+  it gets an `answer`. The bridge also says when the caret goes into a text's table (`table`).
+- **Reading**, as OpenDocument.web's viewer has it:
+  - *Text size* (the AA button, a text document): ten steps from 75% to 300%, a tap on the number
+    for 100%. The text wraps anew (`odr.setTextScale`), and the size is kept in the browser for
+    every text document.
+  - *Page by page* (the book button, a pdf or a text document, not while editing): the page is
+    made again a page at a time (`paged=1` on its address: `pageLayout: single`, fitted to the
+    width, no page borders), with Previous and Next and the page number; the reader stays where
+    they were (`getPosition`, `setPosition`). Kept in the browser, for pdfs and for text
+    documents apart.
+  - *Print* (and Ctrl+P): the page lays out every part of itself (`odr.preparePrint`) and prints
+    from its frame. Not for a pdf whose permissions refuse printing.
 - **The page's callbacks** (`odr.on*`) go to `allodHost.post`, put in the page's head
   (`hostMessageHandler`), which posts them to the viewer as they are: the selection's style, what
   can be undone, the sheet shown, the zoom, search hits ("3 of 12"), refused edits (said in plain
@@ -53,18 +68,35 @@ audio and video keep their own previews in Files.
   Edit button where the user may change the file. The page is made again for editing (the
   `edit=1` address), and the bridge turns editing on (`odr.editing.enable()`).
 - A locked document isn't edited: saving would leave its password off.
-- **Tools** under the header, as OpenDocument.web has them: undo and redo; bold, italic,
-  underline, strikethrough, size, colour, highlight (a cell's fill in a sheet) and alignment
-  (`odr.editing.format`, `toggle`); a sheet's rows and columns (insert above or below, left or
-  right, delete) and its sheets (new, move, delete, by the tabs); a presentation's slides (new
-  from a layout, a text box, move, delete). Each is one step in the page, sent to the others like
-  any edit.
+- **Tools** under the header, in the order of OpenDocument.web's viewer: the highlighter (a
+  cell's fill in a sheet) and the text colour, each with the forty colours of the apps; bold,
+  italic, underline; then groups:
+  - *Aa*: strikethrough, superscript and subscript, the font, the size with a step down and up,
+    alignment (`odr.editing.format`, `toggle`);
+  - *Lists*: bulleted, numbered, less and more indent, how the items are marked, numbering
+    started again;
+  - *Insert*: a picture (PNG, JPEG or GIF up to 10 MB; anything else the browser reads goes in as
+    PNG, at most 12 cm long), a table, a comment at the caret (with a name kept in the browser);
+  - *Table*: a sheet's rows and columns (insert above or below, left or right, delete), or the
+    rows and columns of the text's table the caret is in, and deleting that table;
+  - *Slide*: new from a layout, a text box, move, delete;
+  - and undo and redo at the end.
+  Where the row is too narrow, the groups fold into a button each (pages, table, insert, lists,
+  slide, Aa, in that order); a group's button swaps the row for its tools and a way back. A
+  sheet's sheets are new, moved and deleted by its tabs. Each change is one step in the page,
+  sent to the others like any edit.
 
 ### Marking up a pdf
 
 - A pdf that can take marks (`isAnnotatable`) shows Mark up where the user may change the file:
   highlight, underline, strike out, squiggly underline and drawing, each in a colour of one's
   own (`odr.annotation`). A tool marks the selection once, or stays armed for every selection.
+- **A signature**, after Draw: drawn once on a pad, then placed where the next tap is
+  (`annotation.setStamp`), in a ballpoint's blue. Ink on the page, not a digital signature; kept in
+  the browser only if asked. The arrow beside it draws a new one.
+- **Pages**, where the pdf's permissions allow it: turn, move up or down, add a blank page after,
+  delete (`annotation.rotatePage`, `movePage`, `insertPage`, `removePage`), each on the page in
+  view. They are saved with the marks, in the same envelope.
 - Save hands the marks (`odr.annotation.getAnnotations()`) to
   `POST /api/files/:id/doc/save {path, annotations}`, which writes them into the pdf
   (`doc.annotate`); through a link that allows changes, `POST /api/public/:token/doc/save`.
