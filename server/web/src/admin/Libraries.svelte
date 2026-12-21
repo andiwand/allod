@@ -146,6 +146,106 @@ let opened: string | null = $state(null);
 const openedFolder = $derived(folders.find((f) => f.root === opened));
 const roleName = (r: "read" | "write") => (r === "write" ? "can change" : "can view");
 
+interface Suggestion {
+  app: Lib["app"];
+  path: string;
+  inPlace?: string;
+  found: string;
+  clashes?: Lib["app"][];
+  existing?: { id: number; name: string };
+}
+interface Survey {
+  path: string;
+  name: string;
+  apps: Suggestion[];
+  partial: boolean;
+  notes: string[];
+}
+
+/** Adding a folder: where it is, what is in it, which apps show it, and to whom. */
+let adding = $state(false);
+let place = $state({ path: "", name: "", looking: false, busy: false });
+let found = $state<Survey | null>(null);
+let chosen: boolean[] = $state([]);
+let people: { userId: number; role: "read" | "write" }[] = $state([]);
+
+function openAdd(path = "") {
+  place = { path, name: "", looking: false, busy: false };
+  found = null;
+  chosen = [];
+  people = [];
+  addUser = "";
+  formError = "";
+  opened = null;
+  adding = true;
+  if (path) look();
+}
+
+async function look() {
+  formError = "";
+  place.looking = true;
+  try {
+    const s = await get<Survey>(`/api/admin/survey?path=${encodeURIComponent(place.path.trim())}`);
+    found = s;
+    // Photos reading the whole folder, or the libraries inside it: Photos, unless there is more
+    // than a Notes folder in there (a former server's layout, say).
+    const whole = s.apps.find((a) => a.clashes && !a.existing);
+    const inPlace = !!whole?.clashes?.every((c) => c === "notes");
+    chosen = s.apps.map((a) =>
+      a.existing ? false : !whole || a.app === "files" ? true : a === whole ? inPlace : !inPlace,
+    );
+    if (!place.name) place.name = s.name;
+  } catch (e) {
+    found = null;
+    formError = (e as Error).message;
+  } finally {
+    place.looking = false;
+  }
+}
+
+/** Ticking Photos in place unticks the libraries inside the folder, and the other way round. */
+function choose(i: number, on: boolean) {
+  if (!found) return;
+  const whole = found.apps.findIndex((a) => a.clashes && !a.existing);
+  chosen[i] = on;
+  if (!on || whole < 0) return;
+  if (i === whole)
+    chosen = chosen.map((c, j) => (found?.apps[j]?.app === "files" || j === i ? c : false));
+  else if (found.apps[i]?.app !== "files") chosen[whole] = false;
+}
+
+/** Makes a library for every app chosen, then gives each of them to the people chosen. */
+async function addFolder() {
+  if (!found) return;
+  formError = "";
+  place.busy = true;
+  try {
+    // Photos first: reading a folder in place is what the server may refuse.
+    const picks = found.apps
+      .filter((a, i) => chosen[i] && !a.existing)
+      .sort((a, b) => Number(!a.inPlace) - Number(!b.inPlace));
+    for (const a of picks) {
+      const { library } = await post<{ library: Lib }>("/api/admin/libraries", {
+        app: a.app,
+        name: place.name.trim() || found.name,
+        path: a.path,
+        ...(a.inPlace ? { inPlace: { folder: a.inPlace, write: false } } : {}),
+      });
+      for (const p of people)
+        await put(`/api/admin/libraries/${library.id}/members`, { userId: p.userId, role: p.role });
+    }
+    adding = false;
+    await load();
+    onChange();
+  } catch (e) {
+    formError = (e as Error).message;
+    await load();
+  } finally {
+    place.busy = false;
+  }
+}
+const picked = $derived(found ? found.apps.filter((a, i) => chosen[i] && !a.existing).length : 0);
+
 /** Gives someone the same access to every library of a folder; null takes it away. */
 async function setFolderMember(f: Folder, userId: number, role: "read" | "write" | null) {
   formError = "";
@@ -258,7 +358,10 @@ async function remove() {
 
 <div class="bar-top">
   <p class="muted">Every user has a folder of their own, with a library for each app. Shared folders live where you choose; the people you add can look at them or change them.</p>
-  <button class="btn" onclick={() => { form = blank(); formError = ""; creating = true; }}><Icon name="plus" size={18} /> Library or folder</button>
+  <div class="adds">
+    <button class="btn ghost" onclick={() => { form = blank(); formError = ""; creating = true; }}>One library</button>
+    <button class="btn" onclick={() => openAdd()}><Icon name="plus" size={18} /> Add folder</button>
+  </div>
 </div>
 {#if error}<p class="error-box">{error}</p>{/if}
 
@@ -387,7 +490,10 @@ async function remove() {
       {/each}
     </ul>
     {#if formError}<p class="error-box">{formError}</p>{/if}
-    {#snippet actions()}<button class="btn" onclick={() => (opened = null)}>Done</button>{/snippet}
+    {#snippet actions()}
+      <button class="btn ghost" onclick={() => openAdd(f.root)}>Look for more apps</button>
+      <button class="btn" onclick={() => (opened = null)}>Done</button>
+    {/snippet}
   </Dialog>
 {/if}
 
@@ -412,7 +518,72 @@ async function remove() {
   </Dialog>
 {/if}
 
-<Dialog bind:open={creating} title="New library or folder" width={500}>
+<Dialog bind:open={adding} title="Add a folder" width={580}>
+  <form class="form" id="add-form" onsubmit={(e) => { e.preventDefault(); if (found && found.path === place.path.trim()) addFolder(); else look(); }}>
+    <label class="field">
+      <span>Folder on the server</span>
+      <span class="look">
+        <input class="input" bind:value={place.path} placeholder="/data/shared/family" required />
+        <button class="btn ghost small" type="button" disabled={!place.path.trim() || place.looking} onclick={look}>{place.looking ? "Looking…" : "Look inside"}</button>
+      </span>
+      <small>Mount it into the server first. Allod reads the names of what is there, not the files, and moves nothing.</small>
+    </label>
+    {#if found}
+      <label class="field"><span>Name</span><input class="input" bind:value={place.name} /></label>
+      <div class="field">
+        <span>Show it in</span>
+        <ul class="libs found">
+          {#each found.apps as a, i (`${a.app}-${a.path}`)}
+            {@const where = a.inPlace ?? a.path}
+            <li>
+              <input type="checkbox" checked={chosen[i]} onchange={(e) => choose(i, e.currentTarget.checked)} disabled={!!a.existing} aria-label={APP_NAMES[a.app]} />
+              <img src="/brand/apps/{a.app}.svg" alt="" width="28" height="28" />
+              <span class="info">
+                <strong>{APP_NAMES[a.app]}</strong>
+                <small>{a.existing ? `Added already, as “${a.existing.name}”` : a.found}{where !== found.path ? ` · ${isIn(where, found.path) ? `${where.slice(found.path.length + 1)}/` : where}` : ""}</small>
+                {#if a.clashes && !a.existing}<small>Or {[...new Set(a.clashes)].map((c) => APP_NAMES[c]).join(" and ")} inside it: Photos reads the whole folder, which can't hold another library.</small>{/if}
+              </span>
+            </li>
+          {:else}
+            <li><span class="muted">Nothing Allod can show is in there.</span></li>
+          {/each}
+        </ul>
+        {#each found.notes as n}<small>{n}</small>{/each}
+        {#if found.partial}<small>A big folder: Allod stopped looking after 50,000 names. Each app reads all of it once added.</small>{/if}
+        {#if found.apps.some((a, i) => chosen[i] && a.inPlace)}<small>Photos shows the pictures as they are and changes nothing in the folder; allow it to delete there under Edit.</small>{/if}
+      </div>
+      <div class="field">
+        <span>People</span>
+        {#each people as p, i (p.userId)}
+          <div class="member">
+            <span>{userName(p.userId)}</span>
+            <select class="select" bind:value={people[i].role} aria-label="What {userName(p.userId)} can do"><option value="read">can view</option><option value="write">can change</option></select>
+            <button class="icon-btn" type="button" onclick={() => (people = people.filter((o) => o.userId !== p.userId))} aria-label="Remove {userName(p.userId)}"><Icon name="close" size={18} /></button>
+          </div>
+        {/each}
+        <div class="member">
+          <select class="select" bind:value={addUser} aria-label="User">
+            <option value="">Add someone…</option>
+            {#each users.filter((u) => !people.some((p) => p.userId === u.id)) as u (u.id)}<option value={String(u.id)}>{u.displayName}</option>{/each}
+          </select>
+          <select class="select" bind:value={addRole} aria-label="What they can do"><option value="read">can view</option><option value="write">can change</option></select>
+          <button class="btn small" type="button" disabled={!addUser} onclick={() => { people = [...people, { userId: Number(addUser), role: addRole }]; addUser = ""; }}>Add</button>
+        </div>
+      </div>
+    {/if}
+    {#if formError}<p class="error-box">{formError}</p>{/if}
+  </form>
+  {#snippet actions()}
+    <button class="btn ghost" onclick={() => (adding = false)}>Cancel</button>
+    {#if found && found.path === place.path.trim()}
+      <button class="btn" type="submit" form="add-form" disabled={!picked || place.busy}>{place.busy ? "Adding…" : picked === 1 ? "Add 1 app" : `Add ${picked} apps`}</button>
+    {:else}
+      <button class="btn" type="submit" form="add-form" disabled={!place.path.trim() || place.looking}>Look inside</button>
+    {/if}
+  {/snippet}
+</Dialog>
+
+<Dialog bind:open={creating} title="One library" width={500}>
   <form class="form" id="lib-form" onsubmit={(e) => { e.preventDefault(); create(); }}>
     <div class="tabs" role="tablist">
       <button type="button" role="tab" aria-selected={form.app === "photos"} onclick={() => (form.app = "photos")}>Photos</button>
@@ -511,6 +682,24 @@ async function remove() {
   .muted,
   small {
     color: var(--muted);
+  }
+  .adds {
+    display: flex;
+    gap: 8px;
+  }
+  .look {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .look .input {
+    flex: 1;
+  }
+  .found li {
+    padding: 8px 0;
+  }
+  .field > small + small {
+    margin-top: 4px;
   }
   h2 {
     font: 600 13px var(--body);

@@ -55,7 +55,9 @@ docker compose logs allod | grep code      # the setup code for the first admin
   localhost:8081 }`), set `ALLOD_PUBLIC_URL: https://share.example.org` so new links are given
   with that address, and `ALLOD_TRUST_PROXY: "1"`. Links open on both ports alike, so you can
   change which one is outside later. See [spec/sharing.md](spec/sharing.md).
-- **Existing photo folders:** mount them, then Admin → Libraries → "An existing photo folder".
+- **Existing folders:** mount them, then Admin → Libraries → Add folder. Allod looks at what is
+  in there and offers the apps that can show it: Files, Photos (the folder read in place, nothing
+  moved), and Notes, Mail, Calendar and others when it finds their folders.
   Nothing in them is renamed or moved.
 - **File ownership** of mounted folders: run as one user (`PUID`/`PGID`), as root (new files take
   the folder's owner), or with a shared group (`group_add`, `UMASK: "002"`).

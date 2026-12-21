@@ -10,6 +10,11 @@
 - **Shared folders in a table.** Shared libraries are shown by the folder they are in (a Notes
   library in `family/notes` with the Files library of `family`): its apps and its people. Who
   may look or change is set once for the whole folder; each app can still be edited alone.
+- **Add folder.** Give Admin → Libraries one folder on the server, and Allod looks at the names
+  in it and offers the apps that can show it as it is: Files, Photos reading its pictures in
+  place, and Notes, Mail, Messages, Calendar and Contacts folders it finds (Allod's own layout,
+  as in another server's `users/<name>`). Pick the apps and the people, and it is added in one
+  go. "One library" still makes a single, empty one.
 
 ## 0.24.0 — 2026-12-21
 

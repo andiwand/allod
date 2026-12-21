@@ -12,7 +12,7 @@ A user sees these places:
   one; accounts from before Files get theirs when the server starts. It counts towards the
   user's quota, also what others with access add to it.
 - **Folders an admin gives them:** a Files library is a folder anywhere on the server (Admin →
-  Libraries → Library or folder → Files), shared with the people the admin adds, who can look
+  Libraries → Add folder, see below), shared with the people the admin adds, who can look
   ("can view") or change ("can add and delete"). It doesn't count towards anyone's quota.
 - **What others share with them** (see [`sharing.md`](sharing.md)), to look at or change. Not over
   WebDAV or in search yet.
@@ -20,6 +20,29 @@ A user sees these places:
   `spec/photos.md`) shows its folder, to change if the user may write to the library; Photos
   reads it again after every change. A library Allod lays out itself shows its folder to look
   at only (changes there go through Photos), without sidecars and Allod's own files.
+
+## Adding a folder
+
+An admin adds a folder on the server once (Admin → Libraries → Add folder), and Allod says which
+apps can show it as it is. `GET /api/admin/survey?path=` looks at the names in it (never inside
+files; hidden names and links left out; at most 50,000 names, 8 folders deep, then `partial`)
+and answers `{path, name, apps, partial, notes}`, each of `apps` being `{app, path, found,
+inPlace?, clashes?, existing?}`:
+
+- **Files:** the folder itself, always (unless another app's library is the folder).
+- **Allod's own layouts,** wherever they are in it: Photos (`allod.toml` beside `library/`),
+  Messages (chats' `chat.toml`), Mail (an account's `account.toml`, or a folder holding an INBOX
+  Maildir), Calendar (`calendar.toml`), Contacts (`addressbook.toml`); and Notes, a folder
+  called Notes with Markdown in it. One library each, none inside another.
+- **Photos read in place:** the photos and videos not in a library above. Allod's own data for it
+  goes to `<data>/shared/<folder name>/photos`. A folder read in place can't hold another
+  library but a Files one, so the apps found inside are either-or with it (`clashes`), and a
+  library there already rules it out (said in `notes`).
+- `existing`: a library that already is this one, `{id, name}`: it isn't added again.
+
+The admin picks the apps, a name and the people; the web app makes a library for each app
+(Photos first) and gives each the same people. Admin → Libraries shows shared libraries by the
+folder they are in, people set for all of them at once.
 
 ## What Files does
 

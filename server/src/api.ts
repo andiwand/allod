@@ -76,6 +76,7 @@ import {
   verifyPassword,
   withPiece,
 } from "./state.ts";
+import { spareFolder, survey } from "./survey.ts";
 import { BROWSER_IMAGE, previewTools, thumbnail } from "./thumbs.ts";
 import { diskSpace } from "./usage.ts";
 import { offerZip, uniqueNames, type ZipEntry, zipName, zipRoutes } from "./zip.ts";
@@ -1935,6 +1936,22 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       write: v.write === true,
     };
   };
+
+  /** What a folder holds, app by app: see survey.ts. */
+  router.get("/api/admin/survey", async (req) => {
+    adminOf(req);
+    const root = folder(req.query.get("path"));
+    const libraries = ctx.state.libraries();
+    const known = await Promise.all(
+      libraries.map(async (l) => ({ ...l, inPlace: (await ctx.inPlaceOf(l))?.folder })),
+    );
+    const spare = spareFolder(ctx.dataDir, root, (p) => libraries.some((l) => l.path === p));
+    try {
+      return await survey(root, known, spare);
+    } catch {
+      throw new HttpError(404, `${root} is not a folder on the server`);
+    }
+  });
 
   router.post("/api/admin/libraries", async (req) => {
     adminOf(req);
