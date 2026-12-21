@@ -9,7 +9,7 @@
   lists the user's libraries. Apps with something in them come first; empty ones are greyed and
   say "Nothing yet".
 - **The apps you use first.** In the side bar (and the tabs on a phone), apps with something in
-  them come first; those with nothing yet follow, greyed and marked "empty". They still open.
+  them come first; those with nothing yet follow, greyed. They still open.
 - **Shared folders in a table.** Shared libraries are shown by the folder they are in (a Notes
   library in `family/notes` with the Files library of `family`): its apps and its people. Who
   may look or change is set once for the whole folder; each app can still be edited alone.

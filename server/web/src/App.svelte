@@ -151,11 +151,10 @@ $effect(() => {
             href={item.to}
             class:active={section === item.id}
             class:empty={empty(item.id)}
-            title={empty(item.id) ? `${item.label}: nothing yet` : undefined}
+            title={empty(item.id) ? "Nothing yet" : undefined}
             onclick={(e) => { e.preventDefault(); route.go(item.to); }}
           >
             <img src={item.mark} alt="" width="22" height="22" /> {item.label}
-            {#if empty(item.id)}<small class="empty-tag">empty</small>{/if}
           </a>
         {/each}
         <div class="sep"></div>
@@ -358,11 +357,6 @@ $effect(() => {
   nav a.empty:not(.active) img {
     opacity: 0.4;
     filter: grayscale(1);
-  }
-  .empty-tag {
-    margin-left: auto;
-    font-size: 11px;
-    color: var(--muted);
   }
   nav a.active {
     background: var(--surface);
