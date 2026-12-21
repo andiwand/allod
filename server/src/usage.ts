@@ -65,19 +65,52 @@ export interface UsageStore {
 /** A walked usage and when it was walked; `at` 0: something changed since. */
 type Known = { bytes: number; at: number };
 
+/** Watches folders, telling every change (see TreeWatch); `ok` false once it stopped working. */
+export interface UsageWatch {
+  readonly ready: Promise<void>;
+  readonly ok: boolean;
+  close(): void;
+}
+
+export type WatchFolders = (
+  folders: string[],
+  onChange: () => void,
+  onFail: (error: Error) => void,
+) => UsageWatch;
+
 /**
  * Remembers usage per key; `invalidate` after imports and uploads. Walks only when asked and
- * the last walk is old or out of date, never on a timer: idle data disks may sleep.
+ * the last walk is out of date, never on a timer: idle data disks may sleep. With `watch`, a
+ * walk made while its folders were watched stays good until they change, or for `watchedTtlMs`
+ * (a day: events can be lost when very many come at once), when the watch is set up again too;
+ * otherwise (no watching, it failed, or the sum is from before a restart) for `ttlMs`.
  */
 export class UsageCache {
   private readonly known: Map<string, Known>;
   private readonly pending = new Map<string, Promise<number>>();
   private readonly ttlMs: number;
   private readonly store: UsageStore | undefined;
+  private readonly watchFolders: WatchFolders | undefined;
+  /** Walks made while watched, by key: good until a change. */
+  private readonly watched = new Set<string>();
+  private readonly watches = new Map<
+    string,
+    { folders: string; watch: UsageWatch; since: number }
+  >();
+  private readonly watchedTtlMs: number;
 
-  constructor(options: { ttlMs?: number; store?: UsageStore } = {}) {
+  constructor(
+    options: {
+      ttlMs?: number;
+      watchedTtlMs?: number;
+      store?: UsageStore;
+      watch?: WatchFolders;
+    } = {},
+  ) {
     this.ttlMs = options.ttlMs ?? 60 * 60_000;
+    this.watchedTtlMs = options.watchedTtlMs ?? 24 * 60 * 60_000;
     this.store = options.store;
+    this.watchFolders = options.watch;
     let saved: Record<string, Known> = {};
     try {
       saved = this.store?.load() ?? {};
@@ -91,7 +124,33 @@ export class UsageCache {
 
   private fresh(key: string): Known | undefined {
     const k = this.known.get(key);
-    return k && k.at > 0 && Date.now() - k.at < this.ttlMs ? k : undefined;
+    if (!k || k.at === 0) return undefined;
+    const ttl = this.watched.has(key) ? this.watchedTtlMs : this.ttlMs;
+    return Date.now() - k.at < ttl ? k : undefined;
+  }
+
+  /** Watches the key's folders (again, if they are others now); true if that works. */
+  private async watching(key: string, folders: string[]): Promise<boolean> {
+    if (!this.watchFolders) return false;
+    const id = folders.join("\0");
+    let entry = this.watches.get(key);
+    const old = (e: { since: number }) => Date.now() - e.since >= this.watchedTtlMs;
+    if (entry && (entry.folders !== id || !entry.watch.ok || old(entry))) {
+      entry.watch.close();
+      this.watches.delete(key);
+      entry = undefined;
+    }
+    if (!entry) {
+      const watch = this.watchFolders(
+        folders,
+        () => this.invalidate(key),
+        () => this.watched.delete(key),
+      );
+      entry = { folders: id, watch, since: Date.now() };
+      this.watches.set(key, entry);
+    }
+    await entry.watch.ready;
+    return entry.watch.ok;
   }
 
   /** The usage as it is: walks unless the last walk is recent and nothing changed since. */
@@ -100,11 +159,18 @@ export class UsageCache {
     if (hit) return hit.bytes;
     const running = this.pending.get(key);
     if (running) return running;
-    const promise: Promise<number> = folderBytes(folders).then(
-      (bytes) => {
+    // Watching first: what changes while walking is told, and drops this walk.
+    const walk = async () => {
+      const watched = await this.watching(key, folders);
+      return { bytes: await folderBytes(folders), watched };
+    };
+    const promise: Promise<number> = walk().then(
+      ({ bytes, watched }) => {
         // Keep it only if nothing changed meanwhile (an invalidate drops the pending walk).
         if (this.pending.get(key) === promise) {
           this.known.set(key, { bytes, at: Date.now() });
+          if (watched && this.watches.get(key)?.watch.ok) this.watched.add(key);
+          else this.watched.delete(key);
           this.pending.delete(key);
           this.save();
         }
@@ -134,6 +200,8 @@ export class UsageCache {
   }
 
   invalidate(key?: string): void {
+    if (key === undefined) this.watched.clear();
+    else this.watched.delete(key);
     let changed = false;
     for (const [k, known] of this.known) {
       if (key !== undefined && k !== key) continue;
@@ -146,6 +214,13 @@ export class UsageCache {
     else this.pending.delete(key);
     // Uploads invalidate on every piece: written only when it goes out of date.
     if (changed) this.save();
+  }
+
+  /** Stops watching. */
+  close(): void {
+    for (const { watch } of this.watches.values()) watch.close();
+    this.watches.clear();
+    this.watched.clear();
   }
 
   private save(): void {

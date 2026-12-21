@@ -5,9 +5,10 @@
 - **Allod opens at once again.** Before showing anything, the app waited for the server to add up
   the space your files take, a walk over every file (seconds on a big library), at most every
   ten minutes and after every import. It now shows the last sum straight away and adds up again
-  behind it; the walk itself is about four times faster. The last sum is kept over restarts, and
-  is walked again only when something changed or after an hour, and only when someone asks, so
-  idle data disks may sleep.
+  behind it; the walk itself is about four times faster. The last sum is kept over restarts.
+- **Idle disks may sleep.** The server watches your folders for changes instead of adding up
+  their size again every hour: the sum is walked again only after something changed (or once a
+  day, to be safe), and only when someone opens Allod. Watching doesn't touch the disks.
 
 ## 0.22.0 — 2026-12-05
 

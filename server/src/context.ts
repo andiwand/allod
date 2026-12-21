@@ -56,6 +56,7 @@ import {
 import { closeThumbnails, thumbnailBytes } from "./thumbs.ts";
 import { diskSpace, folderBytes, UsageCache } from "./usage.ts";
 import { clipVision, type Vision } from "./vision.ts";
+import { TreeWatch } from "./watch.ts";
 
 export interface ContextOptions {
   /** Where user data lives: <data>/users/<name>/<app> by default. */
@@ -177,6 +178,17 @@ export class Context {
         load: () => this.state.setting("usage", {}),
         save: (all) => this.state.setSetting("usage", all),
       },
+      // Changes tell when to walk again, not a timer: idle data disks may sleep.
+      watch: (folders, onChange, onFail) =>
+        new TreeWatch(folders, {
+          onChange,
+          onFail: (error) => {
+            this.log(`usage: watching stopped (${error.message}); walked again after an hour`);
+            onFail(error);
+          },
+          skip: (name) => name === ".allod",
+          create: true,
+        }),
     });
     this.trustProxy = options.trustProxy ?? false;
     this.vision = options.vision ?? clipVision(this.configDir);
@@ -251,6 +263,7 @@ export class Context {
     for (const lib of this.mails.values()) (await lib.catch(() => undefined))?.close();
     await closeThumbnails();
     this.arrivalsDb?.close();
+    this.usage.close();
     this.state.close();
   }
 
