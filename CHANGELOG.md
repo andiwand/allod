@@ -4,11 +4,6 @@
 
 ## 0.25.2 — 2026-12-21
 
-## 0.25.1 — 2026-12-21
-
-- **A file replaced while it downloads comes whole.** The server took a file's size, then opened
-  it again by name: one replaced in between (a photo's details while Allod looks at it) came cut
-  to the old length, and an encrypted one then wouldn't open. It now sends the file it measured.
 - **Storage counts every folder of yours.** A folder of a user's own outside the data folder
   (a disk of their own), and the photo folder a Photos library of theirs reads in place, count
   towards their storage, as they did not since 0.25.0 (nor read in place before).
@@ -32,6 +27,12 @@
   header, and on a phone a swipe, also across a document's page where it doesn't scroll sideways.
 - **A library folder that can't be made says so.** A mistyped path (`/herber`) gave a server
   error; now it says Allod can't make the folder, and no library is added.
+
+## 0.25.1 — 2026-12-21
+
+- **A file replaced while it downloads comes whole.** The server took a file's size, then opened
+  it again by name: one replaced in between (a photo's details while Allod looks at it) came cut
+  to the old length, and an encrypted one then wouldn't open. It now sends the file it measured.
 - **Edit a library: one button.** Done saves what was changed and closes; a refusal keeps the
   dialog open, saying why. The Save button beside it is gone.
 
