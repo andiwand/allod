@@ -155,7 +155,7 @@ $effect(() => {
             onclick={(e) => { e.preventDefault(); route.go(item.to); }}
           >
             <img src={item.mark} alt="" width="22" height="22" /> {item.label}
-            {#if empty(item.id)}<small class="none">empty</small>{/if}
+            {#if empty(item.id)}<small class="empty-tag">empty</small>{/if}
           </a>
         {/each}
         <div class="sep"></div>
@@ -359,7 +359,7 @@ $effect(() => {
     opacity: 0.4;
     filter: grayscale(1);
   }
-  .none {
+  .empty-tag {
     margin-left: auto;
     font-size: 11px;
     color: var(--muted);
