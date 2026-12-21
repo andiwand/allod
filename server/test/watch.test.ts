@@ -104,7 +104,7 @@ describe("TreeWatch failing", () => {
     const made = new TreeWatch([missing], {
       onChange: () => {},
       onFail: () => {},
-      create: true,
+      create: (folder) => folder.startsWith(dir),
       recursive: false,
     });
     open.push(made);

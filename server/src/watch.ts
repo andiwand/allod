@@ -21,8 +21,11 @@ export interface TreeWatchOptions {
   maxWatches?: number;
   /** One recursive watch per tree instead of one per folder; by default not on Linux. */
   recursive?: boolean;
-  /** Makes folders that aren't there yet (empty), so what comes into them is seen. */
-  create?: boolean;
+  /**
+   * Which folders that aren't there yet may be made (empty), so what comes into them is seen; not
+   * one where a disk may be missing (it would be made on the wrong one).
+   */
+  create?: (folder: string) => boolean;
 }
 
 export const DEFAULT_MAX_WATCHES = 20_000;
@@ -47,7 +50,7 @@ export class TreeWatch {
     const recursive = options.recursive ?? process.platform !== "linux";
     this.ready = (async () => {
       for (const root of roots) {
-        if (options.create) await mkdir(root, { recursive: true });
+        if (options.create?.(root)) await mkdir(root, { recursive: true });
         const info = await stat(root).catch(() => undefined);
         // A folder that isn't there can't be watched for what comes into it.
         if (!info?.isDirectory()) throw new Error(`${root} isn't a folder`);

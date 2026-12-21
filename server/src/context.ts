@@ -187,7 +187,8 @@ export class Context {
             onFail(error);
           },
           skip: (name) => name === ".allod",
-          create: true,
+          // Only below the data folder: a library elsewhere may be on a disk not mounted now.
+          create: (folder) => folder.startsWith(this.dataDir + sep),
         }),
     });
     this.trustProxy = options.trustProxy ?? false;

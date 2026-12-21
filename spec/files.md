@@ -128,7 +128,7 @@ drive").
   refused with `propfind-finite-depth`; displayname, resourcetype, getcontentlength,
   getlastmodified, creationdate, getetag, getcontenttype, supportedlock, lockdiscovery, and when
   asked quota-used-bytes and quota-available-bytes: the owner's quota, or the disk's free
-  space), GET and HEAD (byte ranges; served with nosniff and a sandbox, like Files), PUT
+  space; the used bytes are the last sum walked, which can lag a change by the walk it starts), GET and HEAD (byte ranges; served with nosniff and a sandbox, like Files), PUT
   (streamed to a hidden file next to the target and then put in place; If-Match and
   If-None-Match; the parent folder must be there, else 409; `X-OC-Mtime` or `Last-Modified`
   sets the file's date), MKCOL, DELETE (into the bin; what PUT, COPY or MOVE overwrite is not
