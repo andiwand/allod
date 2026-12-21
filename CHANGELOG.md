@@ -4,6 +4,12 @@
 
 - **A text file in Allod's type.** The viewer shows it in IBM Plex Mono on Allod's paper colours
   (light and dark) instead of the browser's mono on white, and the file's name in the app's sans.
+- **Photos: a library Allod lays out, or a folder you have.** Admin → One library → Photos asks
+  that first, with one folder each; for a folder read in place Allod picks where its own notes go
+  (under More). A folder that already holds photos offers to be read in place, also in Edit for a
+  library made on such a folder, which then works. A library folder Allod can't write to (a
+  read-only mount) is refused with what to do instead, and refusals show in the dialog by the
+  form.
 
 - **Share from the document.** A document open in Files has a Share button by Download: the
   same dialog as in the list, for a link to look at it or to write in it together.

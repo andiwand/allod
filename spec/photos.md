@@ -413,8 +413,15 @@ write = false              # may Allod delete and replace files in the folder?
   albums from imports; only its folder's album changes. Files no longer there
   leave the gallery, but their sidecars stay, so a file that comes back keeps everything. An
   empty or missing folder (an unmounted drive) changes nothing.
-- **Which folder:** it can't overlap the library's own folder, another Photos or Messages
-  library, or Allod's own folders, nor contain the data folder. A change of the setting takes
+- **Setting it up** (Admin → Libraries → One library → Photos): first a choice, "Allod lays it
+  out" (one folder, the library's) or "A folder I already have" (one folder, read in place;
+  Allod picks its own folder, `<data>/shared/<folder name>/photos` or a user's
+  `<data>/users/<name>/folders/…`, shown under More). A folder given for Allod to lay out that
+  holds photos and no Allod layout offers to be read in place instead, also when editing a
+  library made that way. A library's own folder must take writing: the server refuses one Allod
+  can't write to (a read-only mount), saying to read the photos in place instead.
+- **Which folder:** it can't overlap the library's own folder, another library (but a Files
+  one), or Allod's own folders, nor contain the data folder. A change of the setting takes
   effect after the jobs already waiting.
 - **Albums are folders:** a file's album is the path of its nearest folder that isn't generic
   (`Trips/Italy/DCIM` → `Trips/Italy`; see `files` in spec/sources.md). Names given in the app

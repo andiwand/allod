@@ -1,6 +1,6 @@
 // Folders an admin gives one user as their own: more than one Photos or Files library each.
 
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -162,3 +162,66 @@ it("moves a folder between a user and everybody", async () => {
   expect(clash.status).toBe(400);
   expect(server.context.state.libraryById(lib.id)?.ownerId).toBe(annaId);
 });
+
+it.skipIf(process.getuid?.() === 0)(
+  "refuses a library folder Allod can't write to, and says what to do",
+  async () => {
+    const fotos = join(work, "herbert", "Fotos");
+    await mkdir(fotos, { recursive: true });
+    await writeFile(join(fotos, "IMG_1.jpg"), "x");
+    await chmod(fotos, 0o555);
+    try {
+      const laidOut = await admin.call("POST", "/api/admin/libraries", {
+        app: "photos",
+        name: "Fotos",
+        path: fotos,
+      });
+      expect(laidOut.status).toBe(400);
+      expect(laidOut.data.error).toMatch(/A folder I already have/);
+      // Files may show it to look at.
+      const files = await admin.call("POST", "/api/admin/libraries", {
+        app: "files",
+        name: "Fotos",
+        path: fotos,
+      });
+      expect(files.status).toBe(200);
+      await admin.call("DELETE", `/api/admin/libraries/${(files.data.library as Lib).id}`);
+      // Read in place, with Allod's notes where it can write: fine.
+      const surveyed = await admin.call(
+        "GET",
+        `/api/admin/survey?path=${encodeURIComponent(fotos)}`,
+      );
+      expect(surveyed.data).toMatchObject({ exists: true, writable: false, spareWritable: true });
+      const inPlace = await admin.call("POST", "/api/admin/libraries", {
+        app: "photos",
+        name: "Fotos",
+        path: surveyed.data.spare,
+        inPlace: { folder: fotos },
+      });
+      expect(inPlace.status).toBe(200);
+      // The library made wrongly before (its own folder the photo folder) can be put right: its
+      // Edit asks without it, so Photos in place is offered.
+      const id = (inPlace.data.library as Lib).id;
+      await admin.call("DELETE", `/api/admin/libraries/${id}`);
+      const wrong = server.context.state.createLibrary({
+        app: "photos",
+        name: "Wrong",
+        path: fotos,
+      });
+      const asked = await admin.call(
+        "GET",
+        `/api/admin/survey?path=${encodeURIComponent(fotos)}&except=${wrong.id}`,
+      );
+      const offer = (asked.data.apps as { app: string; inPlace?: string }[]).find((a) => a.inPlace);
+      expect(offer?.inPlace).toBe(fotos);
+      const fixed = await admin.call("PATCH", `/api/admin/libraries/${wrong.id}`, {
+        path: asked.data.spare,
+        inPlace: { folder: fotos },
+      });
+      expect(fixed.status).toBe(200);
+      expect(server.context.state.libraryById(wrong.id)?.path).toBe(asked.data.spare);
+    } finally {
+      await chmod(fotos, 0o755);
+    }
+  },
+);

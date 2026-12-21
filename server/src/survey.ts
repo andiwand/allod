@@ -3,8 +3,8 @@
 // set number of them, so a big disk is read once, briefly, and only when an admin asks.
 
 import type { Dirent } from "node:fs";
-import { readdir } from "node:fs/promises";
-import { basename, dirname, join, sep } from "node:path";
+import { access, constants, readdir } from "node:fs/promises";
+import { basename, dirname, join, parse, sep } from "node:path";
 import { isMediaName } from "@allod/photos-server";
 import type { App } from "./state.ts";
 
@@ -33,6 +33,14 @@ export interface Suggestion {
 
 export interface Survey {
   path: string;
+  /** False for a folder that isn't there yet (a library Allod lays out makes it). */
+  exists: boolean;
+  /** Whether Allod can write there (or, for a folder not there yet, make it). */
+  writable: boolean;
+  /** Where a Photos library reading this folder in place would keep its own data. */
+  spare: string;
+  /** Whether Allod can write to that one. */
+  spareWritable: boolean;
   /** A name for the libraries: the folder's own. */
   name: string;
   apps: Suggestion[];
@@ -62,6 +70,26 @@ const plural = (n: number, one: string, many = `${one}s`) =>
  * library reading the folder in place keeps its own data (outside the folder, see photos.md).
  */
 export async function survey(root: string, libraries: Known[], spare: string): Promise<Survey> {
+  const checks = {
+    spare,
+    writable: await writable(root),
+    spareWritable: await writable(spare),
+  };
+  if (
+    !(await access(root).then(
+      () => true,
+      () => false,
+    ))
+  )
+    return {
+      path: root,
+      name: basename(root) || root,
+      exists: false,
+      ...checks,
+      apps: [],
+      partial: false,
+      notes: [],
+    };
   const dirs: Dir[] = [];
   let seen = 0;
   let partial = false;
@@ -219,10 +247,33 @@ export async function survey(root: string, libraries: Known[], spare: string): P
   return {
     path: root,
     name: basename(root) || root,
+    exists: true,
+    ...checks,
     apps: found,
     partial,
     notes,
   };
+}
+
+/**
+ * Whether Allod can write to a folder, or make it: the nearest folder of it that is there must
+ * take writing (a read-only mount doesn't, for root neither).
+ */
+export async function writable(path: string): Promise<boolean> {
+  let at = path;
+  for (;;) {
+    const there = await access(at).then(
+      () => true,
+      () => false,
+    );
+    if (there)
+      return access(at, constants.W_OK).then(
+        () => true,
+        () => false,
+      );
+    if (at === parse(at).root) return false;
+    at = dirname(at);
+  }
 }
 
 /** Allod's own files, which a library has before anything is in it. */
