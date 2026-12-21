@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.24.0 — 2026-12-21
 
 - **Documents: the tools of OpenDocument.web.** The edit strip is in the order the apps have it:
