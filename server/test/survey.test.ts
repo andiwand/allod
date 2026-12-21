@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { spareFolder, survey } from "../src/survey.ts";
+import { hasContent, spareFolder, survey } from "../src/survey.ts";
 
 let work: string;
 
@@ -156,4 +156,16 @@ it("keeps a shared Photos library's own data apart, by the folder's name", () =>
     "/data/shared/family-2/photos",
   );
   expect(spareFolder("/data", "/mnt/a:b", () => false)).toBe("/data/shared/a_b/photos");
+});
+
+it("tells an empty library from one with something in it", async () => {
+  const empty = await tree(join(work, "empty-calendar"), [
+    "Calendar/calendar.toml",
+    ".allod/index.sqlite",
+    "Work/",
+  ]);
+  expect(await hasContent(empty)).toBe(false);
+  expect(await hasContent(join(work, "missing"))).toBe(false);
+  await tree(empty, ["Calendar/a@allod.ics"]);
+  expect(await hasContent(empty)).toBe(true);
 });

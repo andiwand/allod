@@ -76,7 +76,7 @@ import {
   verifyPassword,
   withPiece,
 } from "./state.ts";
-import { spareFolder, survey } from "./survey.ts";
+import { hasContent, spareFolder, survey } from "./survey.ts";
 import { BROWSER_IMAGE, previewTools, thumbnail } from "./thumbs.ts";
 import { diskSpace } from "./usage.ts";
 import { offerZip, uniqueNames, type ZipEntry, zipName, zipRoutes } from "./zip.ts";
@@ -1913,11 +1913,16 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     adminOf(req);
     return {
       libraries: await Promise.all(
-        ctx.state.libraries().map(async (l) => ({
-          ...l,
-          members: ctx.state.members(l.id),
-          inPlace: await ctx.inPlaceOf(l),
-        })),
+        ctx.state.libraries().map(async (l) => {
+          const inPlace = await ctx.inPlaceOf(l);
+          return {
+            ...l,
+            members: ctx.state.members(l.id),
+            inPlace,
+            /** Anything in it yet: empty ones are shown last. */
+            filled: await hasContent(inPlace?.folder ?? l.path),
+          };
+        }),
       ),
     };
   });

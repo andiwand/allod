@@ -6,7 +6,8 @@
   same dialog as in the list, for a link to look at it or to write in it together.
 - **Admin → Libraries, quieter.** Each user's own libraries are one row in a table: their folder,
   the apps in it, who they share them with. Only libraries somewhere else are named, and Edit
-  lists the user's libraries.
+  lists the user's libraries. Apps with something in them come first; empty ones are greyed and
+  say "Nothing yet".
 - **Shared folders in a table.** Shared libraries are shown by the folder they are in (a Notes
   library in `family/notes` with the Files library of `family`): its apps and its people. Who
   may look or change is set once for the whole folder; each app can still be edited alone.

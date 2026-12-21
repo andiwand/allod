@@ -9,6 +9,8 @@ interface Lib {
   ownerId: number | null;
   members: { userId: number; role: "read" | "write" }[];
   inPlace: { folder: string; imports: string; write: boolean } | null;
+  /** Anything in it yet. */
+  filled: boolean;
 }
 
 let { onChange }: { onChange: () => void } = $props();
@@ -64,8 +66,11 @@ const APP_NAMES: Record<Lib["app"], string> = {
   calendar: "Calendar",
   contacts: "Contacts",
 };
+/** What has something in it first, then by app. */
 const byApp = (a: Lib, b: Lib) =>
-  APPS.indexOf(a.app) - APPS.indexOf(b.app) || a.name.localeCompare(b.name);
+  Number(b.filled) - Number(a.filled) ||
+  APPS.indexOf(a.app) - APPS.indexOf(b.app) ||
+  a.name.localeCompare(b.name);
 const parentOf = (p: string) => p.replace(/\/+$/, "").replace(/\/[^/]*$/, "") || "/";
 /** A long path by its end, which tells folders apart: "…/users/anna/photos". */
 const short = (p: string) => {
@@ -399,7 +404,7 @@ async function remove() {
           </td>
           <td>
             <div class="apps">
-              {#each h.libs as l (l.id)}<img src="/brand/apps/{l.app}.svg" alt={l.name} title={l.name} width="22" height="22" />{/each}
+              {#each h.libs as l (l.id)}<img src="/brand/apps/{l.app}.svg" alt={l.name} title={l.filled ? l.name : `${l.name}: nothing yet`} class:empty={!l.filled} width="22" height="22" />{/each}
             </div>
           </td>
           <td>{@render chips(h.libs)}</td>
@@ -426,7 +431,7 @@ async function remove() {
             </td>
             <td>
               <div class="apps">
-                {#each f.libs as l (l.id)}<img src="/brand/apps/{l.app}.svg" alt={l.name} title="{l.name}{l.inPlace ? ' (read in place)' : ''}" width="22" height="22" />{/each}
+                {#each f.libs as l (l.id)}<img src="/brand/apps/{l.app}.svg" alt={l.name} class:empty={!l.filled} title="{l.name}{l.inPlace ? ' (read in place)' : ''}{l.filled ? '' : ': nothing yet'}" width="22" height="22" />{/each}
               </div>
             </td>
             <td>
@@ -477,12 +482,13 @@ async function remove() {
     <ul class="libs">
       {#each f.libs as l (l.id)}
         {@const where = l.inPlace?.folder ?? l.path}
-        <li>
+        <li class:empty={!l.filled}>
           <img src="/brand/apps/{l.app}.svg" alt="" width="28" height="28" />
           <span class="info">
             <strong>{l.name}</strong>
             <code title={where}>{where === f.root ? "the folder itself" : isIn(where, f.root) ? `${where.slice(f.root.length + 1)}/` : short(where)}</code>
             {#if l.inPlace}<small>Read in place{l.inPlace.write ? "; may change files there" : ""}</small>{/if}
+            {#if !l.filled}<small>Nothing yet</small>{/if}
           </span>
           <button class="btn quiet small" onclick={() => openLib(l)}>Edit</button>
           <button class="icon-btn" onclick={() => { formError = ""; opened = null; removing = l; }} aria-label="Forget {l.name}"><Icon name="trash" size={18} /></button>
@@ -503,11 +509,12 @@ async function remove() {
     <p class="muted">In <code>{h.home}</code>. They come with the account: deleting the user leaves them on the server.</p>
     <ul class="libs">
       {#each h.libs as l (l.id)}
-        <li>
+        <li class:empty={!l.filled}>
           <img src="/brand/apps/{l.app}.svg" alt="" width="28" height="28" />
           <span class="info">
             <strong>{l.name}</strong>
             <code title={l.inPlace?.folder ?? l.path}>{isDefault(l, h.home) ? `${baseOf(l.path)}/` : (l.inPlace?.folder ?? l.path)}</code>
+            {#if !l.filled}<small>Nothing yet</small>{/if}
             {#if l.members.length}<small>{l.members.map((m) => `${userName(m.userId)} ${m.role === "write" ? "can change" : "can view"}`).join(", ")}</small>{/if}
           </span>
           <button class="btn quiet small" onclick={() => openLib(l)}>Edit</button>
@@ -682,6 +689,11 @@ async function remove() {
   .muted,
   small {
     color: var(--muted);
+  }
+  img.empty,
+  li.empty img {
+    opacity: 0.35;
+    filter: grayscale(1);
   }
   .adds {
     display: flex;

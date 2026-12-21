@@ -225,6 +225,37 @@ export async function survey(root: string, libraries: Known[], spare: string): P
   };
 }
 
+/** Allod's own files, which a library has before anything is in it. */
+const OWN = new Set([
+  "allod.toml",
+  "deleted.jsonl",
+  "albums.toml",
+  "calendar.toml",
+  "addressbook.toml",
+  "account.toml",
+  "labels.jsonl",
+]);
+
+/**
+ * Whether a library's folder holds anything yet: a file that isn't hidden or Allod's own.
+ * Stops at the first one, and after `limit` names (then it says yes).
+ */
+export async function hasContent(root: string, limit = 2000): Promise<boolean> {
+  const queue = [root];
+  let seen = 0;
+  while (queue.length) {
+    const dir = queue.shift() as string;
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => [] as Dirent[]);
+    for (const e of entries) {
+      if (e.name.startsWith(".")) continue;
+      if (++seen > limit) return true;
+      if (e.isDirectory()) queue.push(join(dir, e.name));
+      else if (e.isFile() && !OWN.has(e.name)) return true;
+    }
+  }
+  return false;
+}
+
 /** Where Allod keeps a shared Photos library's own data: <data>/shared/<name>/photos. */
 export function spareFolder(
   dataDir: string,
