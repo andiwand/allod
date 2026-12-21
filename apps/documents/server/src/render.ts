@@ -70,6 +70,20 @@ export function isChangeableDocument(name: string): boolean {
 const BRIDGE = readFileSync(new URL("./bridge.js", import.meta.url), "utf8");
 
 /**
+ * A text file in Allod's look instead of the renderer's: IBM Plex Mono (in the page, as the frame
+ * may load nothing; a copy of packages/web-ui/src/fonts') and tokens.css's colours, light and dark.
+ */
+const TEXT_THEME = (() => {
+  const mono = readFileSync(
+    new URL("./fonts/ibm-plex-mono-latin-400-normal.woff2", import.meta.url),
+  ).toString("base64");
+  return `<style>@font-face{font-family:"IBM Plex Mono";font-weight:400;font-display:swap;src:url(data:font/woff2;base64,${mono}) format("woff2")}
+:root{color-scheme:light;--odr-text-fg:#1e1a15;--odr-text-muted:#a69a88;--odr-text-line:rgb(30 26 21/.1);--odr-text-gutter:#f2ece1;--odr-text-wash:rgb(30 26 21/.05);--odr-text-mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,monospace}
+body{background:#fbf8f2!important}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--odr-text-fg:#f1e9dc;--odr-text-muted:#6f6556;--odr-text-line:rgb(241 233 220/.09);--odr-text-gutter:#262019;--odr-text-wash:rgb(241 233 220/.06)}body{background:#1e1914!important}}</style>`;
+})();
+
+/**
  * How a page is made, as OpenDocument.web's viewer makes it: every `odr.on*` callback goes to
  * `allodHost.post` (the bridge passes it to the app), a text document is cut into pages as it is
  * scrolled, only what is near the view is laid out, and a pdf keeps the permissions it states.
@@ -475,6 +489,11 @@ function withBridge(
     ...facts,
   };
   const script = `<script>window.allodPage=${JSON.stringify(page).replace(/</g, "\\u003c")};${BRIDGE}</script>`;
+  // A text file: Allod's type and colours, after the renderer's own (the last rule wins).
+  if (html.includes('class="odr-text"')) {
+    const close = html.indexOf("</head>");
+    if (close >= 0) html = html.slice(0, close) + TEXT_THEME + html.slice(close);
+  }
   const end = html.lastIndexOf("</body>");
   return end < 0 ? html + script : html.slice(0, end) + script + html.slice(end);
 }

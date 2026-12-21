@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A text file in Allod's type.** The viewer shows it in IBM Plex Mono on Allod's paper colours
+  (light and dark) instead of the browser's mono on white, and the file's name in the app's sans.
+
 - **Share from the document.** A document open in Files has a Share button by Download: the
   same dialog as in the list, for a link to look at it or to write in it together.
 - **Admin → Libraries, quieter.** Each user's own libraries are one row in a table: their folder,

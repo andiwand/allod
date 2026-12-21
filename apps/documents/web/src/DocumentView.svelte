@@ -939,8 +939,7 @@ const tabs = $derived(facts.sheet && (sheets.length > 1 || (editing && facts.she
     white-space: nowrap;
   }
   .title strong {
-    font-weight: 600;
-    font-size: 15px;
+    font: 600 15px var(--body);
   }
   .title small {
     color: var(--muted);

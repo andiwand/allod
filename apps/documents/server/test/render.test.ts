@@ -64,6 +64,20 @@ it("renders a document as a page with the bridge in it", async () => {
   expect(csv.kind).toBe("page");
 });
 
+it("shows a text file in Allod's type and colours, and only a text file", async () => {
+  const txt = await renderer.render(new TextEncoder().encode("hi\n"), "hello.txt");
+  expect(txt.kind).toBe("page");
+  if (txt.kind !== "page") return;
+  expect(txt.html).toContain('--odr-text-mono:"IBM Plex Mono"');
+  expect(txt.html).toMatch(/@font-face\{font-family:"IBM Plex Mono"[^}]*data:font\/woff2;base64,/);
+  // After the renderer's own colours, so they win.
+  expect(txt.html.lastIndexOf("--odr-text-gutter:#f2ece1")).toBeGreaterThan(
+    txt.html.indexOf("--odr-text-gutter:"),
+  );
+  const doc = await renderer.render(await odt("Hello"), "hello.odt");
+  if (doc.kind === "page") expect(doc.html).not.toContain("IBM Plex Mono");
+});
+
 it("says plainly when a file can't be read", async () => {
   // The start of a zip (as a .docx is), cut off.
   const broken = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0, 0, 0, 8, 0]);
