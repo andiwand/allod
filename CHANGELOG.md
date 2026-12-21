@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.25.1 — 2026-12-21
+
 - **A file replaced while it downloads comes whole.** The server took a file's size, then opened
   it again by name: one replaced in between (a photo's details while Allod looks at it) came cut
   to the old length, and an encrypted one then wouldn't open. It now sends the file it measured.
