@@ -91,7 +91,11 @@ export class TreeWatch {
     w.on("error", (error: Error) => {
       if (recursive) return this.fail(error);
       // The folder went (deleted or moved): its parent tells, and sees it again if it moved.
-      this.forget(path);
+      // Anything else (no more watches, say) means changes go unseen: watching failed.
+      void stat(path).then(
+        (info) => (info.ino === ino ? this.fail(error) : this.forget(path)),
+        () => this.forget(path),
+      );
       if (!this.stopped) this.options.onChange();
     });
     this.watches.set(path, { watcher: w, ino });
