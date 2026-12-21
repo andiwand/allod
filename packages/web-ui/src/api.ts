@@ -75,6 +75,8 @@ export interface Library {
   path: string;
   ownerId: number | null;
   role: "owner" | "read" | "write";
+  /** Anything in it yet (from /api/me). */
+  filled?: boolean;
 }
 
 export interface User {

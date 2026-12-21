@@ -97,6 +97,9 @@ const nav = [
   { id: "calendar", label: "Calendar", mark: "/brand/apps/calendar.svg", to: "/calendar" },
   { id: "contacts", label: "Contacts", mark: "/brand/apps/contacts.svg", to: "/contacts" },
 ];
+/** Apps with something in them first; those with nothing yet keep their order, after them. */
+const empty = (id: string) => !libraries.some((l) => l.app === id && l.filled !== false);
+const apps = $derived([...nav].sort((a, b) => Number(empty(a.id)) - Number(empty(b.id))));
 /** On a phone, these have a tab; the other apps are under More. */
 const TABS = ["photos", "messages", "mail", "files"];
 const PHOTO_VIEWS = ["albums", "undated", "received", "album", "tag", "review", "search"] as const;
@@ -143,13 +146,16 @@ $effect(() => {
         <a href="/" class:active={section === "home" || section === "search"} onclick={(e) => { e.preventDefault(); route.go("/"); }}>
           <span class="ico"><Icon name="home" /></span> Home
         </a>
-        {#each nav as item (item.id)}
+        {#each apps as item (item.id)}
           <a
             href={item.to}
             class:active={section === item.id}
+            class:empty={empty(item.id)}
+            title={empty(item.id) ? `${item.label}: nothing yet` : undefined}
             onclick={(e) => { e.preventDefault(); route.go(item.to); }}
           >
             <img src={item.mark} alt="" width="22" height="22" /> {item.label}
+            {#if empty(item.id)}<small class="none">empty</small>{/if}
           </a>
         {/each}
         <div class="sep"></div>
@@ -255,7 +261,7 @@ $effect(() => {
     </main>
 
     <nav class="tabbar" aria-label="Apps">
-      {#each nav.filter((n) => TABS.includes(n.id)) as item (item.id)}
+      {#each apps.filter((n) => TABS.includes(n.id)) as item (item.id)}
         <a href={item.to} class:active={section === item.id} onclick={(e) => { e.preventDefault(); route.go(item.to); }}>
           <img src={item.mark} alt="" width="24" height="24" /><span>{item.label}</span>
         </a>
@@ -272,7 +278,7 @@ $effect(() => {
       </button>
     </nav>
   </div>
-  <Account bind:open={account} {user} {usedBytes} onSignOut={signOut} onAdmin={() => route.go("/admin/users")} onImport={() => route.go("/import")} apps={nav.filter((n) => !TABS.includes(n.id))} onApp={(to) => route.go(to)} />
+  <Account bind:open={account} {user} {usedBytes} onSignOut={signOut} onAdmin={() => route.go("/admin/users")} onImport={() => route.go("/import")} apps={apps.filter((n) => !TABS.includes(n.id))} onApp={(to) => route.go(to)} />
   <Unlock bind:open={seal.asking} />
 {/if}
 
@@ -344,6 +350,19 @@ $effect(() => {
   nav a:hover {
     background: var(--hover);
     color: var(--ink);
+  }
+  nav a.empty:not(.active) {
+    color: var(--muted);
+    font-weight: 500;
+  }
+  nav a.empty:not(.active) img {
+    opacity: 0.4;
+    filter: grayscale(1);
+  }
+  .none {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--muted);
   }
   nav a.active {
     background: var(--surface);

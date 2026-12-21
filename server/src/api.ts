@@ -76,7 +76,7 @@ import {
   verifyPassword,
   withPiece,
 } from "./state.ts";
-import { hasContent, spareFolder, survey } from "./survey.ts";
+import { filledOf, spareFolder, survey } from "./survey.ts";
 import { BROWSER_IMAGE, previewTools, thumbnail } from "./thumbs.ts";
 import { diskSpace } from "./usage.ts";
 import { offerZip, uniqueNames, type ZipEntry, zipName, zipRoutes } from "./zip.ts";
@@ -273,7 +273,13 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const user = userOf(req);
     return {
       user: publicUser(user),
-      libraries: ctx.state.librariesFor(user.id),
+      // Each with whether it holds anything yet: the apps with nothing come last.
+      libraries: await Promise.all(
+        ctx.state.librariesFor(user.id).map(async (l) => ({
+          ...l,
+          filled: await filledOf((await ctx.inPlaceOf(l))?.folder ?? l.path),
+        })),
+      ),
       usedBytes: await ctx.usedBytes(user, { stale: true }),
     };
   });
@@ -1920,7 +1926,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
             members: ctx.state.members(l.id),
             inPlace,
             /** Anything in it yet: empty ones are shown last. */
-            filled: await hasContent(inPlace?.folder ?? l.path),
+            filled: await filledOf(inPlace?.folder ?? l.path),
           };
         }),
       ),

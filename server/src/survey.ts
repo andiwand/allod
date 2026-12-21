@@ -256,6 +256,18 @@ export async function hasContent(root: string, limit = 2000): Promise<boolean> {
   return false;
 }
 
+/** Answers of hasContent: something stays found a while, nothing is asked again soon. */
+const fills = new Map<string, { at: number; filled: boolean }>();
+
+/** hasContent, remembered (10 minutes when filled, 20 seconds when empty) for pages that ask often. */
+export async function filledOf(path: string, now = Date.now()): Promise<boolean> {
+  const known = fills.get(path);
+  if (known && now - known.at < (known.filled ? 600_000 : 20_000)) return known.filled;
+  const filled = await hasContent(path);
+  fills.set(path, { at: now, filled });
+  return filled;
+}
+
 /** Where Allod keeps a shared Photos library's own data: <data>/shared/<name>/photos. */
 export function spareFolder(
   dataDir: string,
