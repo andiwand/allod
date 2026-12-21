@@ -204,7 +204,8 @@ export function shareRoutes(
       ...(password ? { passwordHash: await hashPassword(password) } : {}),
       ...(expiresAt ? { expiresAt } : {}),
     });
-    return { share: view(share), url: `/s/${token}` };
+    // From outside, if links are opened at an address of their own; else at this one.
+    return { share: view(share), url: `${ctx.publicUrl ?? ""}/s/${token}` };
   });
 
   router.get("/api/shares", async (req) => {

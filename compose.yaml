@@ -9,6 +9,8 @@ services:
     restart: unless-stopped
     ports:
       - "8080:8080"
+      # Share links only, for a reverse proxy on the internet (ALLOD_PUBLIC_PORT below).
+      # - "8081:8081"
     volumes:
       # Your data: plain files you can back up with any tool (it must keep hard links).
       - ./data:/data
@@ -22,6 +24,11 @@ services:
     environment:
       # Your time zone: new libraries read photo and WhatsApp times without a zone in it.
       TZ: Etc/UTC
+      # Share links from the internet without the app there: a second port that opens them and
+      # nothing else; HTTPS from a reverse proxy in front (see README → Run it).
+      # ALLOD_PUBLIC_PORT: "8081"
+      # ALLOD_PUBLIC_URL: https://share.example.org
+      # ALLOD_TRUST_PROXY: "1"
       # Who owns what Allod writes (see README → Run the server with Docker): by default uid 1000.
       # With `user: "0:0"` below, PUID/PGID make it run as that user (it then owns /data and
       # /config); without them it runs as root, and files it adds to your folders take each

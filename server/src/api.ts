@@ -2050,7 +2050,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const found = router.match(req.method, req.path);
     if (!found) return false;
     req.params = found.params;
-    const token = parseCookies(req.raw.headers.cookie)[SESSION_COOKIE];
+    // On the port for the internet nobody is signed in, whatever cookie comes along.
+    const token = req.outside ? undefined : parseCookies(req.raw.headers.cookie)[SESSION_COOKIE];
     const user = token ? ctx.state.sessionUser(token) : undefined;
     auth.set(req, user && token ? { user, session: sessionIdOf(token) } : {});
     if (req.method !== "GET" && req.method !== "HEAD" && req.raw.headers["x-allod"] !== "1") {

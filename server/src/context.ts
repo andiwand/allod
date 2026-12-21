@@ -73,6 +73,11 @@ export interface ContextOptions {
    * one the proxy added), for the login throttle. Only set it when a proxy is in front.
    */
   trustProxy?: boolean;
+  /**
+   * The address share links are opened at from outside (https://share.example.org), when it
+   * isn't the one the app is used at: new links are given with it.
+   */
+  publicUrl?: string;
   /** Scores pictures for automatic tags (default: CLIP, downloaded into the config folder). */
   /** The model that looks at pictures (tags, search); CLIP on this server by default. */
   vision?: Vision;
@@ -127,6 +132,7 @@ export class Context {
   readonly dataDir: string;
   readonly configDir: string;
   readonly trustProxy: boolean;
+  readonly publicUrl: string | undefined;
   readonly vision: Vision;
   /** Office files and PDFs as pages (OpenDocument.core). */
   readonly documents = new DocumentRenderer();
@@ -192,6 +198,7 @@ export class Context {
         }),
     });
     this.trustProxy = options.trustProxy ?? false;
+    this.publicUrl = options.publicUrl?.replace(/\/+$/, "") || undefined;
     this.vision = options.vision ?? clipVision(this.configDir);
     this.defaultImportRoots = (options.importRoots ?? []).map((p) => resolve(p));
     this.log = options.log ?? ((line) => process.stdout.write(`${line}\n`));

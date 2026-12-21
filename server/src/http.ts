@@ -20,6 +20,8 @@ export interface Request {
   path: string;
   query: URLSearchParams;
   params: Record<string, string>;
+  /** Came in on the port for the internet (share links only): nobody is signed in there. */
+  outside?: boolean;
 }
 
 export type Handler = (req: Request) => Promise<unknown> | unknown;

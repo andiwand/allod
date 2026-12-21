@@ -50,7 +50,8 @@ formats in the specs.
   post-quantum); Files, Photos, Mail and Messages; decrypt in the browser or on the server;
   sharing with members; `allod seal open`.
 - **Sharing** ([spec](spec/sharing.md)): library members; files and folders with people here or by
-  link, to view or edit; links to albums.
+  link, to view or edit; links to albums; a port of its own for the internet that opens only
+  share links.
 - **Server:** accounts, quotas, shared libraries, imports by drop-in, a PWA, one Docker image.
 
 ## Next

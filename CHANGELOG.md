@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Share links from the internet, the rest of Allod not.** A second port
+  (`--public-port`, `ALLOD_PUBLIC_PORT`) opens share links and nothing else: no sign-in, no app,
+  no WebDAV, no session even with its cookie. Put that port behind an HTTPS proxy on the internet
+  and keep the app's own port at home. With `--public-url` (`ALLOD_PUBLIC_URL`), new links are
+  given with the address it is reached at. A link opens on either port, so which one is outside
+  can change later without breaking links given out. A share page no longer installs the app's
+  service worker.
+
 ## 0.22.1 — 2026-12-21
 
 - **Allod opens at once again.** Before showing anything, the app waited for the server to add up

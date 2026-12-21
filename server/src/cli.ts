@@ -33,6 +33,7 @@ const HELP = `${pc.bold("allod")} – your data, owned outright
 
 ${pc.bold("Usage")}
   allod serve [--data <folder>] [--config <folder>] [--import <folder>] [--port 8080] [--trust-proxy]
+              [--public-port 8081 [--public-url https://share.example.org]]
   allod users add <username> [--admin] [--name <name>] [--quota 50GB]
   allod users list
   allod photos import google-takeout <part>... --library <folder>
@@ -63,6 +64,11 @@ ${pc.bold("Serve")}
   --port, --host     Where to listen (or PORT and HOST; default 8080 on 0.0.0.0).
   --trust-proxy      Behind a reverse proxy: read the client's address from X-Forwarded-For
                      (or ALLOD_TRUST_PROXY=1). Only with a proxy in front.
+  --public-port      A second port for the internet that opens share links and nothing else:
+                     no sign-in, no app, no WebDAV (or ALLOD_PUBLIC_PORT; on --host, or
+                     ALLOD_PUBLIC_HOST). Put it behind a reverse proxy with HTTPS.
+  --public-url       Where share links are opened from outside, e.g. https://share.example.org
+                     (or ALLOD_PUBLIC_URL): new links are given with it.
   The first visit asks for a setup code that the server prints in its log.
 
 ${pc.bold("Users")}
@@ -362,14 +368,30 @@ async function serveCommand(args: string[]): Promise<void> {
       config: { type: "string" },
       import: { type: "string", multiple: true },
       "trust-proxy": { type: "boolean" },
+      "public-port": { type: "string" },
+      "public-url": { type: "string" },
     },
   });
-  const given = values.port ?? process.env.PORT ?? "8080";
-  const port = Number(given);
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) fail(`not a port: ${given}`);
+  const portOf = (given: string) => {
+    const port = Number(given);
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) fail(`not a port: ${given}`);
+    return port;
+  };
+  const port = portOf(values.port ?? process.env.PORT ?? "8080");
+  const publicGiven = values["public-port"] ?? process.env.ALLOD_PUBLIC_PORT;
+  const publicPort = publicGiven ? portOf(publicGiven) : undefined;
+  if (publicPort === port) fail("the public port must be another than --port");
+  const publicUrl = values["public-url"] ?? process.env.ALLOD_PUBLIC_URL;
+  if (publicUrl && !/^https?:\/\/[^/?#\s]+\/?$/.test(publicUrl))
+    fail(`--public-url: an address like https://share.example.org, not ${publicUrl}`);
+  const host = values.host ?? process.env.HOST ?? "0.0.0.0";
   const server = await serve({
     port,
-    host: values.host ?? process.env.HOST ?? "0.0.0.0",
+    host,
+    ...(publicPort === undefined
+      ? {}
+      : { publicPort, publicHost: process.env.ALLOD_PUBLIC_HOST || host }),
+    ...(publicUrl ? { publicUrl } : {}),
     ...serverDirs(values),
     trustProxy:
       values["trust-proxy"] === true || /^(1|true|yes)$/i.test(process.env.ALLOD_TRUST_PROXY ?? ""),

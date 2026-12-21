@@ -57,7 +57,8 @@ sets a cookie for that link only (an HMAC of the link with a key of the server's
 ## API
 
 - `POST /api/shares` `{libraryId, path | album, role?, to?, days?, password?}` (`role`: `read` or
-  `write`; `to`: a username) → `{share, url}` (no `url` with `to`); `GET /api/shares`;
+  `write`; `to`: a username) → `{share, url}` (no `url` with `to`; `url` is `/s/<token>`, or whole with `--public-url`);
+  `GET /api/shares`;
   `PATCH /api/shares/:id` `{role}`; `DELETE /api/shares/:id`; `GET /api/people`.
 - What is shared with a user is a place in `GET /api/files` (kind `shared`).
 - No account: `GET /api/public/:token` (what it shows; `?path=` below a shared folder),
@@ -70,6 +71,30 @@ sets a cookie for that link only (an HMAC of the link with a key of the server's
   `{path, name}`, `DELETE /api/public/:token/item?path=`.
 - Files are sent as everywhere in Allod: a sandbox Content-Security-Policy, `nosniff`, only
   pictures, video and sound shown in the page; `X-Robots-Tag: noindex`.
+
+## A port for the internet
+
+To open links from outside without putting the app itself there, the server can listen on a
+second port (`--public-port`, `ALLOD_PUBLIC_PORT`) that answers only:
+
+- `/s/<token>` (the link's page) and the web app's own files (its code, styles, fonts, icons);
+- `/api/public/…` (above) and `/api/live/<key>` (documents written in through a link; the key
+  is given to whoever opened the document, 24 random bytes);
+- `/healthz`.
+
+Everything else is "not found": signing in, setting up, the app's pages, the rest of the API,
+WebDAV, CalDAV and CardDAV. Nobody is signed in there, whatever cookie comes along: whoever writes
+in a document is a guest. Everything it sends has `X-Robots-Tag: noindex`. It speaks plain
+HTTP: HTTPS comes from a reverse proxy in front (with `--trust-proxy`, so that guessing a
+password is slowed down per client, not per proxy).
+
+`--public-url` (`ALLOD_PUBLIC_URL`, e.g. `https://share.example.org`) is the address that port is
+reached at from outside; new links are given with it (`https://share.example.org/s/<token>`),
+where they are otherwise given with the address the app is used at.
+
+A link is only its token: the same `/s/<token>` opens on either port, and nothing of the port or
+the address is kept with it. Which port is put on the internet, and under which address, can
+change later; links given out keep working where their address still leads to this server.
 
 ## Open points
 

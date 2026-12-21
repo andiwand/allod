@@ -1,5 +1,7 @@
 // `allod serve`: the Allod server. It serves the web app (server/web, built with Vite), its API
 // (api.ts), and /healthz. The first visit sets up the first admin with a code from the log.
+// Optionally a second port, for the internet: share links and nothing else (see "A port for the
+// internet" in spec/sharing.md).
 
 import { randomInt } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -18,7 +20,21 @@ export interface ServeOptions extends ContextOptions {
   webDir?: string;
   /** How long WebDAV uploads into Photos wait for the sending to pause (tests make it short). */
   davQuietMs?: number;
+  /** A second port that opens share links only, to put on the internet (0: any free port). */
+  publicPort?: number;
+  /** Where that port listens (default: `host`). */
+  publicHost?: string;
 }
+
+/**
+ * What the port for the internet answers besides the web app's own files: a link's page, its
+ * API, and documents written in through one (/api/live/<key>, a key given to who opened it).
+ */
+const isPublicPath = (path: string) =>
+  path === "/healthz" ||
+  /^\/s\/[^/]+\/?$/.test(path) ||
+  path.startsWith("/api/public/") ||
+  path.startsWith("/api/live/");
 
 export const VERSION = (
   JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
@@ -42,9 +58,13 @@ const NOT_BUILT = `<!doctype html><meta charset="utf-8"><title>Allod</title>
 <p>The server is running, but the web app isn't built. Run <code>pnpm --filter @allod/web build</code>,
 or use the Docker image, which contains it.</p><p><a href="/api/session">/api/session</a></p></main>`;
 
-export async function serve(
-  options: ServeOptions,
-): Promise<{ close: () => Promise<void>; context: Context; port: number }> {
+export async function serve(options: ServeOptions): Promise<{
+  close: () => Promise<void>;
+  context: Context;
+  port: number;
+  /** The port for the internet, if there is one. */
+  publicPort?: number;
+}> {
   const log = options.log ?? ((line: string) => process.stdout.write(`${line}\n`));
   const ctx = new Context({ ...options, log });
   const webDir = resolve(options.webDir ?? DEFAULT_WEB);
@@ -79,26 +99,77 @@ export async function serve(
   ctx.ensureOwn("contacts", "Contacts").catch((e: Error) => log(`contacts: ${e.message}`));
   ctx.startMailSchedule();
 
-  const server = createServer(async (raw: IncomingMessage, res: ServerResponse) => {
-    for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
-    const url = new URL(raw.url ?? "/", "http://localhost");
-    const req: Request = {
-      raw,
-      res,
-      method: raw.method ?? "GET",
-      path: url.pathname,
-      query: url.searchParams,
-      params: {},
-    };
+  /** The web app's own files; any other path is its index (it routes itself), or not found. */
+  const webFile = async (req: Request, index: boolean) => {
+    if (req.method !== "GET" && req.method !== "HEAD")
+      throw new HttpError(405, "method not allowed");
+    if (!hasWeb) {
+      if (!index) throw new HttpError(404, "not found");
+      req.res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      req.res.end(NOT_BUILT);
+      return;
+    }
+    let file: string;
     try {
-      if (req.path === "/healthz") {
-        res.writeHead(200, {
-          "content-type": "text/plain; charset=utf-8",
-          "cache-control": "no-store",
-        });
-        res.end("ok\n");
-        return;
+      file = join(webDir, decodeURIComponent(req.path));
+    } catch {
+      throw new HttpError(400, "malformed path");
+    }
+    const rel = relative(webDir, file);
+    if (rel && !rel.startsWith("..") && statSync(file, { throwIfNoEntry: false })?.isFile()) {
+      const immutable = req.path.startsWith("/assets/");
+      await sendFile(req, file, {
+        cache: immutable ? "public, max-age=31536000, immutable" : "no-cache",
+      });
+      return;
+    }
+    if (!index) throw new HttpError(404, "not found");
+    await sendFile(req, join(webDir, "index.html"), { cache: "no-cache" });
+  };
+
+  const healthz = (res: ServerResponse) => {
+    res.writeHead(200, {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "no-store",
+    });
+    res.end("ok\n");
+  };
+
+  /** A request as the routes see it, and its errors as answers. */
+  const listener =
+    (route: (req: Request) => Promise<void>, outside = false) =>
+    async (raw: IncomingMessage, res: ServerResponse) => {
+      for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
+      const url = new URL(raw.url ?? "/", "http://localhost");
+      const req: Request = {
+        raw,
+        res,
+        method: raw.method ?? "GET",
+        path: url.pathname,
+        query: url.searchParams,
+        params: {},
+        ...(outside ? { outside } : {}),
+      };
+      try {
+        await route(req);
+      } catch (error) {
+        if (res.headersSent) {
+          res.destroy();
+          return;
+        }
+        if (error instanceof HttpError) {
+          sendJson(res, error.status, { error: error.message });
+          return;
+        }
+        log(`error ${req.method} ${req.path}: ${(error as Error).stack ?? error}`);
+        sendJson(res, 500, { error: "something went wrong on the server" });
       }
+    };
+
+  const server = createServer(
+    listener(async (req) => {
+      const res = req.res;
+      if (req.path === "/healthz") return healthz(res);
       if (req.path === "/api/version") {
         sendJson(res, 200, { version: VERSION });
         return;
@@ -122,62 +193,79 @@ export async function serve(
         if (!(await api(req))) throw new HttpError(404, "no such API");
         return;
       }
-      if (req.method !== "GET" && req.method !== "HEAD")
-        throw new HttpError(405, "method not allowed");
-      if (!hasWeb) {
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-        res.end(NOT_BUILT);
-        return;
-      }
-      // Static files of the web app; everything else is the app's index (it routes itself).
-      let file: string;
-      try {
-        file = join(webDir, decodeURIComponent(req.path));
-      } catch {
-        throw new HttpError(400, "malformed path");
-      }
-      const rel = relative(webDir, file);
-      if (rel && !rel.startsWith("..") && statSync(file, { throwIfNoEntry: false })?.isFile()) {
-        const immutable = req.path.startsWith("/assets/");
-        await sendFile(req, file, {
-          cache: immutable ? "public, max-age=31536000, immutable" : "no-cache",
-        });
-        return;
-      }
-      await sendFile(req, join(webDir, "index.html"), { cache: "no-cache" });
-    } catch (error) {
-      if (res.headersSent) {
-        res.destroy();
-        return;
-      }
-      if (error instanceof HttpError) {
-        sendJson(res, error.status, { error: error.message });
-        return;
-      }
-      log(`error ${req.method} ${req.path}: ${(error as Error).stack ?? error}`);
-      sendJson(res, 500, { error: "something went wrong on the server" });
-    }
-  });
-  server.requestTimeout = 0; // uploads and video streams take their time
-  server.headersTimeout = 60_000;
+      await webFile(req, true);
+    }),
+  );
 
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(options.port, options.host, resolve);
-  });
-  const address = server.address();
-  const port = typeof address === "object" && address ? address.port : options.port;
+  // The port for the internet: share links, the files their page is made of, nothing else. No
+  // signing in, no session read: whoever comes here is a guest.
+  const outside = (req: Request) => {
+    req.res.setHeader("x-robots-tag", "noindex, nofollow");
+    if (req.path === "/healthz") return Promise.resolve(healthz(req.res));
+    if (req.path.startsWith("/api/")) {
+      if (!isPublicPath(req.path)) throw new HttpError(404, "not found");
+      return api(req).then((found) => {
+        if (!found) throw new HttpError(404, "not found");
+      });
+    }
+    return webFile(req, isPublicPath(req.path));
+  };
+  const publicServer =
+    options.publicPort === undefined
+      ? undefined
+      : createServer(listener(async (req) => outside(req), true));
+
+  for (const s of [server, publicServer]) {
+    if (!s) continue;
+    s.requestTimeout = 0; // uploads and video streams take their time
+    s.headersTimeout = 60_000;
+  }
+
+  const listen = (s: typeof server, port: number, host: string) =>
+    new Promise<number>((resolve, reject) => {
+      s.once("error", reject);
+      s.listen(port, host, () => {
+        const address = s.address();
+        resolve(typeof address === "object" && address ? address.port : port);
+      });
+    });
+  const port = await listen(server, options.port, options.host);
   log(`Allod ${VERSION} listening on http://${options.host}:${port}`);
+  let publicPort: number | undefined;
+  if (publicServer) {
+    const host = options.publicHost ?? options.host;
+    try {
+      publicPort = await listen(publicServer, options.publicPort ?? 0, host);
+    } catch (error) {
+      clearInterval(binTimer);
+      server.closeAllConnections();
+      server.close();
+      await ctx.close();
+      throw error;
+    }
+    log(
+      `Share links only on http://${host}:${publicPort}${ctx.publicUrl ? `, as ${ctx.publicUrl}` : ""}`,
+    );
+  }
   log(`Data in ${ctx.dataDir}, config in ${ctx.configDir}`);
   if (!hasWeb) log(`The web app is not built (${webDir}); serving the API only`);
 
   return {
     context: ctx,
     port,
+    ...(publicPort === undefined ? {} : { publicPort }),
     close: async () => {
       clearInterval(binTimer);
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await Promise.all(
+        [server, publicServer].map(
+          (s) =>
+            s &&
+            new Promise<void>((resolve) => {
+              s.closeAllConnections();
+              s.close(() => resolve());
+            }),
+        ),
+      );
       await ctx.close();
     },
   };
