@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.25.2 — 2026-12-21
+
 ## 0.25.1 — 2026-12-21
 
 - **A file replaced while it downloads comes whole.** The server took a file's size, then opened
