@@ -10,7 +10,6 @@
   library made on such a folder, which then works. A library folder Allod can't write to (a
   read-only mount) is refused with what to do instead, and refusals show in the dialog by the
   form.
-
 - **Share from the document.** A document open in Files has a Share button by Download: the
   same dialog as in the list, for a link to look at it or to write in it together.
 - **Admin → Libraries, quieter.** Each user's own libraries are one row in a table: their folder,

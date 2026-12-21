@@ -2047,7 +2047,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
         await checkWritable(
           was.app,
           patch.path,
-          body.inPlace !== undefined && body.inPlace !== null,
+          // Read in place after this: as asked, or as it was when not asked.
+          body.inPlace === undefined ? !!(await ctx.inPlaceOf(was)) : body.inPlace !== null,
         );
       await mkdir(patch.path, { recursive: true });
     }
