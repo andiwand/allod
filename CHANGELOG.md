@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.25.3 — 2026-12-21
+
 - **Zoom in Photos and in Files' preview.** Pinch a picture on a phone (one finger moves it),
   tap twice or double-click to zoom in and out, pinch on a trackpad or use the wheel on a
   computer. Zoomed in, Files loads the picture itself instead of its preview, so the detail is
