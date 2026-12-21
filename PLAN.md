@@ -65,22 +65,26 @@ formats in the specs.
    an MCP server.
 3. **More messengers:** voice-message transcripts, reactions and polls kept as such, iMessage.
 4. **Phone app** (Swift, Kotlin): camera-roll backup.
-5. **Phone backup, a desktop app** (Tauri 2, in `desktop/`): a phone plugged in, or over Wi-Fi,
-   kept in step, only what is new each time (media by name and size). Nothing is installed on
-   the phone. It syncs to a folder (a plain copy of the phone, readable without Allod, which
-   Allod can read in place) or straight to the server. Allod's sources do the merging, so the
-   app only lists, compares and copies.
-   - **Android** over `adb` (shipped with the app; USB debugging or wireless debugging):
-     WhatsApp's folder (`Android/media/com.whatsapp/WhatsApp`: the end-to-end encrypted backup
-     with its 64-digit key, and `Media/`), the camera roll and screenshots, Signal's backup,
-     voice memos, downloads and documents; the list of installed apps. Not reachable without
+5. **Phone backup, a desktop app** (Tauri 2, in `desktop/`; see [`spec/desktop.md`](spec/desktop.md)):
+   a phone plugged in, or over Wi-Fi; nothing is installed on it. The user picks what they want
+   (photos, WhatsApp chats, Signal chats, the whole iPhone, …) and the app guides them through
+   it step by step: what to tap on the phone, checked by the app itself, which moves on when it
+   is done (USB debugging on, the messenger's backup turned on with a key that can be read, a
+   fresh backup made). Done again, it copies only what is new. It syncs to a folder (a plain
+   copy of the phone, readable without Allod, which Allod can read in place) or straight to the
+   server. Allod's sources do the decrypting and merging, so the app only lists, compares and
+   copies; it never stores a key.
+   - **Android** over `adb` (USB debugging or wireless debugging): WhatsApp's end-to-end
+     encrypted backup (with its 64-digit key) and `Media/`, Signal's on-device backup, the
+     camera roll and screenshots, voice memos, downloads and documents. Not reachable without
      root: apps' own data (hence the messengers' backups).
    - **iPhone** over USB (libimobiledevice): the camera roll, and the full local backup, which
      holds Messages (iMessage, SMS), WhatsApp's database, call history and notes; an encrypted
      one needs its password.
    - **Later:** the server does the same with the phone plugged into it or over Wi-Fi.
-   - **Open:** SMS and call history on Android, which `adb` can't read: a helper the app installs,
-     runs and removes in one go, or left out.
+   - **Open:** SMS and call history on Android (`content query` over adb, to try; else a helper
+     installed, run and removed in one go, or left out); a Rust adb client in the app or
+     Google's `adb` beside it.
    - **And back:** media deleted from the phone put back from Allod; a history (exports and
      backups merged) written as a backup the messenger restores (WhatsApp's, Signal's), on a
      new phone or the same one. Also trimmed: only a time span (the last two years, or from a

@@ -1,0 +1,140 @@
+# Phone backup
+
+Draft, 2026-12-21. Planned, nothing is built yet. A desktop app (Tauri 2, in `desktop/`) that
+gets what Allod can't fetch by itself off a phone: photos, the messengers' backups, a whole
+iPhone. Nothing is installed on the phone. The app only lists, compares and copies; Allod's
+sources (see [`sources.md`](sources.md)) read the copies and do the merging.
+
+## Tasks
+
+The user picks what they want to do, and the app guides them through it. There is no file
+browser of the phone to start with: people know what they want ("my WhatsApp chats"), not
+where it lies.
+
+| Task                      | Android                                         | iPhone |
+| ------------------------- | ----------------------------------------------- | ------ |
+| **Photos and videos**     | `DCIM/`, `Pictures/` (screenshots, other apps) | the camera roll |
+| **WhatsApp chats**        | the end-to-end encrypted backup and `Media/`    | in the iPhone backup |
+| **Signal chats**          | Signal's on-device backup                        | open |
+| **Voice memos, downloads, documents** | `Recordings/`, `Download/`, `Documents/` | open |
+| **The whole iPhone**      | –                                               | a full local backup (Messages, WhatsApp, call history, notes) |
+| **SMS and calls**         | open (see "Open")                               | in the iPhone backup |
+
+A task is done again the same way; then only what is new is copied. The app remembers the
+tasks done with a phone and offers them again ("Again: WhatsApp chats, 12 days ago").
+
+## Guides
+
+Each task is a guide: a list of steps. A step tells the user what to do, in plain words and
+with the menu path on the phone ("Settings → Chats → Chat backup"), and the app checks for
+itself whether it is done and moves on when it is. The user presses "Done" only where the app
+can't tell. Steps that are already done are skipped (the phone is still connected, the backup
+is already fresh). A step that fails says why and what to do ("This backup is encrypted
+without a 64-digit key: …").
+
+Guides are data (texts and the check each step waits for), so they can be translated and new
+ones added without touching the parts that talk to the phone. Menu paths change with the apps'
+versions; a guide states the version it was written for.
+
+### Connecting an Android phone
+
+The first steps of every Android guide, skipped once the phone is known.
+
+1. **Developer options:** Settings → About phone → tap Build number seven times.
+2. **USB debugging:** Settings → System → Developer options → USB debugging, then plug the
+   phone in. Check: the phone shows up.
+3. **Allow this computer** on the phone ("Always allow"). Check: the phone is no longer
+   unauthorised.
+
+Without a cable: Wireless debugging → Pair device with pairing code (or the QR code the app
+shows). At the end of a guide the app suggests turning USB debugging off again.
+
+### Connecting an iPhone
+
+Plug it in, unlock it, "Trust this computer" and the passcode. Check: the pairing is there.
+
+### WhatsApp chats (Android)
+
+What can be read is the local backup in `Android/media/com.whatsapp/WhatsApp/`; WhatsApp's
+own data can't be read without root.
+
+1. **The backup can be read:** `Databases/msgstore.db.crypt15` means the end-to-end encrypted
+   backup is on. Only `.crypt14`, or none: Settings → Chats → Chat backup → End-to-end
+   encrypted backup → turn on, **"Use 64-digit encryption key instead"** (a password leaves the
+   key on WhatsApp's servers), and write the key down. Check: a `.crypt15` file.
+2. **The backup is fresh:** WhatsApp writes it every night. When the user wants it newer, the
+   app opens WhatsApp and asks for Settings → Chats → Chat backup → Back up. Check: the file's
+   time changes.
+3. **Copy:** `Databases/`, `Backups/` and `Media/`. The app shows the backup's date and size.
+4. **Import** (see "Where it goes").
+
+### WhatsApp chats (iPhone)
+
+The guide points to "The whole iPhone": WhatsApp's database is in the iPhone backup.
+
+### Signal chats (Android)
+
+1. **Backups are on:** the app looks for `SignalBackups/` in shared storage. None: Settings →
+   Chats → Chat backups → turn on, choose a folder, and write down the recovery key (64 letters
+   and digits). Check: the folder is there.
+2. **The backup is fresh:** the app opens Signal and asks for "Back up now". Check: a new
+   `signal-backup-<time>/`.
+3. **Copy:** the new snapshot and the files in `files/` that aren't in the copy yet.
+4. **Import.**
+
+### Photos and videos
+
+Connect, then copy. Nothing to prepare on the phone.
+
+### The whole iPhone
+
+1. **Encrypted or not:** an encrypted backup also holds passwords and Health; it needs its
+   password to be read, and a forgotten one means resetting the iPhone's settings. The guide
+   says so and lets the user choose; the phone keeps the choice.
+2. **Back up:** the app makes the backup itself (libimobiledevice) and shows its progress.
+   The phone stays unlocked and plugged in.
+3. **Import.**
+
+## Where it goes
+
+- **A folder,** a plain copy readable without Allod: one folder per phone (`Pixel 8/`) with the
+  phone's own paths in it (`Pixel 8/DCIM/Camera/…`,
+  `Pixel 8/Android/media/com.whatsapp/WhatsApp/…`); an iPhone's backup as Apple writes it, in
+  `iPhone/Backup/`. Allod reads the folder in place, or it is imported.
+- **The server,** the same layout over WebDAV (`/dav/`, an app password) into a folder the user
+  picks. Later the app starts the import there itself.
+
+What is new is told by name, size and time. Nothing is deleted from the copy because it is gone
+from the phone. A file that changed under the same name (`msgstore.db.crypt15`) doesn't
+replace the copy: the one before it is kept beside it, its date added to its name.
+
+## Keys
+
+The app never stores a key (WhatsApp's 64-digit key, Signal's recovery key, the iPhone backup's
+password), as the imports don't: they are asked for when importing. The guides tell the user to
+write them down.
+
+## The phone is only read
+
+The app doesn't write to or delete from the phone; on Android it runs only commands that list,
+read and open an app. Putting things back on a phone ("And back" in PLAN.md) will be a task of
+its own, asked for each time.
+
+## Talking to the phone
+
+- **Android:** the adb protocol, over USB or wireless debugging.
+- **iPhone:** libimobiledevice, over USB.
+
+## Open
+
+- **adb:** a Rust client in the app (`adb_client`, MIT: no binary to ship, open source; needs
+  the WinUSB driver on Windows; wireless pairing to check) or Google's `adb` shipped beside it
+  (proven; Google's SDK licence; clashes with an `adb` server already running).
+- **Checking a key** while the backup is still at hand ("this key opens it"), without storing
+  it.
+- **SMS and calls on Android:** `content query` over adb (`content://sms`,
+  `content://call_log/calls`) may work, depending on what the shell may read; to try on current
+  phones. Otherwise a helper the app installs, runs and removes, or left out.
+- **Signal, voice memos and documents on an iPhone:** in folders of the Files app, maybe not
+  reachable over USB.
+- **iPhones on Windows and Linux:** which drivers and services libimobiledevice needs there.
