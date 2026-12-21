@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A photo folder that turns out to be read-only no longer fails its scan.** A library told it
+  may change a folder read in place (`write = true`), on a mount that takes no writing, failed
+  the whole scan when it folded a worse copy into a better one: the copy couldn't be deleted,
+  and was left marked deleted but still shown, so every later scan failed at it again. Such a
+  file is now only left out, as with `write = false`.
 - **Reading a photo folder in place is about three times as fast.** A few files are read ahead
   (each one whole for its hash, and what it says about itself) while what was read is written,
   in the folder's order as before; a disk that had one read at a time to do has several. 400

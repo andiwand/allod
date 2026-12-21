@@ -777,8 +777,14 @@ export class PhotoLibrary {
       if (options.supersededBy) entry.supersededBy = options.supersededBy;
       await appendFile(join(this.root, DELETED_FILE), `${JSON.stringify(entry)}\n`);
       this.deleted.add(target.sha256);
-      // In a folder read in place, a file Allod may not change stays; it is only left out.
-      if (this.writable(target.path, record)) await rm(abs, { force: true });
+      // In a folder read in place, a file Allod may not change stays; it is only left out. So
+      // does one it may change on a disk that takes no writing after all (a read-only mount):
+      // left out as with write = false, not a failure that leaves it half deleted.
+      if (this.writable(target.path, record)) {
+        await rm(abs, { force: true }).catch((error: NodeJS.ErrnoException) => {
+          if (!inFolder(target.path) || !UNWRITABLE.has(error.code ?? "")) throw error;
+        });
+      }
       await rm(this.sidecarPath(target.path), { force: true });
       this.index.remove(target.path);
       done.push(target.path);
@@ -2400,6 +2406,9 @@ async function listDir(dir: string): Promise<string[]> {
     throw error;
   }
 }
+
+/** What a disk says when a file on it can't be removed: read-only, or not ours to change. */
+const UNWRITABLE = new Set(["EROFS", "EACCES", "EPERM"]);
 
 /** How many groups of files a folder scan reads ahead of what it writes. */
 const SCAN_AHEAD = 4;

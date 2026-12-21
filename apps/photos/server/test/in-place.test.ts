@@ -1,7 +1,7 @@
 // A folder read in place: indexed as it is, nothing in it renamed, moved or written (but imports
 // into its subfolder); albums are its folders; deleting hides unless allowed.
 
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -292,5 +292,28 @@ describe("a folder read in place", () => {
     expect(paths).toContain("folder/A/twin.jpg");
     expect(paths).not.toContain("folder/Z/twin.jpg");
     expect(await library.scanFolder()).toMatchObject({ added: 0, changed: 0, gone: 0 });
+  });
+
+  it("allowed to write but on a disk that takes none, deleting only leaves the file out", async () => {
+    // As a read-only mount of a folder the library was told it may change (write = true).
+    await writeFile(
+      join(root, "allod.toml"),
+      `[layout]\ndefault_timezone = "Europe/Vienna"\n\n[in_place]\nfolder = "${folder}"\nwrite = true\n`,
+    );
+    library = await PhotoLibrary.open(root);
+    await library.scanFolder();
+    const dir = join(folder, "2023", "2023-08");
+    await chmod(dir, 0o555);
+    try {
+      expect(await library.delete("folder/2023/2023-08/beach.jpg")).toEqual([
+        "folder/2023/2023-08/beach.jpg",
+      ]);
+      expect(await tree(dir)).toEqual(["beach.jpg"]);
+      expect(library.items().map((i) => i.path)).not.toContain("folder/2023/2023-08/beach.jpg");
+      // Later reads leave it out, and fail on nothing.
+      expect(await library.scanFolder()).toMatchObject({ hidden: 1, added: 0 });
+    } finally {
+      await chmod(dir, 0o755);
+    }
   });
 });
