@@ -329,7 +329,14 @@ const shownHere = (e: Entry) =>
  * preview steps through with its arrows, the arrow keys and a swipe.
  */
 const steppable = $derived(
-  shown.filter((e) => !e.dir && (isImage(e) || isVideo(e) || isDocumentName(label(e)))),
+  shown.filter(
+    (e) =>
+      !e.dir &&
+      (isImage(e) ||
+        isVideo(e) ||
+        // An encrypted document only shows when the server opens it; else it downloads.
+        (isDocumentName(label(e)) && (!e.encrypted || decryptsOnServer()))),
+  ),
 );
 /** The file next to the one shown (`by` 1) or before it (-1), if there is one. */
 function beside(by: 1 | -1): Entry | undefined {
@@ -968,6 +975,8 @@ const daysLeft = (i: BinItem, days: number) =>
   onkeydown={(e) => {
     if (!preview) return;
     if (e.key === "Escape") shut();
+    // A video's own controls take the arrows (seeking, the volume).
+    else if ((e.target as Element | null)?.closest?.("video")) return;
     else if (e.key === "ArrowLeft") step(-1);
     else if (e.key === "ArrowRight") step(1);
   }}

@@ -441,7 +441,9 @@ async function done() {
   note = "";
 }
 
-async function close() {
+/** Leaves the document (closing it, or for the folder's next file) as closing does: edits
+ * saved first, unsaved marks warned of once. */
+async function leave(then: () => void) {
   if (saving) return;
   if (unsavedMarks && !warned) {
     warned = true;
@@ -449,8 +451,9 @@ async function close() {
     return;
   }
   await finish();
-  onClose();
+  then();
 }
+const close = () => leave(onClose);
 
 function askChanges(then: "save" | "done") {
   after = then;
@@ -669,7 +672,10 @@ function onMessage(event: MessageEvent) {
     problem = String(m.message ?? "");
   } else if (m.type === "swipe") {
     // Not while writing or marking: a stroke then is the pen's, a swipe the text's.
-    if (!editing && !marking && !locked) (m.direction === "next" ? onNext : onPrevious)?.();
+    if (!editing && !marking && !locked) {
+      const to = m.direction === "next" ? onNext : onPrevious;
+      if (to) leave(to);
+    }
   } else if (m.type === "escape") {
     // While writing, Escape belongs to the document (a menu, a cell); marking, it puts the
     // tool down.
@@ -783,8 +789,8 @@ const tabs = $derived(facts.sheet && (sheets.length > 1 || (editing && facts.she
     </div>
     {#if onPrevious || onNext}
       <span class="step">
-        <button class="round flat" aria-label="Previous file" title="Previous file" disabled={!onPrevious} onclick={() => onPrevious?.()}><Icon name="left" size={17} /></button>
-        <button class="round flat" aria-label="Next file" title="Next file" disabled={!onNext} onclick={() => onNext?.()}><Icon name="right" size={17} /></button>
+        <button class="round flat" aria-label="Previous file" title="Previous file" disabled={!onPrevious} onclick={() => onPrevious && leave(onPrevious)}><Icon name="left" size={17} /></button>
+        <button class="round flat" aria-label="Next file" title="Next file" disabled={!onNext} onclick={() => onNext && leave(onNext)}><Icon name="right" size={17} /></button>
       </span>
     {/if}
     {#if others.length}
