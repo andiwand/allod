@@ -6,7 +6,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, open, readdir, readFile, stat, truncate, utimes } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rm, stat, truncate, utimes } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -2080,9 +2080,13 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     return { library, inPlace: await ctx.inPlaceOf(library) };
   });
 
-  router.delete("/api/admin/libraries/:id", (req) => {
+  router.delete("/api/admin/libraries/:id", async (req) => {
     adminOf(req);
-    ctx.state.deleteLibrary(libraryId(req));
+    const id = libraryId(req);
+    const lib = ctx.state.libraryById(id);
+    ctx.state.deleteLibrary(id);
+    // What its lists were made of goes with it (the folder itself stays).
+    if (lib) await rm(join(ctx.configDir, "cache", `${lib.app}-${lib.id}.json`), { force: true });
     return { ok: true };
   });
 
