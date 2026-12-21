@@ -226,6 +226,28 @@ it.skipIf(process.getuid?.() === 0)(
   },
 );
 
+it.skipIf(process.getuid?.() === 0)(
+  "refuses a folder Allod can't make, saying so, and adds no library",
+  async () => {
+    const locked = join(work, "locked");
+    await mkdir(locked, { recursive: true });
+    await chmod(locked, 0o555);
+    try {
+      const count = server.context.state.libraries().length;
+      const made = await admin.call("POST", "/api/admin/libraries", {
+        app: "files",
+        name: "Typo",
+        path: join(locked, "herber"),
+      });
+      expect(made.status).toBe(400);
+      expect(made.data.error).toMatch(/can't make/);
+      expect(server.context.state.libraries()).toHaveLength(count);
+    } finally {
+      await chmod(locked, 0o755);
+    }
+  },
+);
+
 it("counts the photo folder a library of theirs reads in place towards their storage", async () => {
   const user = server.context.state.userById(annaId) as never;
   const before = await server.context.usedBytes(user);

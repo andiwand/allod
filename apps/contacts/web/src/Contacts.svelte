@@ -287,12 +287,18 @@ async function remove(c: Contact) {
 <DavAccounts bind:open={accountsOpen} app="contacts" library={library.id} onChanged={load} />
 
 <style>
+  /* As Messages and Mail: the list a column of its own, the person beside it. */
   .page {
     display: grid;
-    grid-template-columns: minmax(280px, 380px) minmax(0, 1fr);
-    gap: 28px;
-    padding: 28px clamp(16px, 3vw, 36px) 80px;
-    align-items: start;
+    grid-template-columns: minmax(300px, 380px) minmax(0, 1fr);
+    height: 100dvh;
+  }
+  .side {
+    min-height: 0;
+    overflow: auto;
+    padding: 24px 20px 24px;
+    background: var(--surface);
+    border-right: 1px solid var(--line);
   }
   .head {
     display: flex;
@@ -306,9 +312,9 @@ async function remove(c: Contact) {
     align-items: center;
     gap: 8px;
     padding: 0 10px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--surface);
+    height: 40px;
+    border-radius: 999px;
+    background: var(--hover);
     color: var(--muted);
     margin-bottom: 10px;
   }
@@ -377,8 +383,10 @@ async function remove(c: Contact) {
     color: var(--muted);
   }
   .person {
-    position: sticky;
-    top: 20px;
+    align-self: start;
+    margin: 28px clamp(16px, 3vw, 36px);
+    max-height: calc(100% - 56px);
+    overflow: auto;
     padding: 24px;
     display: grid;
     justify-items: center;
@@ -452,6 +460,10 @@ async function remove(c: Contact) {
   @media (max-width: 800px) {
     .page {
       grid-template-columns: minmax(0, 1fr);
+      height: calc(100dvh - 64px - env(safe-area-inset-bottom));
+    }
+    .side {
+      border-right: 0;
     }
     .page.detail .side {
       display: none;
@@ -460,7 +472,7 @@ async function remove(c: Contact) {
       display: grid;
     }
     .person {
-      position: static;
+      margin: 16px;
     }
   }
   .head-acts {

@@ -129,8 +129,7 @@ const empty = $derived(
 
 <style>
   .page {
-    max-width: 1040px;
-    padding: clamp(28px, 8vh, 72px) clamp(16px, 3vw, 36px) 80px;
+    padding: 28px clamp(16px, 3vw, 36px) 80px;
   }
   h1 {
     margin: 0 0 18px;

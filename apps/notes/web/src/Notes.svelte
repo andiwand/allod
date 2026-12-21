@@ -566,6 +566,10 @@ const when = (iso: string) =>
     align-items: center;
     flex-wrap: wrap;
   }
+  /* Its library's name wide, not the whole line (which put the title below the controls). */
+  .controls .select {
+    width: auto;
+  }
   .search {
     display: flex;
     align-items: center;

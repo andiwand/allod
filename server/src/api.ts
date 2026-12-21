@@ -1875,7 +1875,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     });
     for (const [app, path] of special) {
       const lib = ctx.state.libraries().find((l) => l.ownerId === user.id && l.app === app);
-      await mkdir(path, { recursive: true });
+      await makeFolder(path);
       if (lib) ctx.state.updateLibrary(lib.id, { path });
     }
     return { user: publicUser(user) };
@@ -1974,6 +1974,21 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     }
   });
 
+  /** A library's folder, made where it isn't there yet; a refusal (no such disk, no access) says so. */
+  const makeFolder = async (path: string) => {
+    try {
+      await mkdir(path, { recursive: true });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      throw new HttpError(
+        400,
+        code === "EACCES" || code === "EROFS" || code === "EPERM"
+          ? `Allod can't make ${path}: is the path right, and is the folder there?`
+          : `Allod can't make ${path} (${code ?? "error"})`,
+      );
+    }
+  };
+
   /** Whose a library is: a user's id, or null for a shared one. */
   const ownerOption = (value: unknown): number | null | undefined => {
     if (value === undefined) return undefined;
@@ -2010,13 +2025,14 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const path = folder(body.path);
     const inPlace = body.inPlace === undefined ? undefined : inPlaceOption(body.inPlace);
     await checkWritable(body.app as App, path, !!inPlace);
+    // Before the library: one whose folder can't be made isn't added.
+    await makeFolder(path);
     const library = ctx.state.createLibrary({
       app: body.app as App,
       name: String(body.name ?? ""),
       path,
       ownerId: ownerOption(body.ownerId) ?? null,
     });
-    await mkdir(path, { recursive: true });
     if (inPlace) {
       try {
         await ctx.setInPlace(adminOf(req), library.id, inPlace);
@@ -2050,7 +2066,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
           // Read in place after this: as asked, or as it was when not asked.
           body.inPlace === undefined ? !!(await ctx.inPlaceOf(was)) : body.inPlace !== null,
         );
-      await mkdir(patch.path, { recursive: true });
+      await makeFolder(patch.path);
     }
     const before = ctx.state.libraryById(libraryId(req));
     const library = ctx.state.updateLibrary(libraryId(req), patch);

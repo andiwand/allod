@@ -153,7 +153,10 @@ COPY --from=deps /app /app
 COPY --from=web /app/server/web/dist /app/server/web/dist
 COPY --chmod=755 server/docker-entrypoint.sh /usr/local/bin/allod-entrypoint
 
+# File work runs on libuv's threads (4 by default): a long import would keep them, and pages
+# that read a few files (contacts, chats) would wait seconds behind it.
 ENV NODE_ENV=production \
+    UV_THREADPOOL_SIZE=16 \
     PORT=8080 \
     HOST=0.0.0.0 \
     ALLOD_DATA=/data \

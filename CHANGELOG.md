@@ -12,6 +12,17 @@
   towards their storage, as they did not since 0.25.0 (nor read in place before).
 - **Home first on a phone.** The tabs are Home and up to four apps with something in them
   (Photos, Messages, Mail and Files first); the others are under More, the empty ones greyed.
+- **One frame for every page.** Home, Photos, Files, Notes, Calendar, Import and Admin take the
+  whole width beside the side bar, with the same margins and the title at the same height (Home,
+  Import and Admin each had a width of their own; Notes' title sat below its controls when there
+  was more than one notes library).
+- **Contacts like Messages and Mail.** The list is a column of its own, the height of the window,
+  in the same colour as theirs; the person shows beside it.
+- **Pages stay quick during a long import.** File work waits for one of a few threads; a big
+  import held them all, and Contacts or Messages took a minute to open meanwhile. The image now
+  has more of them.
+- **A library folder that can't be made says so.** A mistyped path (`/herber`) gave a server
+  error; now it says Allod can't make the folder, and no library is added.
 - **Edit a library: one button.** Done saves what was changed and closes; a refusal keeps the
   dialog open, saying why. The Save button beside it is gone.
 

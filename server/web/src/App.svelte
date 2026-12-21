@@ -451,8 +451,7 @@ $effect(() => {
     color: var(--muted);
   }
   .admin {
-    padding: 28px clamp(16px, 3vw, 36px) 48px;
-    max-width: 1180px;
+    padding: 28px clamp(16px, 3vw, 36px) 80px;
   }
   .admin header {
     display: flex;

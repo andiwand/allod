@@ -1016,8 +1016,7 @@ function onDrop(e: DragEvent) {
 
 <style>
   .page {
-    padding: 28px clamp(16px, 3vw, 36px) 64px;
-    max-width: 920px;
+    padding: 28px clamp(16px, 3vw, 36px) 80px;
     min-height: 100%;
   }
   header {
