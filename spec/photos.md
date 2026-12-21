@@ -435,7 +435,8 @@ write = false              # may Allod delete and replace files in the folder?
 - **Deleting and better copies:** with `write = false`, deleting a file in the folder only hides
   it (its fingerprint in `deleted.jsonl`, its sidecar gone); the file stays and later reads leave
   it out. A better copy then hides the worse one. With `write = true`, both work as in a library
-  Allod lays out.
+  Allod lays out; on a disk that takes no writing after all (a read-only mount), a file that
+  can't be removed is only hidden, as with `write = false`, and the scan goes on.
 - **Ownership:** run as root, Allod gives files and folders it creates in the folder the
   folder's owner and group. Otherwise they belong to whoever runs Allod; a shared group and
   setgid folders (with umask 002) keep them usable for the folder's owner.
