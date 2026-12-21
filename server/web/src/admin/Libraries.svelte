@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Dialog, del, get, Icon, patch, post, put, type User } from "@allod/web-ui";
+import { Avatar, Dialog, del, get, Icon, patch, post, put, type User } from "@allod/web-ui";
 
 interface Lib {
   id: number;
@@ -51,8 +51,63 @@ async function load() {
 }
 load();
 
-const owner = (l: Lib) => users.find((u) => u.id === l.ownerId);
 const userName = (id: number) => users.find((u) => u.id === id)?.displayName ?? `#${id}`;
+
+/** The apps in the order they are shown. */
+const APPS: Lib["app"][] = ["files", "photos", "mail", "messages", "notes", "calendar", "contacts"];
+const APP_NAMES: Record<Lib["app"], string> = {
+  files: "Files",
+  photos: "Photos",
+  mail: "Mail",
+  messages: "Messages",
+  notes: "Notes",
+  calendar: "Calendar",
+  contacts: "Contacts",
+};
+const byApp = (a: Lib, b: Lib) =>
+  APPS.indexOf(a.app) - APPS.indexOf(b.app) || a.name.localeCompare(b.name);
+const parentOf = (p: string) => p.replace(/\/+$/, "").replace(/\/[^/]*$/, "") || "/";
+/** A long path by its end, which tells folders apart: "…/users/anna/photos". */
+const short = (p: string) => {
+  const parts = p.split("/");
+  return p.length > 44 && parts.length > 4 ? `…/${parts.slice(-3).join("/")}` : p;
+};
+const baseOf = (p: string) => p.replace(/\/+$/, "").split("/").pop() ?? "";
+/** A library where Allod puts it: a folder named after its app, in the given folder. */
+const isDefault = (l: Lib, home: string) =>
+  !l.inPlace && parentOf(l.path) === home && baseOf(l.path) === l.app;
+
+/** Each user's own libraries, as one folder: the folder most of them are in (users/<name>). */
+const homes = $derived(
+  users
+    .map((user) => {
+      const own = libs.filter((l) => l.ownerId === user.id).sort(byApp);
+      const counts = new Map<string, number>();
+      for (const l of own)
+        if (baseOf(l.path) === l.app)
+          counts.set(parentOf(l.path), (counts.get(parentOf(l.path)) ?? 0) + 1);
+      const home =
+        [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? (own[0] ? parentOf(own[0].path) : "");
+      return { user, libs: own, home, elsewhere: own.filter((l) => !isDefault(l, home)) };
+    })
+    .filter((h) => h.libs.length),
+);
+const shared = $derived(libs.filter((l) => l.ownerId === null));
+let viewing: number | null = $state(null);
+const viewed = $derived(homes.find((h) => h.user.id === viewing));
+
+function openLib(l: Lib) {
+  form = {
+    app: l.app,
+    name: l.name,
+    path: l.path,
+    folder: l.inPlace?.folder ?? "",
+    write: l.inPlace?.write ?? false,
+  };
+  formError = "";
+  viewing = null;
+  editing = l;
+}
 
 async function create() {
   formError = "";
@@ -135,33 +190,102 @@ async function remove() {
 {/snippet}
 
 <div class="bar-top">
-  <p class="muted">Every user has their own libraries and files. Shared libraries and folders live where you choose; the people you add can look at them or change them.</p>
+  <p class="muted">Every user has a folder of their own, with a library for each app. Shared folders live where you choose; the people you add can look at them or change them.</p>
   <button class="btn" onclick={() => { form = blank(); formError = ""; creating = true; }}><Icon name="plus" size={18} /> Library or folder</button>
 </div>
 {#if error}<p class="error-box">{error}</p>{/if}
 
-<div class="grid">
-  {#each libs as l (l.id)}
-    <article class="card lib">
-      <img src="/brand/apps/{l.app}.svg" alt="" width="40" height="40" />
-      <div class="info">
-        <strong>{l.name}</strong>
-        <small>{l.ownerId !== null ? `${owner(l)?.displayName ?? "?"}'s` : "Shared"} · {l.app}</small>
-        <code title={l.path}>{l.path}</code>
-        {#if l.inPlace}<small>Reads <code>{l.inPlace.folder}</code> in place{l.inPlace.write ? "; may change files there" : ""}</small>{/if}
-        {#if l.members.length}
-          <div class="members">
-            {#each l.members as m (m.userId)}<span class="chip">{userName(m.userId)} · {m.role}</span>{/each}
-          </div>
-        {/if}
-      </div>
-      <div class="acts">
-        <button class="btn quiet small" onclick={() => { form = { app: l.app, name: l.name, path: l.path, folder: l.inPlace?.folder ?? "", write: l.inPlace?.write ?? false }; formError = ""; editing = l; }}>Edit</button>
-        <button class="icon-btn" onclick={() => { formError = ""; removing = l; }} aria-label="Forget {l.name}"><Icon name="trash" size={18} /></button>
-      </div>
-    </article>
-  {/each}
+{#snippet chips(list: Lib[])}
+  {@const given = list.flatMap((l) => l.members.map((m) => ({ ...m, lib: l })))}
+  {#if given.length}
+    <div class="members">
+      {#each given as m (`${m.lib.id}-${m.userId}`)}
+        <span class="chip" title={m.role === "write" ? "can change" : "can view"}>{userName(m.userId)} · {list.length > 1 ? APP_NAMES[m.lib.app] : m.role === "write" ? "can change" : "can view"}</span>
+      {/each}
+    </div>
+  {:else}<span class="muted">—</span>{/if}
+{/snippet}
+
+<h2>Users' own</h2>
+<div class="card wrap">
+  <table class="table">
+    <thead><tr><th>User</th><th>Folder</th><th>Apps</th><th>Shared with</th><th></th></tr></thead>
+    <tbody>
+      {#each homes as h (h.user.id)}
+        <tr>
+          <td>
+            <div class="who">
+              <Avatar name={h.user.displayName} />
+              <span><strong>{h.user.displayName}</strong><small>@{h.user.username}</small></span>
+            </div>
+          </td>
+          <td>
+            <div class="path">
+            <code title={h.home}>{short(h.home)}</code>
+            {#each h.elsewhere as l (l.id)}
+              <small>{APP_NAMES[l.app]}: <code title={l.inPlace?.folder ?? l.path}>{short(l.inPlace?.folder ?? l.path)}</code>{l.inPlace ? " (read in place)" : ""}</small>
+            {/each}
+            </div>
+          </td>
+          <td>
+            <div class="apps">
+              {#each h.libs as l (l.id)}<img src="/brand/apps/{l.app}.svg" alt={l.name} title={l.name} width="22" height="22" />{/each}
+            </div>
+          </td>
+          <td>{@render chips(h.libs)}</td>
+          <td class="actions"><button class="btn quiet small" onclick={() => (viewing = h.user.id)}>Edit</button></td>
+        </tr>
+      {/each}
+    </tbody>
+  </table>
 </div>
+
+{#if shared.length}
+  <h2>Shared</h2>
+  <div class="grid">
+    {#each shared as l (l.id)}
+      <article class="card lib">
+        <img src="/brand/apps/{l.app}.svg" alt="" width="40" height="40" />
+        <div class="info">
+          <strong>{l.name}</strong>
+          <small>Shared · {l.app}</small>
+          <code title={l.path}>{l.path}</code>
+          {#if l.inPlace}<small>Reads <code>{l.inPlace.folder}</code> in place{l.inPlace.write ? "; may change files there" : ""}</small>{/if}
+          {#if l.members.length}
+            <div class="members">
+              {#each l.members as m (m.userId)}<span class="chip">{userName(m.userId)} · {m.role}</span>{/each}
+            </div>
+          {/if}
+        </div>
+        <div class="acts">
+          <button class="btn quiet small" onclick={() => openLib(l)}>Edit</button>
+          <button class="icon-btn" onclick={() => { formError = ""; removing = l; }} aria-label="Forget {l.name}"><Icon name="trash" size={18} /></button>
+        </div>
+      </article>
+    {/each}
+  </div>
+{/if}
+
+{#if viewed}
+  {@const h = viewed}
+  <Dialog bind:open={() => true, (v) => !v && (viewing = null)} title="{h.user.displayName}'s libraries" width={560}>
+    <p class="muted">In <code>{h.home}</code>. They come with the account: deleting the user leaves them on the server.</p>
+    <ul class="libs">
+      {#each h.libs as l (l.id)}
+        <li>
+          <img src="/brand/apps/{l.app}.svg" alt="" width="28" height="28" />
+          <span class="info">
+            <strong>{l.name}</strong>
+            <code title={l.inPlace?.folder ?? l.path}>{isDefault(l, h.home) ? `${baseOf(l.path)}/` : (l.inPlace?.folder ?? l.path)}</code>
+            {#if l.members.length}<small>{l.members.map((m) => `${userName(m.userId)} ${m.role === "write" ? "can change" : "can view"}`).join(", ")}</small>{/if}
+          </span>
+          <button class="btn quiet small" onclick={() => openLib(l)}>Edit</button>
+        </li>
+      {/each}
+    </ul>
+    {#snippet actions()}<button class="btn" onclick={() => (viewing = null)}>Done</button>{/snippet}
+  </Dialog>
+{/if}
 
 <Dialog bind:open={creating} title="New library or folder" width={500}>
   <form class="form" id="lib-form" onsubmit={(e) => { e.preventDefault(); create(); }}>
@@ -266,6 +390,62 @@ async function remove() {
   .muted,
   small {
     color: var(--muted);
+  }
+  h2 {
+    font: 600 13px var(--body);
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin: 22px 0 10px;
+  }
+  .wrap {
+    overflow-x: auto;
+  }
+  .who {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .who span,
+  .path {
+    display: grid;
+    line-height: 1.35;
+  }
+  .path {
+    gap: 2px;
+    max-width: 420px;
+  }
+  .path code {
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .apps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 120px;
+  }
+  .actions {
+    text-align: right;
+    white-space: nowrap;
+  }
+  .libs {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+  }
+  .libs li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 0;
+    border-top: 1px solid var(--line);
+  }
+  .libs li:first-child {
+    border-top: 0;
   }
   .grid {
     display: grid;

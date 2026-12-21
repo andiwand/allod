@@ -4,6 +4,9 @@
 
 - **Share from the document.** A document open in Files has a Share button by Download: the
   same dialog as in the list, for a link to look at it or to write in it together.
+- **Admin → Libraries, quieter.** Each user's own libraries are one row in a table: their folder,
+  the apps in it, who they share them with. Only libraries somewhere else are named, and Edit
+  lists the user's libraries.
 
 ## 0.24.0 — 2026-12-21
 

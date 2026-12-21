@@ -132,7 +132,7 @@ function closeForm() {
 </script>
 
 <div class="bar-top">
-  <p class="muted">{plural(users.length, "account")}. Each has its own Photos and Messages library.</p>
+  <p class="muted">{plural(users.length, "account")}. Each has a folder of their own, with a library for each app.</p>
   <button class="btn" onclick={openNew}><Icon name="plus" size={18} /> New user</button>
 </div>
 {#if error}<p class="error-box">{error}</p>{/if}
