@@ -93,6 +93,72 @@ const homes = $derived(
     .filter((h) => h.libs.length),
 );
 const shared = $derived(libs.filter((l) => l.ownerId === null));
+const isIn = (p: string, root: string) =>
+  p === root || p.startsWith(root.endsWith("/") ? root : `${root}/`);
+
+interface Folder {
+  root: string;
+  name: string;
+  libs: Lib[];
+  /** Who may use it: their role, or the apps they have when it differs between them. */
+  people: { userId: number; role: Lib["members"][number]["role"] | null; apps: Lib["app"][] }[];
+}
+
+/**
+ * Shared libraries by the folder they are in: one read in place by its folder, the others by
+ * their own; libraries named after their app beside each other (a former user's) by the
+ * folder that holds them. A folder inside another one belongs to it.
+ */
+const folders = $derived.by(() => {
+  const placeOf = new Map(shared.map((l) => [l.id, l.inPlace?.folder ?? l.path]));
+  const roots = new Set(placeOf.values());
+  const appNamed = shared.filter((l) => !l.inPlace && baseOf(l.path) === l.app);
+  for (const l of appNamed) {
+    const parent = parentOf(l.path);
+    if (roots.has(parent) || appNamed.filter((o) => parentOf(o.path) === parent).length > 1)
+      placeOf.set(l.id, parent);
+  }
+  const keys = [...new Set(placeOf.values())].sort((a, b) => a.length - b.length);
+  const groups = new Map<string, Lib[]>();
+  for (const l of [...shared].sort(byApp)) {
+    const place = placeOf.get(l.id) as string;
+    const root = keys.find((k) => isIn(place, k)) ?? place;
+    groups.set(root, [...(groups.get(root) ?? []), l]);
+  }
+  return [...groups]
+    .map(([root, list]): Folder => {
+      const at = list.filter((l) => (l.inPlace?.folder ?? l.path) === root);
+      const ids = [...new Set(list.flatMap((l) => l.members.map((m) => m.userId)))];
+      return {
+        root,
+        name: (at.find((l) => l.app === "files") ?? at[0])?.name ?? (baseOf(root) || root),
+        libs: list,
+        people: ids.map((userId) => {
+          const roles = list.map((l) => l.members.find((m) => m.userId === userId)?.role);
+          const same = roles.every((r) => r === roles[0]) ? (roles[0] ?? null) : null;
+          return { userId, role: same, apps: list.filter((_, i) => roles[i]).map((l) => l.app) };
+        }),
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+});
+let opened: string | null = $state(null);
+const openedFolder = $derived(folders.find((f) => f.root === opened));
+const roleName = (r: "read" | "write") => (r === "write" ? "can change" : "can view");
+
+/** Gives someone the same access to every library of a folder; null takes it away. */
+async function setFolderMember(f: Folder, userId: number, role: "read" | "write" | null) {
+  formError = "";
+  try {
+    for (const l of f.libs) await put(`/api/admin/libraries/${l.id}/members`, { userId, role });
+    addUser = "";
+    await load();
+    onChange();
+  } catch (e) {
+    formError = (e as Error).message;
+    await load();
+  }
+}
 let viewing: number | null = $state(null);
 const viewed = $derived(homes.find((h) => h.user.id === viewing));
 
@@ -106,6 +172,7 @@ function openLib(l: Lib) {
   };
   formError = "";
   viewing = null;
+  opened = null;
   editing = l;
 }
 
@@ -240,30 +307,88 @@ async function remove() {
   </table>
 </div>
 
-{#if shared.length}
-  <h2>Shared</h2>
-  <div class="grid">
-    {#each shared as l (l.id)}
-      <article class="card lib">
-        <img src="/brand/apps/{l.app}.svg" alt="" width="40" height="40" />
-        <div class="info">
-          <strong>{l.name}</strong>
-          <small>Shared · {l.app}</small>
-          <code title={l.path}>{l.path}</code>
-          {#if l.inPlace}<small>Reads <code>{l.inPlace.folder}</code> in place{l.inPlace.write ? "; may change files there" : ""}</small>{/if}
-          {#if l.members.length}
-            <div class="members">
-              {#each l.members as m (m.userId)}<span class="chip">{userName(m.userId)} · {m.role}</span>{/each}
-            </div>
-          {/if}
-        </div>
-        <div class="acts">
-          <button class="btn quiet small" onclick={() => openLib(l)}>Edit</button>
-          <button class="icon-btn" onclick={() => { formError = ""; removing = l; }} aria-label="Forget {l.name}"><Icon name="trash" size={18} /></button>
-        </div>
-      </article>
-    {/each}
+{#if folders.length}
+  <h2>Shared folders</h2>
+  <div class="card wrap">
+    <table class="table">
+      <thead><tr><th>Folder</th><th>Apps</th><th>People</th><th></th></tr></thead>
+      <tbody>
+        {#each folders as f (f.root)}
+          <tr>
+            <td>
+              <div class="path">
+                <strong>{f.name}</strong>
+                <code title={f.root}>{short(f.root)}</code>
+              </div>
+            </td>
+            <td>
+              <div class="apps">
+                {#each f.libs as l (l.id)}<img src="/brand/apps/{l.app}.svg" alt={l.name} title="{l.name}{l.inPlace ? ' (read in place)' : ''}" width="22" height="22" />{/each}
+              </div>
+            </td>
+            <td>
+              {#if f.people.length}
+                <div class="members">
+                  {#each f.people as p (p.userId)}
+                    <span class="chip">{userName(p.userId)} · {p.role ? roleName(p.role) : p.apps.map((a) => APP_NAMES[a]).join(", ")}</span>
+                  {/each}
+                </div>
+              {:else}<span class="muted">Nobody yet</span>{/if}
+            </td>
+            <td class="actions"><button class="btn quiet small" onclick={() => { formError = ""; addUser = ""; opened = f.root; }}>Edit</button></td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
   </div>
+{/if}
+
+{#if openedFolder}
+  {@const f = openedFolder}
+  <Dialog bind:open={() => true, (v) => !v && (opened = null)} title={f.name} width={560}>
+    <p class="muted"><code>{f.root}</code></p>
+    <div class="form">
+      <h3>People</h3>
+      {#each f.people as p (p.userId)}
+        <div class="member">
+          <span>{userName(p.userId)}{#if !p.role}<small> · {p.apps.map((a) => APP_NAMES[a]).join(", ")}</small>{/if}</span>
+          <select class="select" value={p.role ?? ""} aria-label="What {userName(p.userId)} can do" onchange={(e) => setFolderMember(f, p.userId, (e.currentTarget as HTMLSelectElement).value as "read" | "write")}>
+            {#if !p.role}<option value="" disabled>only some apps</option>{/if}
+            <option value="read">can view</option><option value="write">can change</option>
+          </select>
+          <button class="icon-btn" onclick={() => setFolderMember(f, p.userId, null)} aria-label="Remove {userName(p.userId)}"><Icon name="close" size={18} /></button>
+        </div>
+      {/each}
+      <div class="member">
+        <select class="select" bind:value={addUser} aria-label="User">
+          <option value="">Add someone…</option>
+          {#each users.filter((u) => !f.people.some((p) => p.userId === u.id)) as u (u.id)}
+            <option value={String(u.id)}>{u.displayName}</option>
+          {/each}
+        </select>
+        <select class="select" bind:value={addRole} aria-label="What they can do"><option value="read">can view</option><option value="write">can change</option></select>
+        <button class="btn small" disabled={!addUser} onclick={() => setFolderMember(f, Number(addUser), addRole)}>Add</button>
+      </div>
+      <h3>Apps</h3>
+    </div>
+    <ul class="libs">
+      {#each f.libs as l (l.id)}
+        {@const where = l.inPlace?.folder ?? l.path}
+        <li>
+          <img src="/brand/apps/{l.app}.svg" alt="" width="28" height="28" />
+          <span class="info">
+            <strong>{l.name}</strong>
+            <code title={where}>{where === f.root ? "the folder itself" : isIn(where, f.root) ? `${where.slice(f.root.length + 1)}/` : short(where)}</code>
+            {#if l.inPlace}<small>Read in place{l.inPlace.write ? "; may change files there" : ""}</small>{/if}
+          </span>
+          <button class="btn quiet small" onclick={() => openLib(l)}>Edit</button>
+          <button class="icon-btn" onclick={() => { formError = ""; opened = null; removing = l; }} aria-label="Forget {l.name}"><Icon name="trash" size={18} /></button>
+        </li>
+      {/each}
+    </ul>
+    {#if formError}<p class="error-box">{formError}</p>{/if}
+    {#snippet actions()}<button class="btn" onclick={() => (opened = null)}>Done</button>{/snippet}
+  </Dialog>
 {/if}
 
 {#if viewed}
@@ -375,10 +500,6 @@ async function remove() {
   .check small {
     color: var(--muted);
   }
-  .info small code {
-    color: var(--muted);
-    white-space: normal;
-  }
   .bar-top {
     display: flex;
     align-items: center;
@@ -447,17 +568,6 @@ async function remove() {
   .libs li:first-child {
     border-top: 0;
   }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
-    gap: 12px;
-  }
-  .lib {
-    display: flex;
-    gap: 14px;
-    padding: 16px;
-    align-items: flex-start;
-  }
   .info {
     flex: 1;
     display: grid;
@@ -476,10 +586,6 @@ async function remove() {
     flex-wrap: wrap;
     gap: 6px;
     margin-top: 6px;
-  }
-  .acts {
-    display: flex;
-    align-items: center;
   }
   .form {
     display: grid;
