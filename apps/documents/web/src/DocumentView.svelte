@@ -18,6 +18,7 @@ let {
   unlock,
   edit = false,
   save,
+  onShare,
   onClose,
 }: {
   name: string;
@@ -31,6 +32,8 @@ let {
   /** Saves what was changed in the page where it isn't saved as it goes: the edits of an
    *  encrypted document, or the marks on a pdf. */
   save?: (change: { operations?: string; annotations?: string }) => Promise<void>;
+  /** Shares the file by a link (where the user may); the dialog opens over the document. */
+  onShare?: () => void;
   onClose: () => void;
 } = $props();
 
@@ -715,6 +718,8 @@ function onKey(e: KeyboardEvent) {
     return;
   }
   if (e.key === "Escape") {
+    // A dialog over the document (sharing, the signature pad) takes it for itself.
+    if (document.querySelector("dialog[open]")) return;
     if (scaleOpen) scaleOpen = false;
     else if (finding) closeFind();
     else if (marking) stopMarking();
@@ -824,6 +829,9 @@ const tabs = $derived(facts.sheet && (sheets.length > 1 || (editing && facts.she
       {/if}
       {#if facts.printable && !loading && !locked && !problem}
         <button class="round" aria-label="Print (Ctrl+P)" title="Print (Ctrl+P)" disabled={printing} onclick={print}><Icon name="printer" size={17} /></button>
+      {/if}
+      {#if onShare}
+        <button class="round" aria-label="Share" title="Share: a link to look at it, or to write in it together" onclick={onShare}><Icon name="link" size={17} /></button>
       {/if}
       <a class="round" href={download} download aria-label="Download" title="Download"><Icon name="download" size={18} /></a>
       <button class="round" bind:this={closeButton} aria-label="Close (Esc)" title="Close (Esc)" onclick={close}><Icon name="close" size={18} /></button>

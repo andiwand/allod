@@ -1136,7 +1136,7 @@ const daysLeft = (i: BinItem, days: number) =>
 
 {#if reading}
   {@const doc = reading}
-  <DocumentView name={label(doc)} page={docPage(doc)} download={doc.encrypted ? `${fileUrl(doc)}&decrypt=1&download=1` : fileUrl(doc, true)} unlock={unlockDoc(doc)} edit={editable && !doc.encrypted} {...(writable && doc.encrypted) || (editable && !doc.encrypted && /\.pdf$/i.test(doc.name)) ? { save: saveDoc(doc) } : {}} onClose={shut} />
+  <DocumentView name={label(doc)} page={docPage(doc)} download={doc.encrypted ? `${fileUrl(doc)}&decrypt=1&download=1` : fileUrl(doc, true)} unlock={unlockDoc(doc)} edit={editable && !doc.encrypted} {...(writable && doc.encrypted) || (editable && !doc.encrypted && /\.pdf$/i.test(doc.name)) ? { save: saveDoc(doc) } : {}} {...writable && place?.kind === "files" && !doc.encrypted ? { onShare: () => (linking = doc) } : {}} onClose={shut} />
 {/if}
 
 {#if preview}

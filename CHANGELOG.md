@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Share from the document.** A document open in Files has a Share button by Download: the
+  same dialog as in the list, for a link to look at it or to write in it together.
+
 ## 0.24.0 — 2026-12-21
 
 - **Documents: the tools of OpenDocument.web.** The edit strip is in the order the apps have it:
