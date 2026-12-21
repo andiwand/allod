@@ -1,5 +1,7 @@
 # Changelog
 
+## Unreleased
+
 ## 0.23.0 — 2026-12-21
 
 - **Share links from the internet, the rest of Allod not.** A second port
