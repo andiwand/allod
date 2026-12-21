@@ -25,6 +25,9 @@
   sizes and times of each chat's files; it is read again only for a chat that changed, so a
   restart no longer means reading every message of every chat. Contacts keep each card as read
   the same way. Encrypted chats aren't kept: what a key opened stays in memory.
+- **Previous and next in Files' preview.** Pictures, videos and documents step to the folder's
+  previous or next file: arrows at the sides (and ← →) as in Photos, buttons in a document's
+  header, and on a phone a swipe, also across a document's page where it doesn't scroll sideways.
 - **A library folder that can't be made says so.** A mistyped path (`/herber`) gave a server
   error; now it says Allod can't make the folder, and no library is added.
 - **Edit a library: one button.** Done saves what was changed and closes; a refusal keeps the

@@ -1,5 +1,7 @@
 // Documents as pages: a text document, a sheet, a locked file, a damaged one.
 
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import JSZip from "jszip";
 import { beforeAll, expect, it } from "vitest";
 import { DocumentRenderer, isDocument } from "../src/index.ts";
@@ -192,4 +194,55 @@ it("reads documents' text in a thread of its own, and gives up on one that takes
   } finally {
     await slow.close();
   }
+});
+
+it("tells the app of a swipe across the page, but not where the page itself moves sideways", () => {
+  const bridge = readFileSync(new URL("../src/bridge.js", import.meta.url), "utf8");
+  /** The bridge in a page of `wide` px (the window is 400), its touches played by hand. */
+  const page = (wide = 400) => {
+    const on: Record<string, ((e: unknown) => void)[]> = {};
+    const posted: { type?: string; direction?: string }[] = [];
+    const root = { scrollWidth: wide, clientWidth: 400, parentElement: null };
+    const target = { scrollWidth: 10, clientWidth: 10, parentElement: root };
+    const document = {
+      documentElement: root,
+      scrollingElement: root,
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        on[type] = [...(on[type] ?? []), fn];
+      },
+      getElementById: () => null,
+    };
+    const window = {
+      innerWidth: 400,
+      parent: { postMessage: (m: never) => posted.push(m) },
+      addEventListener: () => {},
+      allodPage: {},
+    };
+    runInNewContext(bridge, {
+      window,
+      document,
+      getComputedStyle: () => ({ overflowX: "visible" }),
+      print: () => {},
+      setTimeout,
+      clearTimeout,
+    });
+    const touch = (x: number, y: number) => ({ clientX: x, clientY: y });
+    const swipe = (from: number, to: number, dy = 0) => {
+      for (const fn of on.touchstart ?? []) fn({ touches: [touch(from, 100)], target });
+      for (const fn of on.touchend ?? []) fn({ changedTouches: [touch(to, 100 + dy)] });
+    };
+    return { posted, swipe };
+  };
+  const narrow = page();
+  narrow.swipe(300, 100);
+  narrow.swipe(100, 300);
+  narrow.swipe(200, 230); // too short
+  narrow.swipe(300, 150, 200); // more down than across: scrolling
+  expect(narrow.posted.filter((m) => m.type === "swipe").map((m) => m.direction)).toEqual([
+    "next",
+    "previous",
+  ]);
+  const wide = page(900);
+  wide.swipe(300, 100);
+  expect(wide.posted.filter((m) => m.type === "swipe")).toEqual([]);
 });

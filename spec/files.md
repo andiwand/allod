@@ -70,6 +70,11 @@ folder they are in, people set for all of them at once.
   streamed by the server as it is made (`POST /api/files/:id/zip`, then `GET /api/zip/<token>`,
   once, within 5 minutes); and **preview** photos and videos (thumbnails for HEIC and RAW too, cached in
   `<data>/.cache/files`, never in the folder).
+- **Step through a folder** in the preview: the arrows at its sides (← → on a keyboard) or in a
+  document's header go to the folder's previous or next file that shows here, in the folder's
+  order; on a phone a swipe does it. In a document the page tells the app of the swipe, not
+  where it moves sideways itself (a wide sheet, a zoomed page), nor while writing or marking.
+  The address changes in place: Back leaves the preview.
 
 ## Search
 

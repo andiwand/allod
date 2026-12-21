@@ -324,6 +324,36 @@ let previewSrc: string | undefined = $state();
 const shownHere = (e: Entry) =>
   e.encrypted !== undefined || isImage(e) || isVideo(e) || isDocumentName(e.name);
 
+/**
+ * The files of the folder that show here (pictures, videos, documents), in its order: what the
+ * preview steps through with its arrows, the arrow keys and a swipe.
+ */
+const steppable = $derived(
+  shown.filter((e) => !e.dir && (isImage(e) || isVideo(e) || isDocumentName(label(e)))),
+);
+/** The file next to the one shown (`by` 1) or before it (-1), if there is one. */
+function beside(by: 1 | -1): Entry | undefined {
+  const current = reading ?? preview;
+  const i = current ? steppable.findIndex((e) => e.path === current.path) : -1;
+  return i < 0 ? undefined : steppable[i + by];
+}
+/** Shows the file beside: the address changes in place (Back still leaves the preview). */
+function step(by: 1 | -1) {
+  const to = beside(by);
+  if (to) navigate(`${at(path)}?open=${encodeURIComponent(to.name)}`, true);
+}
+let swipeX: number | null = null;
+function swipeDown(e: PointerEvent) {
+  // Not on a video: dragging there seeks.
+  swipeX = (e.target as Element).closest("video, header") ? null : e.clientX;
+}
+function swipeUp(e: PointerEvent) {
+  if (swipeX === null) return;
+  const dx = e.clientX - swipeX;
+  swipeX = null;
+  if (Math.abs(dx) > 60) step(dx < 0 ? 1 : -1);
+}
+
 /** Opens a folder, or shows a file: by the address, which `opened` then follows. */
 function open(e: Entry) {
   if (e.dir) return navigate(at(e.path));
@@ -934,7 +964,14 @@ const daysLeft = (i: BinItem, days: number) =>
   Math.max(0, days - Math.floor((Date.now() - Date.parse(i.deletedAt)) / 86_400_000));
 </script>
 
-<svelte:window onkeydown={(e) => preview && e.key === "Escape" && shut()} />
+<svelte:window
+  onkeydown={(e) => {
+    if (!preview) return;
+    if (e.key === "Escape") shut();
+    else if (e.key === "ArrowLeft") step(-1);
+    else if (e.key === "ArrowRight") step(1);
+  }}
+/>
 
 <div
   class="page"
@@ -1136,12 +1173,16 @@ const daysLeft = (i: BinItem, days: number) =>
 
 {#if reading}
   {@const doc = reading}
-  <DocumentView name={label(doc)} page={docPage(doc)} download={doc.encrypted ? `${fileUrl(doc)}&decrypt=1&download=1` : fileUrl(doc, true)} unlock={unlockDoc(doc)} edit={editable && !doc.encrypted} {...(writable && doc.encrypted) || (editable && !doc.encrypted && /\.pdf$/i.test(doc.name)) ? { save: saveDoc(doc) } : {}} {...writable && place?.kind === "files" && !doc.encrypted ? { onShare: () => (linking = doc) } : {}} onClose={shut} />
+  {@const previous = beside(-1)}
+  {@const next = beside(1)}
+  {#key doc.path}
+  <DocumentView {...previous ? { onPrevious: () => step(-1) } : {}} {...next ? { onNext: () => step(1) } : {}} name={label(doc)} page={docPage(doc)} download={doc.encrypted ? `${fileUrl(doc)}&decrypt=1&download=1` : fileUrl(doc, true)} unlock={unlockDoc(doc)} edit={editable && !doc.encrypted} {...(writable && doc.encrypted) || (editable && !doc.encrypted && /\.pdf$/i.test(doc.name)) ? { save: saveDoc(doc) } : {}} {...writable && place?.kind === "files" && !doc.encrypted ? { onShare: () => (linking = doc) } : {}} onClose={shut} />
+  {/key}
 {/if}
 
 {#if preview}
   {@const shown = preview}
-  <div class="preview" role="dialog" aria-modal="true" aria-label={label(shown)}>
+  <div class="preview" role="dialog" aria-modal="true" aria-label={label(shown)} tabindex="-1" onpointerdown={swipeDown} onpointerup={swipeUp}>
     <header>
       <strong>{label(shown)}</strong>
       {#if shown.encrypted}
@@ -1155,8 +1196,10 @@ const daysLeft = (i: BinItem, days: number) =>
       <!-- svelte-ignore a11y_media_has_caption -->
       <video src={shown.encrypted ? previewSrc : fileUrl(shown)} controls autoplay></video>
     {:else}
-      <img src={shown.encrypted ? previewSrc : thumbUrl(shown, "l")} alt={label(shown)} />
+      <img src={shown.encrypted ? previewSrc : thumbUrl(shown, "l")} alt={label(shown)} draggable="false" />
     {/if}
+    {#if beside(-1)}<button class="nav prev" onclick={() => step(-1)} aria-label="Previous file" title="Previous (←)"><Icon name="left" size={28} /></button>{/if}
+    {#if beside(1)}<button class="nav next" onclick={() => step(1)} aria-label="Next file" title="Next (→)"><Icon name="right" size={28} /></button>{/if}
   </div>
 {/if}
 
@@ -1706,6 +1749,45 @@ const daysLeft = (i: BinItem, days: number) =>
   }
   .preview .icon-btn {
     color: inherit;
+  }
+  /* As in Photos' viewer: round arrows at the sides, shown on hover; a phone swipes instead. */
+  .preview .nav {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    border: 0;
+    background: rgb(255 255 255 / 0.08);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.2s, background 0.2s;
+  }
+  .preview:hover .nav,
+  .preview .nav:focus-visible {
+    opacity: 1;
+  }
+  .preview .nav:hover {
+    background: rgb(255 255 255 / 0.18);
+  }
+  .preview .prev {
+    left: 16px;
+  }
+  .preview .next {
+    right: 16px;
+  }
+  @media (hover: none) {
+    .preview .nav {
+      display: none;
+    }
+  }
+  .preview img {
+    touch-action: pan-y;
+    user-select: none;
   }
   .preview img,
   .preview video {

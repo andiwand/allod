@@ -19,6 +19,8 @@ let {
   edit = false,
   save,
   onShare,
+  onPrevious,
+  onNext,
   onClose,
 }: {
   name: string;
@@ -34,6 +36,9 @@ let {
   save?: (change: { operations?: string; annotations?: string }) => Promise<void>;
   /** Shares the file by a link (where the user may); the dialog opens over the document. */
   onShare?: () => void;
+  /** The folder's previous and next file (none at either end): buttons, and a swipe on a phone. */
+  onPrevious?: () => void;
+  onNext?: () => void;
   onClose: () => void;
 } = $props();
 
@@ -662,6 +667,9 @@ function onMessage(event: MessageEvent) {
   } else if (m.type === "error") {
     loading = false;
     problem = String(m.message ?? "");
+  } else if (m.type === "swipe") {
+    // Not while writing or marking: a stroke then is the pen's, a swipe the text's.
+    if (!editing && !marking && !locked) (m.direction === "next" ? onNext : onPrevious)?.();
   } else if (m.type === "escape") {
     // While writing, Escape belongs to the document (a menu, a cell); marking, it puts the
     // tool down.
@@ -773,6 +781,12 @@ const tabs = $derived(facts.sheet && (sheets.length > 1 || (editing && facts.she
       <strong title={name}>{name}</strong>
       {#if note}<small role="status">{note}</small>{/if}
     </div>
+    {#if onPrevious || onNext}
+      <span class="step">
+        <button class="round flat" aria-label="Previous file" title="Previous file" disabled={!onPrevious} onclick={() => onPrevious?.()}><Icon name="left" size={17} /></button>
+        <button class="round flat" aria-label="Next file" title="Next file" disabled={!onNext} onclick={() => onNext?.()}><Icon name="right" size={17} /></button>
+      </span>
+    {/if}
     {#if others.length}
       <span class="people" aria-label="{plural(others.length, 'other')} here: {others.map((p) => p.name).join(', ')}">
         {#each others.slice(0, 5) as p (p.client)}
@@ -937,6 +951,10 @@ const tabs = $derived(facts.sheet && (sheets.length > 1 || (editing && facts.she
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .step {
+    display: inline-flex;
+    flex: none;
   }
   .title strong {
     font: 600 15px var(--body);

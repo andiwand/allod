@@ -39,6 +39,46 @@
     },
     true,
   );
+  // A swipe across the page, on a phone: the app goes to the folder's next or previous file. Not
+  // where the page itself moves sideways (a wide sheet, a zoomed page, a table that scrolls).
+  var swipe = null;
+  function scrollsSideways(node) {
+    for (let el = node; el && el !== document.documentElement; el = el.parentElement) {
+      if (el.scrollWidth > el.clientWidth + 1) {
+        const overflow = getComputedStyle(el).overflowX;
+        if (overflow === "auto" || overflow === "scroll") return true;
+      }
+    }
+    var page = document.scrollingElement || document.documentElement;
+    return page.scrollWidth > window.innerWidth + 1;
+  }
+  document.addEventListener(
+    "touchstart",
+    (event) => {
+      var zoomed = window.visualViewport && window.visualViewport.scale > 1.01;
+      swipe =
+        event.touches.length === 1 && !zoomed && !scrollsSideways(event.target)
+          ? { x: event.touches[0].clientX, y: event.touches[0].clientY, at: Date.now() }
+          : null;
+    },
+    { passive: true },
+  );
+  document.addEventListener(
+    "touchend",
+    (event) => {
+      if (!swipe || event.changedTouches.length !== 1) return;
+      var dx = event.changedTouches[0].clientX - swipe.x;
+      var dy = event.changedTouches[0].clientY - swipe.y;
+      var quick = Date.now() - swipe.at < 800;
+      swipe = null;
+      if (quick && Math.abs(dx) > 70 && Math.abs(dx) > 2 * Math.abs(dy))
+        post({ type: "swipe", direction: dx < 0 ? "next" : "previous" });
+    },
+    { passive: true },
+  );
+  document.addEventListener("touchcancel", () => {
+    swipe = null;
+  });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !event.defaultPrevented) post({ type: "escape" });
     // Ctrl+P prints the document, as the app's button does; the browser's own print would take
