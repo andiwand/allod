@@ -166,7 +166,8 @@ conversation, and Photos shows it from there (below).
 ## Chats' pictures
 
 Photos shows the pictures and videos of its owner's chats in the Messages archive where the
-archive keeps them; nothing is copied, nothing written there.
+archive keeps them; nothing is copied, nothing written there. On a server, only the owner's first
+Photos library shows them, not the other folders an admin gave them.
 
 - **Paths** are `linked/<source>/<chat folder>/media/<file>`, the source being the archive
   (`messages-<id>` on the server). Their sidecars are in the library, in `linked/<source>/`,

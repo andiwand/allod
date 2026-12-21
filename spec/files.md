@@ -11,6 +11,9 @@ A user sees these places:
 - **My files:** their own folder, `users/<name>/files/` below the data folder. Every account has
   one; accounts from before Files get theirs when the server starts. It counts towards the
   user's quota, also what others with access add to it.
+- **Folders of their own:** an admin can give a user more folders as theirs (Add folder → Belongs
+  to), Files, Photos or any other app. They show with the user's own libraries, and count towards
+  their quota only when they are in the data folder (a disk of their own doesn't).
 - **Folders an admin gives them:** a Files library is a folder anywhere on the server (Admin →
   Libraries → Add folder, see below), shared with the people the admin adds, who can look
   ("can view") or change ("can add and delete"). It doesn't count towards anyone's quota.
@@ -40,7 +43,11 @@ inPlace?, clashes?, existing?}`:
   library there already rules it out (said in `notes`).
 - `existing`: a library that already is this one, `{id, name}`: it isn't added again.
 
-The admin picks the apps, a name and the people; the web app makes a library for each app
+With `owner=<user id>`, Photos' own data goes to `<data>/users/<name>/folders/<folder name>/photos`
+instead, and the libraries are made as that user's (`ownerId` on POST and PATCH
+`/api/admin/libraries`; null makes one shared).
+
+The admin picks the apps, a name, whose it is and the people; the web app makes a library for each app
 (Photos first) and gives each the same people. Admin → Libraries shows shared libraries by the
 folder they are in, people set for all of them at once.
 

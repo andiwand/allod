@@ -152,10 +152,10 @@ it("refuses what isn't a folder", async () => {
 
 it("keeps a shared Photos library's own data apart, by the folder's name", () => {
   const taken = new Set(["/data/shared/family/photos"]);
-  expect(spareFolder("/data", "/mnt/family", (p) => taken.has(p))).toBe(
+  expect(spareFolder("/data/shared", "/mnt/family", (p) => taken.has(p))).toBe(
     "/data/shared/family-2/photos",
   );
-  expect(spareFolder("/data", "/mnt/a:b", () => false)).toBe("/data/shared/a_b/photos");
+  expect(spareFolder("/data/shared", "/mnt/a:b", () => false)).toBe("/data/shared/a_b/photos");
 });
 
 it("tells an empty library from one with something in it", async () => {

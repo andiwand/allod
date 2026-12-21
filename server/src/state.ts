@@ -606,6 +606,8 @@ export class State {
   createLibrary(input: { app: App; name: string; path: string; ownerId?: number | null }): Library {
     if (!APPS.includes(input.app)) throw new StateError(`app: ${APPS.join(" or ")}`);
     if (!input.name.trim()) throw new StateError("name is missing");
+    if (input.ownerId != null && !this.userById(input.ownerId))
+      throw new StateError("no such user");
     const path = this.stored(input.path);
     const clash = this.db.prepare("SELECT id FROM libraries WHERE path = ?").get(path);
     if (clash) throw new StateError("another library already uses this folder");
@@ -617,8 +619,13 @@ export class State {
     return this.libraryById(Number(result.lastInsertRowid)) as Library;
   }
 
-  updateLibrary(id: number, patch: { name?: string; path?: string }): Library {
+  updateLibrary(
+    id: number,
+    patch: { name?: string; path?: string; ownerId?: number | null },
+  ): Library {
     if (!this.libraryById(id)) throw new StateError("no such library");
+    if (patch.ownerId != null && !this.userById(patch.ownerId))
+      throw new StateError("no such user");
     if (patch.name !== undefined) {
       this.db.prepare("UPDATE libraries SET name = ? WHERE id = ?").run(patch.name.trim(), id);
     }
@@ -629,6 +636,14 @@ export class State {
         .get(path, id);
       if (clash) throw new StateError("another library already uses this folder");
       this.db.prepare("UPDATE libraries SET path = ? WHERE id = ?").run(path, id);
+    }
+    if (patch.ownerId !== undefined) {
+      this.db.prepare("UPDATE libraries SET owner_id = ? WHERE id = ?").run(patch.ownerId, id);
+      // The owner has it anyway: not also as a member.
+      if (patch.ownerId !== null)
+        this.db
+          .prepare("DELETE FROM library_members WHERE library_id = ? AND user_id = ?")
+          .run(id, patch.ownerId);
     }
     return this.libraryById(id) as Library;
   }

@@ -1952,11 +1952,19 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   router.get("/api/admin/survey", async (req) => {
     adminOf(req);
     const root = folder(req.query.get("path"));
+    // A folder for one user keeps Photos' own data with theirs, a shared one apart.
+    const owner = req.query.get("owner")
+      ? ctx.state.userById(Number(req.query.get("owner")))
+      : undefined;
     const libraries = ctx.state.libraries();
     const known = await Promise.all(
       libraries.map(async (l) => ({ ...l, inPlace: (await ctx.inPlaceOf(l))?.folder })),
     );
-    const spare = spareFolder(ctx.dataDir, root, (p) => libraries.some((l) => l.path === p));
+    const spare = spareFolder(
+      owner ? join(ctx.dataDir, "users", owner.username, "folders") : join(ctx.dataDir, "shared"),
+      root,
+      (p) => libraries.some((l) => l.path === p),
+    );
     try {
       return await survey(root, known, spare);
     } catch {
@@ -1964,17 +1972,32 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     }
   });
 
+  /** Whose a library is: a user's id, or null for a shared one. */
+  const ownerOption = (value: unknown): number | null | undefined => {
+    if (value === undefined) return undefined;
+    if (value === null) return null;
+    const id = Number(value);
+    if (!Number.isSafeInteger(id) || !ctx.state.userById(id))
+      throw new HttpError(400, "no such user");
+    return id;
+  };
+
   router.post("/api/admin/libraries", async (req) => {
     adminOf(req);
-    const body = await readJson<{ app?: App; name?: string; path?: string; inPlace?: unknown }>(
-      req,
-    );
+    const body = await readJson<{
+      app?: App;
+      name?: string;
+      path?: string;
+      inPlace?: unknown;
+      ownerId?: number | null;
+    }>(req);
     const path = folder(body.path);
     const inPlace = body.inPlace === undefined ? undefined : inPlaceOption(body.inPlace);
     const library = ctx.state.createLibrary({
       app: body.app as App,
       name: String(body.name ?? ""),
       path,
+      ownerId: ownerOption(body.ownerId) ?? null,
     });
     await mkdir(path, { recursive: true });
     if (inPlace) {
@@ -1990,14 +2013,27 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   router.patch("/api/admin/libraries/:id", async (req) => {
     adminOf(req);
-    const body = await readJson<{ name?: string; path?: string; inPlace?: unknown }>(req);
-    const patch: { name?: string; path?: string } = {};
+    const body = await readJson<{
+      name?: string;
+      path?: string;
+      inPlace?: unknown;
+      ownerId?: number | null;
+    }>(req);
+    const patch: { name?: string; path?: string; ownerId?: number | null } = {};
     if (body.name !== undefined) patch.name = String(body.name);
+    const owner = ownerOption(body.ownerId);
+    if (owner !== undefined) patch.ownerId = owner;
     if (body.path !== undefined) {
       patch.path = folder(body.path);
       await mkdir(patch.path, { recursive: true });
     }
+    const before = ctx.state.libraryById(libraryId(req));
     const library = ctx.state.updateLibrary(libraryId(req), patch);
+    if (before && before.ownerId !== library.ownerId) {
+      // Another quota, and (in Photos) another owner's chats.
+      ctx.usage.invalidate();
+      if (library.app === "photos") await ctx.membersChanged(library);
+    }
     if (body.inPlace !== undefined)
       await ctx.setInPlace(adminOf(req), library.id, inPlaceOption(body.inPlace));
     return { library, inPlace: await ctx.inPlaceOf(library) };

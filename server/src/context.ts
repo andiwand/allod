@@ -626,6 +626,8 @@ export class Context {
    */
   linkedRoots(lib: Library): Record<string, string> {
     if (lib.ownerId === null || this.state.members(lib.id).length > 0) return {};
+    // Only in their first Photos library, not in every other folder they have.
+    if (lib.id !== this.firstPhotos(lib.ownerId)?.id) return {};
     return Object.fromEntries(
       this.state
         .libraries()
@@ -657,12 +659,19 @@ export class Context {
     this.queueJob("link-chats", lib.ownerId, lib.id);
   }
 
-  /** After chats changed: the owner's Photos libraries show their pictures again. */
+  /** After chats changed: the owner's Photos library shows their pictures again. */
   queueLinkChats(messages: Library): void {
     if (messages.ownerId === null) return;
-    for (const lib of this.state.libraries())
-      if (lib.app === "photos" && lib.ownerId === messages.ownerId)
-        this.queueJob("link-chats", messages.ownerId, lib.id);
+    const lib = this.firstPhotos(messages.ownerId);
+    if (lib) this.queueJob("link-chats", messages.ownerId, lib.id);
+  }
+
+  /** A user's first Photos library of their own: the one their chats' pictures show in. */
+  private firstPhotos(ownerId: number): Library | undefined {
+    return this.state
+      .libraries()
+      .filter((l) => l.app === "photos" && l.ownerId === ownerId)
+      .sort((a, b) => a.id - b.id)[0];
   }
 
   async messageLibrary(lib: Library): Promise<MessageLibrary> {
@@ -824,11 +833,14 @@ export class Context {
     return queued;
   }
 
-  /** Bytes a user uses: their own libraries and their uploads. */
+  /**
+   * Bytes a user uses: their own libraries in the data folder, and their uploads. A folder an
+   * admin gives them from elsewhere (a disk of their own) doesn't count.
+   */
   async usedBytes(user: User, opts: { stale?: boolean } = {}): Promise<number> {
     const folders = this.state
       .libraries()
-      .filter((l) => l.ownerId === user.id)
+      .filter((l) => l.ownerId === user.id && within(this.dataDir, l.path))
       .map((l) => l.path);
     folders.push(this.uploadDir(user));
     const key = `user:${user.id}`;

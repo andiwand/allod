@@ -18,6 +18,11 @@
   place, and Notes, Mail, Messages, Calendar and Contacts folders it finds (Allod's own layout,
   as in another server's `users/<name>`). Pick the apps and the people, and it is added in one
   go. "One library" still makes a single, empty one.
+- **More folders per user.** A folder can belong to one user (Add folder → Belongs to, or "Folder
+  for …" in their row): several Photos or Files folders each, shown with their own, without
+  sharing. A shared folder can be given to someone, and back. Folders outside the data folder,
+  such as a disk of their own, no longer count towards the owner's quota; chats' pictures show
+  only in their first Photos library.
 
 ## 0.24.0 — 2026-12-21
 

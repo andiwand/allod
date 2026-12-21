@@ -22,13 +22,22 @@ let creating = $state(false);
 let editing: Lib | null = $state(null);
 let removing: Lib | null = $state(null);
 let form = $state({
+  /** Whose it is: a user's id, or "" for shared. */
+  ownerId: "",
   app: "photos" as "photos" | "messages" | "files" | "mail" | "notes" | "calendar" | "contacts",
   name: "",
   path: "",
   folder: "",
   write: false,
 });
-const blank = () => ({ app: "photos" as const, name: "", path: "", folder: "", write: false });
+const blank = () => ({
+  ownerId: "",
+  app: "photos" as const,
+  name: "",
+  path: "",
+  folder: "",
+  write: false,
+});
 /** What to send about a folder read in place: set it, end it, or leave it. */
 const inPlaceOf = (was: Lib["inPlace"] | undefined) =>
   form.app !== "photos"
@@ -98,6 +107,15 @@ const homes = $derived(
     .filter((h) => h.libs.length),
 );
 const shared = $derived(libs.filter((l) => l.ownerId === null));
+/** Libraries by the folder they show: one line for a disk with Files and Photos on it. */
+const places = (list: Lib[]) => {
+  const by = new Map<string, Lib[]>();
+  for (const l of list) {
+    const where = l.inPlace?.folder ?? l.path;
+    by.set(where, [...(by.get(where) ?? []), l]);
+  }
+  return [...by];
+};
 const isIn = (p: string, root: string) =>
   p === root || p.startsWith(root.endsWith("/") ? root : `${root}/`);
 
@@ -169,13 +187,14 @@ interface Survey {
 
 /** Adding a folder: where it is, what is in it, which apps show it, and to whom. */
 let adding = $state(false);
-let place = $state({ path: "", name: "", looking: false, busy: false });
+let place = $state({ path: "", name: "", owner: "", looking: false, busy: false });
 let found = $state<Survey | null>(null);
 let chosen: boolean[] = $state([]);
 let people: { userId: number; role: "read" | "write" }[] = $state([]);
 
-function openAdd(path = "") {
-  place = { path, name: "", looking: false, busy: false };
+function openAdd(path = "", owner = "") {
+  place = { path, name: "", owner, looking: false, busy: false };
+  viewing = null;
   found = null;
   chosen = [];
   people = [];
@@ -190,7 +209,9 @@ async function look() {
   formError = "";
   place.looking = true;
   try {
-    const s = await get<Survey>(`/api/admin/survey?path=${encodeURIComponent(place.path.trim())}`);
+    const s = await get<Survey>(
+      `/api/admin/survey?path=${encodeURIComponent(place.path.trim())}${place.owner ? `&owner=${place.owner}` : ""}`,
+    );
     found = s;
     // Photos reading the whole folder, or the libraries inside it: Photos, unless there is more
     // than a Notes folder in there (a former server's layout, say).
@@ -235,6 +256,7 @@ async function addFolder() {
         name: place.name.trim() || found.name,
         path: a.path,
         ...(a.inPlace ? { inPlace: { folder: a.inPlace, write: false } } : {}),
+        ownerId: place.owner ? Number(place.owner) : null,
       });
       for (const p of people)
         await put(`/api/admin/libraries/${library.id}/members`, { userId: p.userId, role: p.role });
@@ -250,6 +272,21 @@ async function addFolder() {
   }
 }
 const picked = $derived(found ? found.apps.filter((a, i) => chosen[i] && !a.existing).length : 0);
+
+/** Gives a shared folder's libraries to one user as their own (they then show with theirs). */
+async function moveFolder(f: Folder, owner: string) {
+  if (!owner) return;
+  formError = "";
+  try {
+    for (const l of f.libs) await patch(`/api/admin/libraries/${l.id}`, { ownerId: Number(owner) });
+    opened = null;
+    await load();
+    onChange();
+  } catch (e) {
+    formError = (e as Error).message;
+    await load();
+  }
+}
 
 /** Gives someone the same access to every library of a folder; null takes it away. */
 async function setFolderMember(f: Folder, userId: number, role: "read" | "write" | null) {
@@ -269,6 +306,7 @@ const viewed = $derived(homes.find((h) => h.user.id === viewing));
 
 function openLib(l: Lib) {
   form = {
+    ownerId: l.ownerId === null ? "" : String(l.ownerId),
     app: l.app,
     name: l.name,
     path: l.path,
@@ -302,9 +340,11 @@ async function save() {
   if (!editing) return;
   formError = "";
   try {
+    const ownerId = form.ownerId ? Number(form.ownerId) : null;
     await patch(`/api/admin/libraries/${editing.id}`, {
       name: form.name,
       path: form.path,
+      ...(ownerId !== editing.ownerId ? { ownerId } : {}),
       ...inPlaceOf(editing.inPlace),
     });
     await load();
@@ -370,6 +410,17 @@ async function remove() {
 </div>
 {#if error}<p class="error-box">{error}</p>{/if}
 
+{#snippet owners(value: string, set: (v: string) => void)}
+  <label class="field">
+    <span>Belongs to</span>
+    <select class="select" {value} onchange={(e) => set(e.currentTarget.value)}>
+      <option value="">Nobody: shared with the people added</option>
+      {#each users as u (u.id)}<option value={String(u.id)}>{u.displayName}, as their own</option>{/each}
+    </select>
+    <small>{value ? "Shown with their own libraries, also when shared with others. On their quota only if it is in the data folder." : "Counts towards nobody's quota."}</small>
+  </label>
+{/snippet}
+
 {#snippet chips(list: Lib[])}
   {@const given = list.flatMap((l) => l.members.map((m) => ({ ...m, lib: l })))}
   {#if given.length}
@@ -397,9 +448,9 @@ async function remove() {
           <td>
             <div class="path">
             <code title={h.home}>{short(h.home)}</code>
-            {#each h.elsewhere as l (l.id)}
-              <small>{APP_NAMES[l.app]}: <code title={l.inPlace?.folder ?? l.path}>{short(l.inPlace?.folder ?? l.path)}</code>{l.inPlace ? " (read in place)" : ""}</small>
-            {/each}
+            {#each places(h.elsewhere) as [where, list] (where)}
+                <small><code title={where}>{short(where)}</code>: {list.map((l) => `${APP_NAMES[l.app]}${l.inPlace ? " (read in place)" : ""}`).join(", ")}</small>
+              {/each}
             </div>
           </td>
           <td>
@@ -456,6 +507,7 @@ async function remove() {
   <Dialog bind:open={() => true, (v) => !v && (opened = null)} title={f.name} width={560}>
     <p class="muted"><code>{f.root}</code></p>
     <div class="form">
+      {@render owners("", (v) => moveFolder(f, v))}
       <h3>People</h3>
       {#each f.people as p (p.userId)}
         <div class="member">
@@ -521,7 +573,10 @@ async function remove() {
         </li>
       {/each}
     </ul>
-    {#snippet actions()}<button class="btn" onclick={() => (viewing = null)}>Done</button>{/snippet}
+    {#snippet actions()}
+      <button class="btn ghost" onclick={() => openAdd("", String(h.user.id))}><Icon name="plus" size={16} /> Folder for {h.user.displayName}</button>
+      <button class="btn" onclick={() => (viewing = null)}>Done</button>
+    {/snippet}
   </Dialog>
 {/if}
 
@@ -537,6 +592,7 @@ async function remove() {
     </label>
     {#if found}
       <label class="field"><span>Name</span><input class="input" bind:value={place.name} /></label>
+      {@render owners(place.owner, (v) => { place.owner = v; people = people.filter((p) => String(p.userId) !== v); look(); })}
       <div class="field">
         <span>Show it in</span>
         <ul class="libs found">
@@ -560,7 +616,7 @@ async function remove() {
         {#if found.apps.some((a, i) => chosen[i] && a.inPlace)}<small>Photos shows the pictures as they are and changes nothing in the folder; allow it to delete there under Edit.</small>{/if}
       </div>
       <div class="field">
-        <span>People</span>
+        <span>{place.owner ? "Also for" : "People"}</span>
         {#each people as p, i (p.userId)}
           <div class="member">
             <span>{userName(p.userId)}</span>
@@ -571,7 +627,7 @@ async function remove() {
         <div class="member">
           <select class="select" bind:value={addUser} aria-label="User">
             <option value="">Add someone…</option>
-            {#each users.filter((u) => !people.some((p) => p.userId === u.id)) as u (u.id)}<option value={String(u.id)}>{u.displayName}</option>{/each}
+            {#each users.filter((u) => String(u.id) !== place.owner && !people.some((p) => p.userId === u.id)) as u (u.id)}<option value={String(u.id)}>{u.displayName}</option>{/each}
           </select>
           <select class="select" bind:value={addRole} aria-label="What they can do"><option value="read">can view</option><option value="write">can change</option></select>
           <button class="btn small" type="button" disabled={!addUser} onclick={() => { people = [...people, { userId: Number(addUser), role: addRole }]; addUser = ""; }}>Add</button>
@@ -619,6 +675,7 @@ async function remove() {
     <form class="form" onsubmit={(e) => { e.preventDefault(); save(); }}>
       <label class="field"><span>Name</span><input class="input" bind:value={form.name} /></label>
       <label class="field"><span>Folder on the server</span><input class="input" bind:value={form.path} /><small>Moving the folder is up to you; this only tells Allod where it is.</small></label>
+      {@render owners(form.ownerId, (v) => (form.ownerId = v))}
       {#if lib.app === "photos"}{@render inPlaceFields()}{/if}
       <button class="btn ghost small" type="submit">Save</button>
     </form>

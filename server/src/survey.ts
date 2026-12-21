@@ -268,15 +268,14 @@ export async function filledOf(path: string, now = Date.now()): Promise<boolean>
   return filled;
 }
 
-/** Where Allod keeps a shared Photos library's own data: <data>/shared/<name>/photos. */
-export function spareFolder(
-  dataDir: string,
-  root: string,
-  taken: (path: string) => boolean,
-): string {
+/**
+ * Where Allod keeps the own data of a Photos library reading a folder in place: `<base>/<the
+ * folder's name>/photos` (base: <data>/shared, or <data>/users/<name>/folders for one user's).
+ */
+export function spareFolder(base: string, root: string, taken: (path: string) => boolean): string {
   const safe = (basename(root) || "folder").replace(/[^\p{L}\p{N}._ -]+/gu, "_").slice(0, 60);
   for (let i = 1; ; i++) {
-    const path = join(dataDir, "shared", i === 1 ? safe : `${safe}-${i}`, "photos");
+    const path = join(base, i === 1 ? safe : `${safe}-${i}`, "photos");
     if (!taken(path)) return path;
   }
 }
