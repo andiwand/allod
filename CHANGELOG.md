@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.25.0 — 2026-12-21
+
 - **A text file in Allod's type.** The viewer shows it in IBM Plex Mono on Allod's paper colours
   (light and dark) instead of the browser's mono on white, and the file's name in the app's sans.
 - **Photos: a library Allod lays out, or a folder you have.** Admin → One library → Photos asks
