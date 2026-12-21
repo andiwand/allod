@@ -16,6 +16,7 @@ export interface Summary {
   kept: number;
   bytes: number;
   cancelled: boolean;
+  folder: string | null;
   failed: [string, string][];
 }
 

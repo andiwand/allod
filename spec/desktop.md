@@ -1,6 +1,6 @@
 # Phone backup
 
-Draft, 2026-12-21. The Android tasks are started (to a folder, through an adb server); the rest is planned. A desktop app (Tauri 2, in `desktop/`) that
+Draft, 2026-12-21. The Android tasks work (to a folder); the server as a target and the iPhone are planned. A desktop app (Tauri 2, in `desktop/`) that
 gets what Allod can't fetch by itself off a phone: photos, the messengers' backups, a whole
 iPhone. Nothing is installed on the phone. The app only lists, compares and copies; Allod's
 sources (see [`sources.md`](sources.md)) read the copies and do the merging.
@@ -122,16 +122,18 @@ its own, asked for each time.
 
 ## Talking to the phone
 
-- **Android:** the adb protocol, over USB or wireless debugging. For now through an adb server on
-  the computer (Android Studio's, or one started from the Android SDK). Files are listed with the
+- **Android:** the adb protocol, straight over USB (libusb, in the app: nothing else to install),
+  or through an adb server when one runs (Android Studio's), as that server then holds the
+  phones. Wireless debugging only through such a server for now. Files are listed with the
   shell's `stat`, as the sync protocol's listing gives sizes of only 32 bits.
+- **The key** this computer signs in with (what "Always allow" remembers): the Android SDK's
+  (`~/.android/adbkey`) when there is one, so phones that allowed it don't ask again; else the
+  app's own, made once in its data folder.
 - **iPhone:** libimobiledevice, over USB.
 
 ## Open
 
-- **adb:** a Rust client in the app (`adb_client`, MIT: no binary to ship, open source; needs
-  the WinUSB driver on Windows; wireless pairing to check) or Google's `adb` shipped beside it
-  (proven; Google's SDK licence; clashes with an `adb` server already running).
+- **Wireless debugging** without an adb server: pairing (a code or QR) and the TLS connection.
 - **Checking a key** while the backup is still at hand ("this key opens it"), without storing
   it.
 - **SMS and calls on Android:** `content query` over adb (`content://sms`,

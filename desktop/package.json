@@ -16,6 +16,7 @@
     "@allod/web-ui": "workspace:*",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-opener": "^2.5.0",
     "svelte": "^5.40.0"
   },
   "devDependencies": {

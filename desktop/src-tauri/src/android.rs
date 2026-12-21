@@ -1,17 +1,19 @@
-//! An Android phone over the adb protocol. For now through an adb server on this computer: the
-//! one Android Studio runs, or one started from the Android SDK. Only commands that list, read
-//! and open an app are run: the phone is never written to (see "The phone is only read" in
+//! An Android phone over the adb protocol: straight over USB, or through an adb server when one
+//! is running (Android Studio's), as that server then holds the phones. Only commands that list,
+//! read and open an app are run: the phone is never written to (see "The phone is only read" in
 //! spec/desktop.md).
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::net::{Ipv4Addr, SocketAddrV4};
-use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::Duration;
 
-use adb_client::ADBDeviceExt;
 use adb_client::server::{ADBServer, DeviceState};
 use adb_client::server_device::ADBServerDevice;
+use adb_client::usb::{ADBUSBDevice, find_all_connected_adb_devices};
+use adb_client::{ADBDeviceExt, RustADBError};
 use serde::Serialize;
 
 use crate::plan::RemoteFile;
@@ -25,42 +27,148 @@ pub const STORAGE: &str = "/sdcard";
 #[serde(rename_all = "camelCase")]
 pub struct Phone {
     pub id: String,
-    /// `ready`, `unauthorized` (waiting for "Allow USB debugging"), `noperm` or `offline`.
+    /// `ready`; `unauthorized` (waiting for "Allow USB debugging"); `busy` (another program
+    /// holds it); `noperm` (the system doesn't let this app use it); `offline`.
     pub state: &'static str,
     /// The model ("Pixel 9 Pro"), once the phone is ready.
     pub model: Option<String>,
 }
 
+type Device = Arc<dyn ADBDeviceExt + Send + Sync>;
+
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// The `adb` of an Android SDK on this computer, to start a server with when none runs.
-fn find_adb() -> Option<String> {
-    let exe = if cfg!(windows) { "adb.exe" } else { "adb" };
-    let mut roots: Vec<PathBuf> = ["ANDROID_HOME", "ANDROID_SDK_ROOT"]
-        .iter()
-        .filter_map(|v| std::env::var_os(v).map(PathBuf::from))
-        .collect();
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-        let home = PathBuf::from(home);
-        roots.push(home.join("Library/Android/sdk"));
-        roots.push(home.join("Android/Sdk"));
-        roots.push(home.join("AppData/Local/Android/Sdk"));
+// --- The key ---------------------------------------------------------------------------------
+
+static KEY_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Where the app keeps its own key (its data folder); set once at start.
+pub fn set_key_dir(dir: PathBuf) {
+    let _ = KEY_DIR.set(dir);
+}
+
+/// The key this computer signs in to phones with: the Android SDK's when there is one (phones
+/// that allowed it don't ask again), else the app's own, made once and kept, so "Always allow"
+/// holds.
+fn key_path() -> Result<PathBuf, String> {
+    if let Some(home) = std::env::home_dir() {
+        let sdk = home.join(".android").join("adbkey");
+        if sdk.is_file() {
+            return Ok(sdk);
+        }
     }
-    roots
-        .into_iter()
-        .map(|r| r.join("platform-tools").join(exe))
-        .find(|p| p.is_file())
-        .map(|p| p.to_string_lossy().into_owned())
+    let dir = KEY_DIR.get().ok_or("no folder for the key")?;
+    let own = dir.join("adbkey");
+    if !own.is_file() {
+        make_key(&own)?;
+    }
+    Ok(own)
 }
 
-fn server() -> ADBServer {
-    ADBServer::new_from_path(SERVER, find_adb())
+fn make_key(path: &Path) -> Result<(), String> {
+    use rsa::pkcs8::{EncodePrivateKey, LineEnding};
+    let key = rsa::PrivateKey::new(&mut rand::rngs::SysRng, 2048).map_err(err)?;
+    let pem = key.to_pkcs8_pem(LineEnding::LF).map_err(err)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(err)?;
+    }
+    let tmp = path.with_extension("part");
+    std::fs::write(&tmp, pem.as_bytes()).map_err(err)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(err)?;
+    }
+    std::fs::rename(&tmp, path).map_err(err)
 }
 
-fn device(id: &str) -> ADBServerDevice {
-    ADBServerDevice::new(id.to_string(), Some(SERVER))
+// --- Phones over USB -------------------------------------------------------------------------
+
+enum Usb {
+    /// Signing in: the phone may be asking "Allow USB debugging?".
+    Connecting,
+    Ready(Arc<ADBUSBDevice>),
+    /// Couldn't sign in; tried again on the next look.
+    Failed(&'static str),
+}
+
+static USB: LazyLock<Mutex<HashMap<String, Usb>>> = LazyLock::new(Mutex::default);
+
+fn usb_id(vendor: u16, product: u16) -> String {
+    format!("usb-{vendor:04x}-{product:04x}")
+}
+
+fn usb_state(e: &RustADBError) -> &'static str {
+    match e {
+        RustADBError::DeviceBusy => "busy",
+        RustADBError::UsbError(rusb::Error::Access) => "noperm",
+        _ => "unauthorized",
+    }
+}
+
+/// Signs in to a phone in the background: it may wait for the user to allow this computer.
+fn connect_usb(id: String, vendor: u16, product: u16) {
+    std::thread::spawn(move || {
+        let entry = match key_path() {
+            Err(_) => Usb::Failed("unauthorized"),
+            Ok(key) => match ADBUSBDevice::new_with_custom_private_key(vendor, product, key) {
+                Ok(device) => Usb::Ready(Arc::new(device)),
+                Err(e) => Usb::Failed(usb_state(&e)),
+            },
+        };
+        if let Ok(mut usb) = USB.lock() {
+            usb.insert(id, entry);
+        }
+    });
+}
+
+fn usb_phones() -> Result<Vec<Phone>, String> {
+    let found = find_all_connected_adb_devices().map_err(err)?;
+    let mut usb = USB.lock().map_err(err)?;
+    let ids: Vec<String> = found
+        .iter()
+        .map(|d| usb_id(d.vendor_id, d.product_id))
+        .collect();
+    // Unplugged: forgotten, so a phone plugged in again signs in again.
+    usb.retain(|id, _| ids.contains(id));
+    let mut out = Vec::new();
+    for (info, id) in found.iter().zip(ids) {
+        let state = match usb.get(&id) {
+            Some(Usb::Ready(_)) => "ready",
+            Some(Usb::Connecting) => "unauthorized",
+            Some(Usb::Failed(state)) => {
+                let state = *state;
+                usb.insert(id.clone(), Usb::Connecting);
+                connect_usb(id.clone(), info.vendor_id, info.product_id);
+                state
+            }
+            None => {
+                usb.insert(id.clone(), Usb::Connecting);
+                connect_usb(id.clone(), info.vendor_id, info.product_id);
+                "unauthorized"
+            }
+        };
+        out.push(Phone {
+            id,
+            state,
+            model: None,
+        });
+    }
+    drop(usb);
+    for phone in &mut out {
+        if phone.state == "ready" {
+            phone.model = model(&phone.id);
+        }
+    }
+    Ok(out)
+}
+
+// --- Phones through an adb server ------------------------------------------------------------
+
+fn server_running() -> bool {
+    TcpStream::connect_timeout(&SocketAddr::V4(SERVER), Duration::from_millis(150)).is_ok()
 }
 
 fn state_name(state: &DeviceState) -> &'static str {
@@ -72,6 +180,53 @@ fn state_name(state: &DeviceState) -> &'static str {
     }
 }
 
+fn server_phones() -> Result<Vec<Phone>, String> {
+    let list = ADBServer::new(SERVER).devices().map_err(err)?;
+    Ok(list
+        .into_iter()
+        .map(|d| {
+            let state = state_name(&d.state);
+            let model = (state == "ready").then(|| model(&d.identifier)).flatten();
+            Phone {
+                id: d.identifier,
+                state,
+                model,
+            }
+        })
+        .collect())
+}
+
+// --- Both ------------------------------------------------------------------------------------
+
+fn device(id: &str) -> Result<Device, String> {
+    if id.starts_with("usb-") {
+        match USB.lock().map_err(err)?.get(id) {
+            Some(Usb::Ready(d)) => Ok(d.clone()),
+            _ => Err("the phone isn't connected".into()),
+        }
+    } else {
+        Ok(Arc::new(ADBServerDevice::new(id.to_string(), Some(SERVER))))
+    }
+}
+
+/// A phone that stopped answering over USB is forgotten, and signed in to again.
+fn forget(id: &str) {
+    if id.starts_with("usb-")
+        && let Ok(mut usb) = USB.lock()
+    {
+        usb.remove(id);
+    }
+}
+
+/// The phones connected: through the adb server if one runs, else straight over USB.
+pub fn phones() -> Result<Vec<Phone>, String> {
+    if server_running() {
+        server_phones()
+    } else {
+        usb_phones()
+    }
+}
+
 /// A path as one argument to the phone's shell.
 pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
@@ -80,9 +235,11 @@ pub fn quote(s: &str) -> String {
 /// Runs a command in the phone's shell; its output.
 fn shell(id: &str, command: &str) -> Result<String, String> {
     let mut out = Vec::new();
-    device(id)
-        .shell_command(command, Some(&mut out), None)
-        .map_err(err)?;
+    let result = device(id)?.shell_command(command, Some(&mut out), None);
+    if let Err(e) = result {
+        forget(id);
+        return Err(err(e));
+    }
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
@@ -102,23 +259,6 @@ fn model(id: &str) -> Option<String> {
     }
     MODELS.lock().ok()?.insert(id.to_string(), m.clone());
     Some(m)
-}
-
-/// The phones the adb server sees.
-pub fn phones() -> Result<Vec<Phone>, String> {
-    let list = server().devices().map_err(err)?;
-    Ok(list
-        .into_iter()
-        .map(|d| {
-            let state = state_name(&d.state);
-            let model = (state == "ready").then(|| model(&d.identifier)).flatten();
-            Phone {
-                id: d.identifier,
-                state,
-                model,
-            }
-        })
-        .collect())
 }
 
 /// Size and time of a file or folder on the phone; None if it isn't there.
@@ -195,7 +335,7 @@ pub fn open_app(id: &str, package: &str) -> Result<(), String> {
 
 /// Copies a file from the phone into `out`.
 pub fn pull(id: &str, path: &str, out: &mut dyn Write) -> Result<(), String> {
-    device(id).pull(path, out).map_err(err)
+    device(id)?.pull(path, out).map_err(err)
 }
 
 #[cfg(test)]
@@ -204,6 +344,40 @@ mod tests {
 
     /// Against an emulator with test files on it (see "Development" in AGENTS.md):
     /// `ALLOD_TEST_PHONE=emulator-5554 cargo test -- --ignored`. Never a real phone.
+    /// Signs in with a key of its own over the protocol a phone on USB speaks (an emulator takes
+    /// it on TCP: its port + 1, `ALLOD_TEST_ADB_PORT`).
+    #[test]
+    #[ignore = "needs an emulator"]
+    fn signs_in_with_its_own_key() {
+        let port: u16 = std::env::var("ALLOD_TEST_ADB_PORT")
+            .expect("ALLOD_TEST_ADB_PORT")
+            .parse()
+            .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let key = tmp.path().join("adbkey");
+        make_key(&key).unwrap();
+        assert!(
+            std::fs::read_to_string(&key)
+                .unwrap()
+                .starts_with("-----BEGIN PRIVATE KEY-----")
+        );
+        let device = adb_client::tcp::ADBTcpDevice::new_with_custom_private_key(
+            SocketAddr::from(([127, 0, 0, 1], port)),
+            &key,
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        device
+            .shell_command("getprop ro.product.model", Some(&mut out), None)
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&out).trim().is_empty());
+        let mut photo = Vec::new();
+        device
+            .pull("/sdcard/DCIM/Camera/my photo.jpg", &mut photo)
+            .unwrap();
+        assert_eq!(photo, b"hi\n");
+    }
+
     #[test]
     #[ignore = "needs an emulator"]
     fn reads_an_emulator() {

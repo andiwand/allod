@@ -73,9 +73,10 @@ formats in the specs.
    fresh backup made). Done again, it copies only what is new. It syncs to a folder (a plain
    copy of the phone, readable without Allod, which Allod can read in place) or straight to the
    server. Allod's sources do the decrypting and merging, so the app only lists, compares and
-   copies; it never stores a key. Started: the Android tasks (photos, WhatsApp, Signal, voice
-   memos and documents) to a folder, through an adb server.
-   - **Android** over `adb` (USB debugging or wireless debugging): WhatsApp's end-to-end
+   copies; it never stores a key. Built: the Android tasks (photos, WhatsApp, Signal, voice memos
+   and documents) to a folder, over USB; released as `desktop-vX.Y.Z`.
+   - **Android** over the adb protocol (a Rust client in the app, straight over USB; wireless
+     debugging through Google's `adb` for now): WhatsApp's end-to-end
      encrypted backup (with its 64-digit key) and `Media/`, Signal's on-device backup, the
      camera roll and screenshots, voice memos, downloads and documents. Not reachable without
      root: apps' own data (hence the messengers' backups).
@@ -84,8 +85,8 @@ formats in the specs.
      one needs its password.
    - **Later:** the server does the same with the phone plugged into it or over Wi-Fi.
    - **Open:** SMS and call history on Android (`content query` over adb, to try; else a helper
-     installed, run and removed in one go, or left out); a Rust adb client in the app or
-     Google's `adb` beside it.
+     installed, run and removed in one go, or left out); wireless debugging without Google's
+     `adb` (pairing, TLS).
    - **And back:** media deleted from the phone put back from Allod; a history (exports and
      backups merged) written as a backup the messenger restores (WhatsApp's, Signal's), on a
      new phone or the same one. Also trimmed: only a time span (the last two years, or from a

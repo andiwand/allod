@@ -17,11 +17,16 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# The adb protocol. For now through an adb server (Android Studio's, or one started from the
-# SDK); a phone reached directly over USB is next (see "Open" in spec/desktop.md).
-adb_client = { version = "4", default-features = false }
+# The adb protocol: straight over USB (libusb, built in), or through an adb server already
+# running (Android Studio's), which then holds the phone.
+adb_client = { version = "4", default-features = false, features = ["usb"] }
+# The key this computer signs in to phones with, made once (adb_client makes a new one each time).
+rsa = { version = "0.10", features = ["encoding", "getrandom"] }
+rand = { version = "0.10", features = ["thread_rng"] }
+rusb = "0.9"
 
 [dev-dependencies]
 tempfile = "3"

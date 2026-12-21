@@ -1,5 +1,6 @@
 <script lang="ts">
 import { open } from "@tauri-apps/plugin-dialog";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { onDestroy } from "svelte";
 import * as api from "./api.ts";
 import { bytes, when } from "./format.ts";
@@ -25,6 +26,14 @@ let {
   $props();
 
 const TARGET_KEY = "target";
+
+/** What to do when the phone is there but can't be used. */
+const trouble: Partial<Record<PhoneInfo["state"], string>> = {
+  busy: "Another program holds the phone (another adb, or a phone tool). Close it, then unplug the phone and plug it in again.",
+  noperm:
+    "This computer doesn't let the app use the phone's USB connection. On Linux: add the udev rules for Android phones (the package android-sdk-platform-tools-common, or android-udev), then plug the phone in again.",
+  offline: "The phone doesn't answer. Unplug it, unlock it and plug it in again.",
+};
 let done = $state(new Set<string>());
 const vars: Record<string, string> = {};
 let target = $state<string | undefined>(localStorage.getItem(TARGET_KEY) ?? undefined);
@@ -153,11 +162,8 @@ async function start() {
             {#each s.text as p}
               <p>{p}</p>
             {/each}
-            {#if s.id === "allow" && phone?.state === "noperm"}
-              <p class="note bad">
-                <Glyph name="alert" size={16} />
-                This computer may not use the phone's USB connection (on Linux: udev rules).
-              </p>
+            {#if (s.check.kind === "phone-seen" || s.check.kind === "phone-ready") && phone && trouble[phone.state]}
+              <p class="note bad"><Glyph name="alert" size={16} /> {trouble[phone.state]}</p>
             {/if}
             {#each hints as h}
               <p class="note bad"><Glyph name="alert" size={16} /> {h}</p>
@@ -190,7 +196,11 @@ async function start() {
                 <Glyph name="alert" size={16} />
                 <span>
                   {summary.cancelled ? "Stopped. " : ""}
-                  {#each summary.failed as [path, why]}{path}: {why}<br />{/each}
+                  {#if summary.failed.length > 0}
+                    {summary.failed.length} files couldn't be copied (the phone unplugged?). Start again
+                    for the rest.<br />
+                    {#each summary.failed.slice(0, 3) as [path, why]}{path}: {why}<br />{/each}
+                  {/if}
                 </span>
               </p>
             {/if}
@@ -252,6 +262,14 @@ async function start() {
       {#each guide.after as p}
         <p>{p}</p>
       {/each}
+      {#if summary?.folder}
+        <div class="actions">
+          <button class="btn" onclick={() => summary?.folder && revealItemInDir(summary.folder)}>
+            <Glyph name="folder" size={16} /> Show the copy
+          </button>
+          <button class="btn quiet" onclick={onclose}>Another task</button>
+        </div>
+      {/if}
       <p class="muted">When you are done with the phone, you can turn USB debugging off again.</p>
     </section>
   {/if}

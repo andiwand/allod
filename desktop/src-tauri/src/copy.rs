@@ -29,6 +29,8 @@ pub struct Summary {
     pub kept: usize,
     pub bytes: u64,
     pub cancelled: bool,
+    /// The phone's folder on this computer.
+    pub folder: Option<String>,
     /// Files that couldn't be copied, with why.
     pub failed: Vec<(String, String)>,
 }
@@ -36,6 +38,7 @@ pub struct Summary {
 /// Counts what goes through it, and reports it now and then.
 struct Counting<'a, W: Write> {
     inner: W,
+    cancel: &'a AtomicBool,
     progress: &'a mut Progress,
     report: &'a mut dyn FnMut(&Progress),
     since: u64,
@@ -43,6 +46,11 @@ struct Counting<'a, W: Write> {
 
 impl<W: Write> Write for Counting<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        // "Stop" ends a large file too, not only the next one.
+        if self.cancel.load(Ordering::Relaxed) {
+            // Not Interrupted: write_all tries that again.
+            return Err(io::Error::other("stopped"));
+        }
         let n = self.inner.write(buf)?;
         self.progress.bytes += n as u64;
         self.since += n as u64;
@@ -87,11 +95,15 @@ pub fn run(
         progress.current = Some(item.remote.path.clone());
         report(&progress);
         let before = progress.bytes;
-        match copy_one(item, pull, &mut progress, report) {
+        match copy_one(item, pull, cancel, &mut progress, report) {
             Ok(kept) => {
                 summary.copied += 1;
                 summary.kept += usize::from(kept);
                 summary.bytes += item.remote.size;
+            }
+            Err(_) if cancel.load(Ordering::Relaxed) => {
+                summary.cancelled = true;
+                break;
             }
             Err(e) => summary.failed.push((item.remote.path.clone(), e)),
         }
@@ -107,6 +119,7 @@ pub fn run(
 fn copy_one(
     item: &Item,
     pull: &dyn Fn(&str, &mut dyn Write) -> Result<(), String>,
+    cancel: &AtomicBool,
     progress: &mut Progress,
     report: &mut dyn FnMut(&Progress),
 ) -> Result<bool, String> {
@@ -117,6 +130,7 @@ fn copy_one(
         let file = File::create(&part).map_err(|e| e.to_string())?;
         let mut out = Counting {
             inner: BufWriter::new(file),
+            cancel,
             progress,
             report,
             since: 0,
@@ -196,6 +210,30 @@ mod tests {
             items.iter().map(|i| i.remote.clone()).collect(),
         );
         assert!(again.is_empty());
+    }
+
+    #[test]
+    fn stops_inside_a_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let items = plan(
+            tmp.path(),
+            "/sdcard",
+            vec![RemoteFile {
+                path: "/sdcard/big.mp4".into(),
+                size: 10,
+                mtime: 0,
+            }],
+        );
+        let cancel = AtomicBool::new(false);
+        let pull = |_: &str, out: &mut dyn Write| {
+            out.write_all(b"abc").map_err(|e| e.to_string())?;
+            cancel.store(true, Ordering::Relaxed);
+            out.write_all(b"defghij").map_err(|e| e.to_string())
+        };
+        let summary = run(&items, &pull, &cancel, &mut |_| {});
+        assert!(summary.cancelled);
+        assert!(summary.failed.is_empty());
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
     }
 
     #[test]

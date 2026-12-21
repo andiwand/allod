@@ -11,6 +11,7 @@ const connect: Step[] = [
     text: [
       "Once on this phone: Settings → About phone → tap Build number seven times. The phone now has Developer options.",
       "Then Settings → System → Developer options → USB debugging, turn it on, and plug the phone into this computer.",
+      "On Windows, the phone's USB driver may be needed first (for Pixels: Google USB Driver).",
       "Nothing is installed on the phone, and nothing on it is changed.",
     ],
     check: { kind: "phone-seen" },
@@ -19,7 +20,7 @@ const connect: Step[] = [
     id: "allow",
     title: "Allow this computer",
     text: [
-      'The phone asks "Allow USB debugging?". Tick "Always allow from this computer" and tap Allow.',
+      'Unlock the phone: it asks "Allow USB debugging?" with this computer\'s key. Tick "Always allow from this computer" and tap Allow.',
       "Nothing shows? Unplug the phone and plug it in again, with the phone unlocked.",
     ],
     check: { kind: "phone-ready" },

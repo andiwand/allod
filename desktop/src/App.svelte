@@ -111,13 +111,17 @@ const name = (p: PhoneInfo) => p.model ?? p.id;
 </div>
 
 <style>
-  :global(body) {
-    margin: 0;
+  /* On the page, not the body: the glow stays put and has no seam when the list scrolls. */
+  :global(html) {
     background:
       radial-gradient(1200px 500px at 85% -10%, var(--accent-soft), transparent 60%),
       radial-gradient(900px 500px at -10% 110%, color-mix(in srgb, var(--messages) 10%, transparent), transparent 60%),
       var(--paper);
-    min-height: 100vh;
+    background-attachment: fixed;
+  }
+  :global(body) {
+    margin: 0;
+    background: transparent;
     font-family: var(--body);
     color: var(--ink);
   }

@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tauri::State;
 use tauri::ipc::Channel;
+use tauri::{Manager, State};
 
 use crate::copy::{Progress, Summary};
 use crate::plan::RemoteFile;
@@ -79,6 +79,7 @@ async fn backup(
 ) -> Result<Summary, String> {
     copying.cancel.store(false, Ordering::Relaxed);
     let phone_dir = PathBuf::from(target).join(folder_name(&phone));
+    let folder = phone_dir.to_string_lossy().into_owned();
     let lister = id.clone();
     let items = blocking(move || {
         let mut files = Vec::new();
@@ -91,9 +92,11 @@ async fn backup(
     let cancel = copying.cancel.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let pull = |path: &str, out: &mut dyn std::io::Write| android::pull(&id, path, out);
-        copy::run(&items, &pull, &cancel, &mut |p| {
+        let mut summary = copy::run(&items, &pull, &cancel, &mut |p| {
             let _ = on_progress.send(p.clone());
-        })
+        });
+        summary.folder = Some(folder);
+        summary
     })
     .await
     .map_err(|e| e.to_string())
@@ -108,6 +111,14 @@ fn cancel_backup(copying: State<'_, Copying>) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            // The key phones are signed in to with, when the Android SDK has none.
+            if let Ok(dir) = app.path().app_data_dir() {
+                android::set_key_dir(dir);
+            }
+            Ok(())
+        })
         .manage(Copying::default())
         .invoke_handler(tauri::generate_handler![
             phones,

@@ -55,12 +55,12 @@ TypeScript is one pnpm workspace; native apps share no code with it and follow `
   formats `.svelte` but doesn't lint them; svelte-check does. In effects, call loaders inside
   `untrack` when they read state they also write.
 - pnpm installs only package versions that are a week old (`minimumReleaseAge`).
-- The phone backup (`desktop/`, see `spec/desktop.md`) needs Rust and, for now, an adb server or
-  the Android SDK: `pnpm --filter @allod/desktop dev` runs it; `cargo test` in
+- The phone backup (`desktop/`, see `spec/desktop.md`) needs Rust: `pnpm --filter @allod/desktop
+  dev` runs it (a running adb server, e.g. Android Studio's, is used instead of USB); `cargo test` in
   `desktop/src-tauri`. Guides are data (`desktop/src/guides/`), their engine is tested with
   Vitest. **Test against an emulator only, never a real phone**:
-  `desktop/scripts/seed-emulator.sh emulator-5554`, then
-  `ALLOD_TEST_PHONE=emulator-5554 cargo test -- --ignored`.
+  `desktop/scripts/seed-emulator.sh emulator-5554`, then `ALLOD_TEST_PHONE=emulator-5554
+  ALLOD_TEST_ADB_PORT=5555 cargo test -- --ignored` (the port is the emulator's + 1).
 - The Dockerfile lists every workspace package by hand (its `package.json`, then its `src/`): a
   new package goes there too, or the image doesn't start. Check with `docker build` and a run.
 - Tests build their own fixtures (real JPEGs and MP4s, Takeouts as folder, `.zip`, `.tgz`);
@@ -69,5 +69,8 @@ TypeScript is one pnpm workspace; native apps share no code with it and follow `
 ## Conventions
 
 - Remote: `git@github.com:andiwand/allod.git` (`origin`). Push only when asked.
+- Releases are made by tags: `vX.Y.Z` the server (image workflow), `desktop-vX.Y.Z` the phone
+  backup (desktop-release workflow: installers for macOS, Windows, Linux; notes from
+  `desktop/CHANGELOG.md`, not marked latest). Run desktop-release by hand to only build.
 - Keep PLAN.md current: move decisions out of "Open questions" when they are made.
 - Specs live in `spec/` (one Markdown file per topic). Keep them in step with PLAN.md.

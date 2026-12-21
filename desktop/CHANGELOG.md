@@ -1,0 +1,22 @@
+# Changelog: Phone backup
+
+The desktop app in `desktop/`. Versions of its own, tagged `desktop-vX.Y.Z`; the release takes
+the section of its version from here.
+
+## Unreleased
+
+## 0.1.0 — 2026-12-21
+
+- **Get things off an Android phone, guided.** Pick what you want (photos and videos, WhatsApp
+  chats, Signal chats, voice memos, downloads and documents) and the app shows what to do on the
+  phone, step by step, and checks each step by itself: USB debugging on, this computer allowed,
+  the messenger's backup turned on with a key you hold, a fresh backup made.
+- **Only what is new is copied,** into a folder of your choice, one folder per phone with its
+  files where they are on the phone. A backup that changed under the same name keeps the copy
+  before it. Nothing is deleted from the copy. Stop at any time; a file cut short leaves nothing.
+- **Nothing to install on the phone, and nothing extra on the computer:** the app talks to the
+  phone over USB itself (or through Android Studio's adb, if that runs). The phone is only read.
+- Not signed yet: macOS asks to confirm the first start (right-click → Open, or System Settings →
+  Privacy & Security → Open Anyway), Windows' SmartScreen too (More info → Run anyway). Windows
+  may need the phone's USB driver (Pixels: Google USB Driver); Linux needs udev rules for
+  Android phones.

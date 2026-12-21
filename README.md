@@ -108,6 +108,10 @@ Make an app password under your name → **Devices and apps**, then:
   address is enough (`/.well-known/caldav`); else `https://<server>/dav/`.
 - **Photo backup:** PhotoSync, FolderSync or any WebDAV app, to `https://<server>/dav/`, folder
   **Photos upload**. Nothing is added twice.
+- **Photos and chat backups with a computer (Android):** the Phone backup app (macOS, Windows,
+  Linux; from [Releases](https://github.com/andiwand/allod/releases), the `desktop-v…` ones)
+  guides you through getting photos, WhatsApp's and Signal's backups off the phone over USB,
+  into a folder Allod reads or imports. Nothing is installed on the phone.
 - **The web app** installs like an app (Chrome's install button, iPhone: Share → Add to Home
   Screen).
 

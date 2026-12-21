@@ -5,7 +5,7 @@ import type { Check, Guide, Step } from "./types.ts";
 
 export interface PhoneInfo {
   id: string;
-  state: "ready" | "unauthorized" | "noperm" | "offline";
+  state: "ready" | "unauthorized" | "busy" | "noperm" | "offline";
   model: string | null;
 }
 
