@@ -384,7 +384,49 @@ export class PhotoLibrary {
     const at = isoWithOffset(DateTime.now());
     const seen = new Set<string>();
     let done = 0;
-    for (const list of groups.values()) {
+    // The slow part of a file, reading it whole for its hash and what it says about itself, is
+    // done a few groups ahead, outside the write queue: one file at a time, a disk only ever
+    // has one read to do and the scan waits on each in turn. What follows from it (the index,
+    // the sidecars) is still done one group at a time, in the folder's order, as before.
+    const prepare = async (f: { rel: string; mtimeMs: number }): Promise<Prepared> => {
+      const relPath = `${FOLDER_TOP}/${f.rel}`;
+      const abs = this.resolve(relPath);
+      const sidecar = await stat(this.sidecarPath(relPath)).catch(() => undefined);
+      if (sidecar && sidecar.mtimeMs >= f.mtimeMs && this.index.item(relPath)) {
+        return { relPath, abs, sidecar, unchanged: true };
+      }
+      const sha256 = await hashFile(abs).catch(() => undefined);
+      if (!sha256) return { relPath, abs, sidecar };
+      // What it says about itself only if it may be needed: not for content known already.
+      const known = sidecar
+        ? (await this.readSidecar(relPath).catch(() => undefined))?.sha256 === sha256
+        : false;
+      // A failure here is left for later: asked again where it is needed, it stops the scan
+      // there, as before, and not for a file that turns out not to need it (a copy, a hidden one).
+      const facts =
+        known || this.deleted.has(sha256)
+          ? undefined
+          : await this.metadata.read(abs, basename(f.rel)).catch(() => undefined);
+      return { relPath, abs, sidecar, sha256, facts };
+    };
+    const lists = [...groups.values()];
+    const ahead: (Promise<Map<string, Prepared>> | undefined)[] = [];
+    const start = (i: number) => {
+      const list = lists[i];
+      if (!list) return;
+      const work = Promise.all(list.map(async (f) => [f.rel, await prepare(f)] as const)).then(
+        (pairs) => new Map(pairs),
+      );
+      // Waited for in turn below; until then, a failure isn't an unhandled one.
+      work.catch(() => {});
+      ahead[i] = work;
+    };
+    for (let i = 0; i < SCAN_AHEAD; i++) start(i);
+    for (let n = 0; n < lists.length; n++) {
+      const list = lists[n] as typeof files;
+      const prepared = (await ahead[n]) as Map<string, Prepared>;
+      ahead[n] = undefined;
+      start(n + SCAN_AHEAD);
       await this.writes.run(async () => {
         const hasImage = list.some((f) => !isVideoName(f.rel) && !isRawName(f.rel));
         const roleOf = (name: string): Role =>
@@ -398,13 +440,15 @@ export class PhotoLibrary {
         const group = [...list].sort((a, b) => first(a) - first(b));
         let groupTime: ResolvedTime | undefined;
         for (const f of group) {
-          const relPath = `${FOLDER_TOP}/${f.rel}`;
-          seen.add(relPath);
+          let p = prepared.get(f.rel) as Prepared;
+          seen.add(p.relPath);
           onProgress?.(++done, files.length, basename(f.rel));
-          const sidecar = await stat(this.sidecarPath(relPath)).catch(() => undefined);
-          if (sidecar && sidecar.mtimeMs >= f.mtimeMs && this.index.item(relPath)) continue;
-          const abs = this.resolve(relPath);
-          const sha256 = await hashFile(abs).catch(() => undefined);
+          if (p.unchanged) {
+            if (this.index.item(p.relPath)) continue;
+            // Left the index since it was looked at (a copy folded away): looked at again.
+            p = await prepare({ ...f, mtimeMs: Number.POSITIVE_INFINITY });
+          }
+          const { relPath, abs, sidecar, sha256 } = p;
           if (!sha256) continue;
           if (this.deleted.has(sha256)) {
             summary.hidden++;
@@ -449,7 +493,7 @@ export class PhotoLibrary {
             file: { path: abs, sha256, size: 0 },
             hints: { originalName: name, folders: dir ? dir.split("/") : [] },
           };
-          const facts = await this.metadata.read(abs, name);
+          const facts = p.facts ?? (await this.metadata.read(abs, name));
           let time = this.resolveTime(member, facts);
           if (groupTime && rank(groupTime.confidence) > rank(time.confidence)) time = groupTime;
           if (role === "original") groupTime = time;
@@ -2357,9 +2401,23 @@ async function listDir(dir: string): Promise<string[]> {
   }
 }
 
+/** How many groups of files a folder scan reads ahead of what it writes. */
+const SCAN_AHEAD = 4;
+
+/** A file of a folder scan, as read ahead: its hash and facts, unless known unchanged. */
+type Prepared = {
+  relPath: string;
+  abs: string;
+  sidecar?: import("node:fs").Stats | undefined;
+  unchanged?: boolean;
+  sha256?: string;
+  facts?: FileFacts | undefined;
+};
+
 async function hashFile(path: string): Promise<string> {
   const hash = createHash("sha256");
-  await pipeline(createReadStream(path), hash);
+  // In large reads: a disk read for several files at once seeks less between them.
+  await pipeline(createReadStream(path, { highWaterMark: 1 << 20 }), hash);
   return hash.digest("hex");
 }
 

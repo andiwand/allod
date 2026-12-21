@@ -130,7 +130,8 @@ function gps(tags: Tags): Gps | undefined {
 }
 
 export class MetadataReader {
-  private readonly exiftool = new ExifTool({ taskTimeoutMillis: 60_000 });
+  // As many as a folder scan reads files ahead (SCAN_AHEAD in library.ts).
+  private readonly exiftool = new ExifTool({ taskTimeoutMillis: 60_000, maxProcs: 4 });
 
   /** How the camera's embedded preview looks, for formats sharp can't read (HEIC, RAW). */
   private async previewLook(path: string): Promise<{ phash: string; mono?: boolean } | undefined> {

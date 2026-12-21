@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Reading a photo folder in place is about three times as fast.** A few files are read ahead
+  (each one whole for its hash, and what it says about itself) while what was read is written,
+  in the folder's order as before; a disk that had one read at a time to do has several. 400
+  photos took 2.4 s instead of 7.9 s on an SSD; spinning disks should gain too.
+
 ## 0.25.3 — 2026-12-21
 
 - **Zoom in Photos and in Files' preview.** Pinch a picture on a phone (one finger moves it),

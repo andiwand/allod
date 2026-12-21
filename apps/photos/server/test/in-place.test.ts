@@ -274,4 +274,23 @@ describe("a folder read in place", () => {
     await rm(folder, { recursive: true });
     await rename(`${folder}-away`, folder);
   });
+
+  it("reads many files ahead and writes them in the folder's order: the first copy stays", async () => {
+    // More groups than the scan reads ahead, and the same picture twice: in "A" first, then "Z".
+    for (let i = 0; i < 12; i++) await photo(join(folder, "Many", `IMG_${i}.jpg`), 4 + i);
+    const same = await readFile(join(folder, "Garden", "DCIM", "rose.jpg"));
+    await mkdir(join(folder, "A"), { recursive: true });
+    await mkdir(join(folder, "Z"), { recursive: true });
+    await writeFile(join(folder, "A", "twin.jpg"), same);
+    await writeFile(join(folder, "Z", "twin.jpg"), same);
+    await rm(join(folder, "Garden"), { recursive: true });
+    const seen: number[] = [];
+    const summary = await library.scanFolder((done) => seen.push(done));
+    expect(summary).toMatchObject({ files: 17, added: 16, copies: 1 });
+    expect(seen).toEqual(seen.toSorted((a, b) => a - b));
+    const paths = library.items().map((i) => i.path);
+    expect(paths).toContain("folder/A/twin.jpg");
+    expect(paths).not.toContain("folder/Z/twin.jpg");
+    expect(await library.scanFolder()).toMatchObject({ added: 0, changed: 0, gone: 0 });
+  });
 });
