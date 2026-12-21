@@ -1,6 +1,6 @@
 # Phone backup
 
-Draft, 2026-12-21. Planned, nothing is built yet. A desktop app (Tauri 2, in `desktop/`) that
+Draft, 2026-12-21. The Android tasks are started (to a folder, through an adb server); the rest is planned. A desktop app (Tauri 2, in `desktop/`) that
 gets what Allod can't fetch by itself off a phone: photos, the messengers' backups, a whole
 iPhone. Nothing is installed on the phone. The app only lists, compares and copies; Allod's
 sources (see [`sources.md`](sources.md)) read the copies and do the merging.
@@ -20,7 +20,7 @@ where it lies.
 | **The whole iPhone**      | –                                               | a full local backup (Messages, WhatsApp, call history, notes) |
 | **SMS and calls**         | open (see "Open")                               | in the iPhone backup |
 
-A task is done again the same way; then only what is new is copied. The app remembers the
+With several phones connected, the user picks one. A task is done again the same way; then only what is new is copied. The app remembers the
 tasks done with a phone and offers them again ("Again: WhatsApp chats, 12 days ago").
 
 ## Guides
@@ -122,7 +122,9 @@ its own, asked for each time.
 
 ## Talking to the phone
 
-- **Android:** the adb protocol, over USB or wireless debugging.
+- **Android:** the adb protocol, over USB or wireless debugging. For now through an adb server on
+  the computer (Android Studio's, or one started from the Android SDK). Files are listed with the
+  shell's `stat`, as the sync protocol's listing gives sizes of only 32 bits.
 - **iPhone:** libimobiledevice, over USB.
 
 ## Open

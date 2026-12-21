@@ -91,6 +91,7 @@ COPY sources/dav/package.json sources/dav/
 COPY sources/google-keep/package.json sources/google-keep/
 COPY server/package.json server/
 COPY server/web/package.json server/web/
+COPY desktop/package.json desktop/
 
 FROM base AS web
 RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \

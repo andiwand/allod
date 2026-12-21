@@ -1,7 +1,16 @@
 {
   "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
   "files": {
-    "includes": ["**", "!**/node_modules", "!**/dist", "!**/.allod", "!**/*.md", "!.claude"]
+    "includes": [
+      "**",
+      "!**/node_modules",
+      "!**/dist",
+      "!**/target",
+      "!desktop/src-tauri/gen",
+      "!**/.allod",
+      "!**/*.md",
+      "!.claude"
+    ]
   },
   "formatter": {
     "indentStyle": "space",

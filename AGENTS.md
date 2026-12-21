@@ -37,9 +37,9 @@ Kotlin (see "Technology" in PLAN.md). Formats are defined in `spec/`, not by the
 
 One monorepo: `spec/` (with `spec/api/`), `packages/`,
 `apps/<app>/{server,web,ios,android}/`, `sources/`, `browser-extension/` (planned), `server/`,
-`desktop/` (planned), `website/` (GitHub Pages), `brand/` (logos, colours, type; `website/img/`
+`desktop/` (the phone backup, Tauri 2: the window in `src/`, Svelte; Rust in `src-tauri/`), `website/` (GitHub Pages), `brand/` (logos, colours, type; `website/img/`
 and `server/web/public/brand/` hold copies to keep in sync). `Dockerfile` and
-`compose.yaml` build and run the server; CI in `.github/workflows/` (ci, image, pages). All
+`compose.yaml` build and run the server; CI in `.github/workflows/` (ci, image, pages, desktop). All
 TypeScript is one pnpm workspace; native apps share no code with it and follow `spec/api/`.
 
 ## Development
@@ -55,6 +55,12 @@ TypeScript is one pnpm workspace; native apps share no code with it and follow `
   formats `.svelte` but doesn't lint them; svelte-check does. In effects, call loaders inside
   `untrack` when they read state they also write.
 - pnpm installs only package versions that are a week old (`minimumReleaseAge`).
+- The phone backup (`desktop/`, see `spec/desktop.md`) needs Rust and, for now, an adb server or
+  the Android SDK: `pnpm --filter @allod/desktop dev` runs it; `cargo test` in
+  `desktop/src-tauri`. Guides are data (`desktop/src/guides/`), their engine is tested with
+  Vitest. **Test against an emulator only, never a real phone**:
+  `desktop/scripts/seed-emulator.sh emulator-5554`, then
+  `ALLOD_TEST_PHONE=emulator-5554 cargo test -- --ignored`.
 - The Dockerfile lists every workspace package by hand (its `package.json`, then its `src/`): a
   new package goes there too, or the image doesn't start. Check with `docker build` and a run.
 - Tests build their own fixtures (real JPEGs and MP4s, Takeouts as folder, `.zip`, `.tgz`);

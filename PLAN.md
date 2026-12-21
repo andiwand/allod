@@ -73,7 +73,8 @@ formats in the specs.
    fresh backup made). Done again, it copies only what is new. It syncs to a folder (a plain
    copy of the phone, readable without Allod, which Allod can read in place) or straight to the
    server. Allod's sources do the decrypting and merging, so the app only lists, compares and
-   copies; it never stores a key.
+   copies; it never stores a key. Started: the Android tasks (photos, WhatsApp, Signal, voice
+   memos and documents) to a folder, through an adb server.
    - **Android** over `adb` (USB debugging or wireless debugging): WhatsApp's end-to-end
      encrypted backup (with its 64-digit key) and `Media/`, Signal's on-device backup, the
      camera roll and screenshots, voice memos, downloads and documents. Not reachable without
