@@ -93,7 +93,10 @@ const inPlaceOf = (was: Lib["inPlace"] | undefined) =>
 function reveal(node: HTMLElement) {
   node.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
-let saved = $state(false);
+/** The form as it was opened: Done saves only when something differs. */
+let opening = $state("");
+const snapshot = () =>
+  JSON.stringify([form.name, form.path, form.ownerId, form.folder, form.write, mode]);
 let formError = $state("");
 let addUser = $state("");
 let addRole = $state<"read" | "write">("read");
@@ -370,8 +373,8 @@ function openLib(l: Lib) {
   mode = l.inPlace ? "inplace" : "layout";
   check = null;
   pathTouched = false;
-  saved = false;
   editing = l;
+  opening = snapshot();
   if (l.app === "photos") checkFolder();
 }
 
@@ -392,10 +395,14 @@ async function create() {
   }
 }
 
-async function save() {
+/** Done: saves what was changed, then closes; a refusal keeps it open, saying why. */
+async function finish() {
   if (!editing) return;
+  if (snapshot() === opening) {
+    editing = null;
+    return;
+  }
   formError = "";
-  saved = false;
   try {
     const ownerId = form.ownerId ? Number(form.ownerId) : null;
     await patch(`/api/admin/libraries/${editing.id}`, {
@@ -405,7 +412,7 @@ async function save() {
       ...inPlaceOf(editing.inPlace),
     });
     await load();
-    saved = true;
+    editing = null;
     onChange();
   } catch (e) {
     formError = (e as Error).message;
@@ -758,15 +765,11 @@ async function remove() {
 {#if editing}
   {@const lib = editing}
   <Dialog bind:open={() => true, (v) => !v && (editing = null)} title={lib.name} width={540}>
-    <form class="form" onsubmit={(e) => { e.preventDefault(); save(); }}>
+    <form class="form" onsubmit={(e) => { e.preventDefault(); finish(); }}>
       <label class="field"><span>Name</span><input class="input" bind:value={form.name} /></label>
       {#if lib.app === "photos"}{@render photoFields(true)}
       {:else}<label class="field"><span>Folder on the server</span><input class="input" bind:value={form.path} /><small>Moving the folder is up to you; this only tells Allod where it is.</small></label>{/if}
       {@render owners(form.ownerId, (v) => (form.ownerId = v))}
-      <div class="saving">
-        <button class="btn ghost small" type="submit">Save</button>
-        {#if saved && !formError}<small>Saved</small>{/if}
-      </div>
       {#if formError}<p class="error-box" use:reveal>{formError}</p>{/if}
     </form>
     <div class="form">
@@ -791,7 +794,7 @@ async function remove() {
         <button class="btn small" disabled={!addUser} onclick={() => setMember(Number(addUser), addRole)}>Add</button>
       </div>
     </div>
-    {#snippet actions()}<button class="btn" onclick={() => (editing = null)}>Done</button>{/snippet}
+    {#snippet actions()}<button class="btn" onclick={finish}>Done</button>{/snippet}
   </Dialog>
 {/if}
 
@@ -877,11 +880,6 @@ async function remove() {
   }
   .more[open] > .field {
     margin-top: 10px;
-  }
-  .saving {
-    display: flex;
-    gap: 10px;
-    align-items: center;
   }
   .adds {
     display: flex;

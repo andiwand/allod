@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **A file replaced while it downloads comes whole.** The server took a file's size, then opened
+  it again by name: one replaced in between (a photo's details while Allod looks at it) came cut
+  to the old length, and an encrypted one then wouldn't open. It now sends the file it measured.
+- **Edit a library: one button.** Done saves what was changed and closes; a refusal keeps the
+  dialog open, saying why. The Save button beside it is gone.
+
 ## 0.25.0 — 2026-12-21
 
 - **A text file in Allod's type.** The viewer shows it in IBM Plex Mono on Allod's paper colours
