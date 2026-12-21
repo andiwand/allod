@@ -65,12 +65,22 @@ formats in the specs.
    an MCP server.
 3. **More messengers:** voice-message transcripts, reactions and polls kept as such, iMessage.
 4. **Phone app** (Swift, Kotlin): camera-roll backup.
-5. **Phone over USB** (Android, `adb`, also over Wi-Fi): a phone's own files, read where the
-   phone keeps them, as a source kept in step. WhatsApp's folder (`Android/media/com.whatsapp/
-   WhatsApp`: the end-to-end encrypted backup with its 64-digit key, and `Media/`) brought in
-   again and again, only what is new (the backup merges, media by name and size); then the
-   camera roll, Signal's backup, voice memos. Run by the desktop helper or the server with the
-   phone plugged in; the Android app could read the same folder through a folder grant.
+5. **Phone backup, a desktop app** (Tauri 2, in `desktop/`): a phone plugged in, or over Wi-Fi,
+   kept in step, only what is new each time (media by name and size). Nothing is installed on
+   the phone. It syncs to a folder (a plain copy of the phone, readable without Allod, which
+   Allod can read in place) or straight to the server. Allod's sources do the merging, so the
+   app only lists, compares and copies.
+   - **Android** over `adb` (shipped with the app; USB debugging or wireless debugging):
+     WhatsApp's folder (`Android/media/com.whatsapp/WhatsApp`: the end-to-end encrypted backup
+     with its 64-digit key, and `Media/`), the camera roll and screenshots, Signal's backup,
+     voice memos, downloads and documents; the list of installed apps. Not reachable without
+     root: apps' own data (hence the messengers' backups).
+   - **iPhone** over USB (libimobiledevice): the camera roll, and the full local backup, which
+     holds Messages (iMessage, SMS), WhatsApp's database, call history and notes; an encrypted
+     one needs its password.
+   - **Later:** the server does the same with the phone plugged into it or over Wi-Fi.
+   - **Open:** SMS and call history on Android, which `adb` can't read: a helper the app installs,
+     runs and removes in one go, or left out.
    - **And back:** media deleted from the phone put back from Allod; a history (exports and
      backups merged) written as a backup the messenger restores (WhatsApp's, Signal's), on a
      new phone or the same one. Also trimmed: only a time span (the last two years, or from a
@@ -114,6 +124,10 @@ Known gaps of what is built, by app. Details in each spec's open points.
 - Local by default (ONNX Runtime on the server, or an OpenAI-compatible endpoint like Ollama). A
   cloud model only if the user connects one, and the app shows what leaves.
 - Machine output is a cache in `.allod/`; what the user confirms goes into the files.
+- **Text in scans:** PDFs and images in Files and Documents that carry no text are read in the
+  `ocr` slot, whatever brought them in (a scanner, an upload, a folder read in place), so they are
+  searched; the text is a cache in `.allod/`. The `llm` slot can then suggest a name and a
+  folder, which the user confirms.
 - Defaults must be openly licensed.
 
 ## Architecture
@@ -141,18 +155,16 @@ co-editing. Layout: see [AGENTS.md](AGENTS.md).
 - Peer-to-peer sync without a server.
 - More archives: social-media takeouts, browser history, health data, voice memos.
 - Passwords as KeePass (KDBX 4) vaults, maybe.
-- **Scanner** (phone camera): pages found and straightened, cleaned up, several into one PDF with
-  the text in it (OCR on the phone), named by date and what it says. Standalone, saving on the
-  phone or to any WebDAV folder (Nextcloud, a NAS); with Allod, into Files or Documents, where
-  the text is searched and a model can file it. One app with Allod as one place to save to,
-  or two flavours (see Open questions).
+- **Scanner** (phone camera), a project of its own (name open): pages found and straightened,
+  cleaned up, several into one PDF with the text in it (OCR on the phone), named by date and what
+  it says. Standalone, saving on the phone or to any WebDAV folder (Nextcloud, a NAS); Allod is
+  one place to save to, into Files or Documents, where the text is searched and a model can
+  file it.
 
 ## Open questions
 
 - A shared core (maybe Rust), and when?
 - Our own sync protocol, or WebDAV + sync tokens, or Automerge's?
 - Which openly licensed models by default?
-- The scanner: one app where Allod is an optional place to save to (as every app works without
-  the server), or a standalone app and an Allod flavour?
 
 MIT licence; OpenDocument.core keeps its own.
