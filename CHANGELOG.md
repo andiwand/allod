@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.23.0 — 2026-12-21
 
 - **Share links from the internet, the rest of Allod not.** A second port
   (`--public-port`, `ALLOD_PUBLIC_PORT`) opens share links and nothing else: no sign-in, no app,
