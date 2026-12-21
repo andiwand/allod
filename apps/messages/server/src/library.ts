@@ -312,6 +312,15 @@ export class MessagesLocked extends Error {
   }
 }
 
+/**
+ * Where a library keeps what its list of chats was made of, outside the archive (the server's
+ * config disk): each plain chat's summary, with the sizes and times of its files then.
+ */
+export interface SummaryStore {
+  load(): Record<string, { stamp: string; summary: ChatSummary }>;
+  save(all: Record<string, { stamp: string; summary: ChatSummary }>): void;
+}
+
 export class MessageLibrary {
   readonly root: string;
   readonly config: MessagesConfig;
@@ -322,17 +331,33 @@ export class MessageLibrary {
    * import finds a chat again without reading it.
    */
   private readonly lookupKey: Uint8Array | undefined;
+  /**
+   * Plain chats' summaries by folder, with their files' sizes and times: the list after a restart
+   * looks at those (a stat each), not at every message of every chat.
+   */
+  private readonly summaries = new Map<string, { stamp: string; summary: ChatSummary }>();
+  private readonly summaryStore: SummaryStore | undefined;
 
-  private constructor(root: string, config: MessagesConfig, lookupKey?: Uint8Array) {
+  private constructor(
+    root: string,
+    config: MessagesConfig,
+    lookupKey?: Uint8Array,
+    summaryStore?: SummaryStore,
+  ) {
     this.root = root;
     this.config = config;
     this.lookupKey = lookupKey;
+    this.summaryStore = summaryStore;
+    try {
+      for (const [folder, known] of Object.entries(summaryStore?.load() ?? {}))
+        if (typeof known?.stamp === "string" && known.summary) this.summaries.set(folder, known);
+    } catch {}
   }
 
   /** Opens (and if needed creates) the archive at `root`. */
   static async open(
     root: string,
-    options: { lookupKey?: Uint8Array } = {},
+    options: { lookupKey?: Uint8Array; summaries?: SummaryStore } = {},
   ): Promise<MessageLibrary> {
     await mkdir(join(root, CACHE_DIR, "tmp"), { recursive: true });
     const path = join(root, CONFIG_FILE);
@@ -356,7 +381,7 @@ export class MessageLibrary {
         { flag: "wx" },
       );
     }
-    const library = new MessageLibrary(root, config, options.lookupKey);
+    const library = new MessageLibrary(root, config, options.lookupKey, options.summaries);
     await library.loadDeleted();
     const raw = parse(await readFile(path, "utf8").catch(() => "")) as {
       encryption?: { everything?: unknown };
@@ -732,6 +757,10 @@ export class MessageLibrary {
    */
   async chats(identity?: string): Promise<ChatSummary[]> {
     const result: ChatSummary[] = [];
+    // Plain chats there now; a summary of one gone is dropped. Encrypted ones are never kept:
+    // what a key opened stays in memory.
+    const seen = new Set<string>();
+    let changed = false;
     const services = await readdir(this.root, { withFileTypes: true }).catch(() => []);
     for (const service of services) {
       if (!service.isDirectory() || service.name.startsWith(".")) continue;
@@ -770,6 +799,15 @@ export class MessageLibrary {
           result.push(summary);
           continue;
         }
+        seen.add(folder);
+        // As it was the last time, while its two files are as they were then.
+        const stamp = await stampOf(dir);
+        if (stamp === undefined) continue;
+        const known = this.summaries.get(folder);
+        if (known?.stamp === stamp) {
+          result.push(known.summary);
+          continue;
+        }
         let info: Record<string, unknown>;
         try {
           info = parse(await readFile(join(this.root, folder, CHAT_FILE), "utf8")) as Record<
@@ -790,10 +828,31 @@ export class MessageLibrary {
         if (info.kind === "direct" || info.kind === "group") summary.kind = info.kind;
         if (typeof info.me === "string") summary.me = info.me;
         withEnds(summary, messages);
+        this.summaries.set(folder, { stamp, summary });
+        changed = true;
         result.push(summary);
       }
     }
+    for (const folder of [...this.summaries.keys()])
+      if (!seen.has(folder)) {
+        this.summaries.delete(folder);
+        changed = true;
+      }
+    if (changed) this.saveSummaries();
     return result.sort((a, b) => newestFirst(a.last?.time, b.last?.time));
+  }
+
+  /** Writes the summaries out, a moment after the last change (a list made anew changes many). */
+  private saveTimer: ReturnType<typeof setTimeout> | undefined;
+  private saveSummaries(): void {
+    if (!this.summaryStore) return;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      try {
+        this.summaryStore?.save(Object.fromEntries(this.summaries));
+      } catch {}
+    }, 200);
+    this.saveTimer.unref?.();
   }
 
   /** The messages of a chat, oldest first; read once and kept while the file is unchanged. */
@@ -1344,6 +1403,20 @@ export class MessageLibrary {
     info.sources = sources;
     await atomicWrite(path, `${stringify(info)}\n`);
   }
+}
+
+/**
+ * The sizes and times of a chat's two files: while they are the same, so is its summary.
+ * Undefined when its chat.toml isn't there (not a chat).
+ */
+async function stampOf(dir: string): Promise<string | undefined> {
+  const [info, messages] = await Promise.all([
+    stat(join(dir, CHAT_FILE)).catch(() => undefined),
+    stat(join(dir, MESSAGES_FILE)).catch(() => undefined),
+  ]);
+  if (!info) return undefined;
+  const of = (s?: { size: number; mtimeMs: number }) => (s ? `${s.size}:${s.mtimeMs}` : "-");
+  return `${of(info)}|${of(messages)}`;
 }
 
 /** A chat's first and last message, for the list. */

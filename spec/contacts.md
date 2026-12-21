@@ -14,6 +14,8 @@ contacts/                      users/<name>/contacts, or a library an admin make
 
 - What the web doesn't show (photos, custom fields, groups, social profiles) stays when it
   changes a contact; REV is set. Writes are checked against the etag they were read at.
+- The server keeps each contact as read in `<config>/cache/contacts-<id>.json`, with its file's
+  etag (size and time): the list reads only files that changed since.
 
 ## CardDAV
 

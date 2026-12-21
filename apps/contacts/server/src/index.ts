@@ -1,5 +1,6 @@
 export {
   ADDRESSBOOK_META,
+  type CardStore,
   type Contact,
   type ContactInput,
   ContactsLibrary,

@@ -11,7 +11,10 @@ searchable; it never sends. How data gets in is in [`sources.md`](sources.md).
 - **Imports merge.** A newer export of the same chat adds what is new; messages already there
   are not duplicated. Nothing is deleted because a later export no longer has it (exports have
   limits, phones lose history).
-- **Everything can be rebuilt** from these files; `.allod/` holds caches (search index).
+- **Everything can be rebuilt** from these files; `.allod/` holds caches (search index). The
+  server keeps the list of chats in `<config>/cache/messages-<id>.json`: each plain chat's
+  summary with the sizes and times of its `chat.toml` and `messages.jsonl`, read again when
+  those differ. Encrypted chats aren't in it.
 - **Exports and backups meet in one folder.** A WhatsApp chat imported from an export and
   from a phone backup is one chat (see "Exports and backups" below).
 

@@ -88,3 +88,36 @@ it("imports Google's contacts, a file each, and changes one keeping what it does
     addresses: [{ value: "Main street 1, Vienna", type: "home" }],
   });
 });
+
+it("lists contacts from those kept outside while their files are as they were", async () => {
+  let kept: Record<string, { etag: string; contact: { fullName: string } }> = {};
+  const cards = {
+    load: () => structuredClone(kept) as never,
+    save: (all: never) => {
+      kept = structuredClone(all);
+    },
+  };
+  const first = new ContactsLibrary(join(root, "kept"), { cards });
+  const [book] = await first.books();
+  const id = book?.id as string;
+  await first.importVcf(id, GOOGLE);
+  expect((await first.contacts()).map((x) => x.fullName)).toEqual(["Ben Maier", "Clara"]);
+  await new Promise((r) => setTimeout(r, 300));
+  expect(Object.keys(kept)).toHaveLength(2);
+
+  // Kept: not read again. Changed: read again.
+  for (const k of Object.values(kept))
+    if (k.contact.fullName === "Clara") k.contact.fullName = "Clara (kept)";
+  const again = new ContactsLibrary(join(root, "kept"), { cards });
+  expect((await again.contacts()).map((x) => x.fullName)).toEqual(["Ben Maier", "Clara (kept)"]);
+  const clara = (await again.contacts()).find((x) => x.fullName === "Clara (kept)");
+  await again.save(
+    id,
+    { fullName: "Clara Berger", emails: [], phones: [], addresses: [] },
+    {
+      name: clara?.name as string,
+      etag: clara?.etag as string,
+    },
+  );
+  expect((await again.contacts()).map((x) => x.fullName)).toEqual(["Ben Maier", "Clara Berger"]);
+});

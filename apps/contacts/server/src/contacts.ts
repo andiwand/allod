@@ -110,15 +110,33 @@ function cardsOf(text: string): ICAL.Component[] {
   return list.map((j) => new ICAL.Component(j as never));
 }
 
+/**
+ * Where a library keeps its contacts as read, outside it (the server's config disk): each by
+ * book and file, with the etag (size and time) of the file then.
+ */
+export interface CardStore {
+  load(): Record<string, { etag: string; contact: Contact }>;
+  save(all: Record<string, { etag: string; contact: Contact }>): void;
+}
+
 export class ContactsLibrary {
   readonly store: Collections;
+  /** Contacts as read, by "book/file": a file as it was isn't read and parsed again. */
+  private readonly cards = new Map<string, { etag: string; contact: Contact }>();
+  private readonly cardStore: CardStore | undefined;
+  private saveTimer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(root: string) {
+  constructor(root: string, options: { cards?: CardStore } = {}) {
     this.store = new Collections(root, {
       ext: ".vcf",
       meta: ADDRESSBOOK_META,
       defaultName: "Contacts",
     });
+    this.cardStore = options.cards;
+    try {
+      for (const [key, known] of Object.entries(options.cards?.load() ?? {}))
+        if (typeof known?.etag === "string" && known.contact) this.cards.set(key, known);
+    } catch {}
   }
 
   get root(): string {
@@ -133,16 +151,49 @@ export class ContactsLibrary {
   async contacts(only?: string): Promise<Contact[]> {
     const out: Contact[] = [];
     const books = only ? [await this.store.info(only)] : await this.store.list();
+    const seen = new Set<string>();
+    let changed = false;
     for (const book of books) {
       for (const item of await this.store.items(book.id)) {
+        const key = `${book.id}/${item.name}`;
+        seen.add(key);
+        const known = this.cards.get(key);
+        if (known?.etag === item.etag) {
+          out.push(known.contact);
+          continue;
+        }
         try {
-          const { text } = await this.store.item(book.id, item.name);
+          const { text, etag } = await this.store.item(book.id, item.name);
           const [card] = cardsOf(text);
-          if (card) out.push(view(book.id, item.name, item.etag, card));
+          if (!card) continue;
+          const contact = view(book.id, item.name, etag, card);
+          this.cards.set(key, { etag, contact });
+          changed = true;
+          out.push(contact);
         } catch {}
       }
     }
+    // Of all books: what is gone is forgotten (of one, the others' stay).
+    if (!only)
+      for (const key of [...this.cards.keys()])
+        if (!seen.has(key)) {
+          this.cards.delete(key);
+          changed = true;
+        }
+    if (changed) this.saveCards();
     return out.sort((a, b) => a.fullName.localeCompare(b.fullName));
+  }
+
+  /** Writes the contacts as read out, a moment after the last change. */
+  private saveCards(): void {
+    if (!this.cardStore) return;
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      try {
+        this.cardStore?.save(Object.fromEntries(this.cards));
+      } catch {}
+    }, 200);
+    this.saveTimer.unref?.();
   }
 
   async contact(book: string, name: string): Promise<Contact> {

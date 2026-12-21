@@ -339,3 +339,49 @@ describe("conversations and timelines", () => {
     expect(await library.search("lunch noon anna")).toHaveLength(1);
   });
 });
+
+describe("the list of chats", () => {
+  it("is made from the summaries kept outside while a chat's files are as they were", async () => {
+    let kept: Record<string, { stamp: string; summary: { title: string; count: number } }> = {};
+    const summaries = {
+      load: () => structuredClone(kept) as never,
+      save: (all: never) => {
+        kept = structuredClone(all);
+      },
+    };
+    const root = join(work, "kept");
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, "allod.toml"), '[layout]\ndefault_timezone = "UTC"\n');
+    const first = await MessageLibrary.open(root, { summaries });
+    await first.importChat(
+      { service: "x", title: "Anna" },
+      [text("a", "2024-05-01T10:00:00Z")],
+      "t",
+    );
+    await first.importChat(
+      { service: "x", title: "Ben" },
+      [text("b", "2024-05-02T10:00:00Z")],
+      "t",
+    );
+    expect((await first.chats()).map((c) => c.title)).toEqual(["Ben", "Anna"]);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(Object.keys(kept).sort()).toEqual(["x/Anna", "x/Ben"]);
+
+    // After a restart: what was kept, not read again (a summary changed here shows as it is).
+    (kept["x/Anna"] as { summary: { title: string } }).summary.title = "Anna (kept)";
+    const again = await MessageLibrary.open(root, { summaries });
+    expect((await again.chats()).map((c) => c.title)).toEqual(["Ben", "Anna (kept)"]);
+
+    // A chat that changed is read again; one gone is forgotten.
+    await again.importChat(
+      { service: "x", title: "Anna" },
+      [text("c", "2024-05-03T10:00:00Z")],
+      "t",
+    );
+    await again.deleteChat("x/Ben");
+    const list = await again.chats();
+    expect(list.map((c) => [c.title, c.count])).toEqual([["Anna", 2]]);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(Object.keys(kept)).toEqual(["x/Anna"]);
+  });
+});

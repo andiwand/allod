@@ -2,6 +2,7 @@
 // instance per library, shared by the web app and import jobs), usage, and the import queue.
 
 import { randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import {
   copyFile,
   link,
@@ -359,12 +360,42 @@ export class Context {
     return open;
   }
 
+  /**
+   * A file in `<config>/cache` a library keeps what its list was made of in (chats' summaries,
+   * contacts as read), with what made it: a list for another folder starts empty.
+   */
+  listCache<T>(
+    app: string,
+    lib: Library,
+  ): {
+    load(): Record<string, T>;
+    save(all: Record<string, T>): void;
+  } {
+    const path = join(this.configDir, "cache", `${app}-${lib.id}.json`);
+    return {
+      load: () => {
+        const saved = JSON.parse(readFileSync(path, "utf8")) as {
+          path?: string;
+          items?: Record<string, T>;
+        };
+        return saved.path === lib.path ? (saved.items ?? {}) : {};
+      },
+      save: (items) => {
+        mkdirSync(dirname(path), { recursive: true });
+        const tmp = `${path}.tmp`;
+        writeFileSync(tmp, JSON.stringify({ path: lib.path, items }));
+        renameSync(tmp, path);
+      },
+    };
+  }
+
   /** A user's address books (a folder of books, a vCard file per contact). */
   contactsLibrary(lib: Library): ContactsLibrary {
     if (lib.app !== "contacts") throw new StateError("not a Contacts library");
     let open = this.contactBooks.get(lib.path);
     if (!open) {
-      open = new ContactsLibrary(lib.path);
+      // Contacts as read are kept on the config disk: the list needs no reading of every card.
+      open = new ContactsLibrary(lib.path, { cards: this.listCache("contacts", lib) });
       this.contactBooks.set(lib.path, open);
     }
     return open;
@@ -683,6 +714,8 @@ export class Context {
         // Encrypted chats' folders are named with a key of the server's, per library.
         return MessageLibrary.open(lib.path, {
           lookupKey: this.vault.derive(`messages-chat-names:${lib.id}`),
+          // The list of chats as made last, on the config disk: a restart doesn't read every chat.
+          summaries: this.listCache("messages", lib),
         });
       })();
       open.catch(() => this.messages.delete(lib.path));

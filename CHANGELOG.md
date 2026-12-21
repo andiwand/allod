@@ -21,6 +21,10 @@
 - **Pages stay quick during a long import.** File work waits for one of a few threads; a big
   import held them all, and Contacts or Messages took a minute to open meanwhile. The image now
   has more of them.
+- **Messages and Contacts open at once.** The list of chats is kept on the config disk with the
+  sizes and times of each chat's files; it is read again only for a chat that changed, so a
+  restart no longer means reading every message of every chat. Contacts keep each card as read
+  the same way. Encrypted chats aren't kept: what a key opened stays in memory.
 - **A library folder that can't be made says so.** A mistyped path (`/herber`) gave a server
   error; now it says Allod can't make the folder, and no library is added.
 - **Edit a library: one button.** Done saves what was changed and closes; a refusal keeps the
