@@ -60,7 +60,8 @@ TypeScript is one pnpm workspace; native apps share no code with it and follow `
   `desktop/src-tauri`. Guides are data (`desktop/src/guides/`), their engine is tested with
   Vitest. **Test against an emulator only, never a real phone**:
   `desktop/scripts/seed-emulator.sh emulator-5554`, then `ALLOD_TEST_PHONE=emulator-5554
-  ALLOD_TEST_ADB_PORT=5555 cargo test -- --ignored` (the port is the emulator's + 1).
+  ALLOD_TEST_ADB_PORT=5555 cargo test -- --ignored` (the port is the emulator's + 1). Keep the `@tauri-apps/*` npm packages on the minor
+  versions of their Rust crates (`~2.12.5` for `tauri` 2.12): `tauri build` fails in CI otherwise.
 - The Dockerfile lists every workspace package by hand (its `package.json`, then its `src/`): a
   new package goes there too, or the image doesn't start. Check with `docker build` and a run.
 - Tests build their own fixtures (real JPEGs and MP4s, Takeouts as folder, `.zip`, `.tgz`);
