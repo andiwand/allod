@@ -1,5 +1,7 @@
 //! What to copy: the phone's files against the copy on this computer. A file is new when the
-//! copy has none by its name, the same when the size and the time match. A file that changed
+//! copy has none by its name, the same when the size and the time match (to two seconds: FAT
+//! and exFAT disks keep no finer times). Hidden files and folders (thumbnails, Android's trash)
+//! are left out. A file that changed
 //! under the same name (WhatsApp's `msgstore.db.crypt15`) doesn't replace the copy: the one
 //! before it is kept beside it, its date added to its name. Nothing is deleted. See "Where it
 //! goes" in spec/desktop.md.
@@ -35,14 +37,49 @@ pub struct Item {
 }
 
 /// Where a file of the phone goes below the phone's folder: its path below `storage`, kept as
-/// it is. None for a path outside it, or one that would leave the folder.
+/// it is (on Windows without the characters it doesn't take in names). None for a path outside
+/// it, a hidden one, or one that would leave the folder.
 pub fn local_path(phone_dir: &Path, storage: &str, remote: &str) -> Option<PathBuf> {
-    let rest = remote.strip_prefix(storage)?.trim_start_matches('/');
-    let rel = Path::new(rest);
-    if rest.is_empty() || !rel.components().all(|c| matches!(c, Component::Normal(_))) {
-        return None;
+    let rest = remote.strip_prefix(storage)?.strip_prefix('/')?;
+    let mut out = phone_dir.to_path_buf();
+    for part in rest.split('/') {
+        if part.is_empty() || part.starts_with('.') {
+            return None;
+        }
+        let part = if cfg!(windows) {
+            windows_name(part)
+        } else {
+            part.to_string()
+        };
+        if !matches!(
+            Path::new(&part).components().next(),
+            Some(Component::Normal(_))
+        ) {
+            return None;
+        }
+        out.push(part);
     }
-    Some(phone_dir.join(rel))
+    Some(out)
+}
+
+/// A name Windows takes: `: * ? " < > | \\` as `_`, no dot or space at the end.
+fn windows_name(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| {
+            if ":*?\"<>|\\".contains(c) || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = clean.trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() {
+        "_".into()
+    } else {
+        trimmed.into()
+    }
 }
 
 pub fn time_of(mtime: i64) -> SystemTime {
@@ -112,7 +149,7 @@ pub fn plan(phone_dir: &Path, storage: &str, files: Vec<RemoteFile>) -> Vec<Item
                 Err(_) => Action::New,
                 Ok(m) => {
                     let mtime = m.modified().map(seconds).unwrap_or(0);
-                    if m.len() == remote.size && mtime == remote.mtime {
+                    if m.len() == remote.size && (mtime - remote.mtime).abs() <= 2 {
                         return None;
                     }
                     Action::Changed {
@@ -163,6 +200,16 @@ mod tests {
         assert_eq!(local_path(dir, "/sdcard", "/sdcard/../etc/x"), None);
         assert_eq!(local_path(dir, "/sdcard", "/data/x"), None);
         assert_eq!(local_path(dir, "/sdcard", "/sdcard/"), None);
+        assert_eq!(
+            local_path(dir, "/sdcard", "/sdcard/DCIM/.thumbnails/1.jpg"),
+            None
+        );
+        assert_eq!(
+            local_path(dir, "/sdcard", "/sdcard/DCIM/.trashed-1-a.jpg"),
+            None
+        );
+        assert_eq!(local_path(dir, "/sdcardx/a.jpg", "/sdcardx/a.jpg"), None);
+        assert_eq!(windows_name("a:b?.jpg. "), "a_b_.jpg");
     }
 
     #[test]
@@ -177,7 +224,8 @@ mod tests {
     fn copies_only_what_is_new() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("Pixel");
-        put(&dir.join("DCIM/a.jpg"), b"abc", 1_000);
+        // A disk that keeps times to two seconds (FAT, exFAT).
+        put(&dir.join("DCIM/a.jpg"), b"abc", 1_002);
         let items = plan(
             &dir,
             "/sdcard",

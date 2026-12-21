@@ -31,7 +31,7 @@ const TARGET_KEY = "target";
 const trouble: Partial<Record<PhoneInfo["state"], string>> = {
   busy: "Another program holds the phone (another adb, or a phone tool). Close it, then unplug the phone and plug it in again.",
   noperm:
-    "This computer doesn't let the app use the phone's USB connection. On Linux: add the udev rules for Android phones (the package android-sdk-platform-tools-common, or android-udev), then plug the phone in again.",
+    "This computer doesn't let the app use the phone's USB connection. On Windows: install the phone's USB driver (Pixels: Google USB Driver). On Linux: add the udev rules for Android phones (android-sdk-platform-tools-common, or android-udev). Then plug the phone in again.",
   offline: "The phone doesn't answer. Unplug it, unlock it and plug it in again.",
 };
 let done = $state(new Set<string>());

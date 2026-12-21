@@ -104,7 +104,10 @@ Connect, then copy. Nothing to prepare on the phone.
 - **The server,** the same layout over WebDAV (`/dav/`, an app password) into a folder the user
   picks. Later the app starts the import there itself.
 
-What is new is told by name, size and time. Nothing is deleted from the copy because it is gone
+What is new is told by name, size and time (to two seconds: FAT and exFAT disks keep no finer
+times). Hidden files and folders (thumbnails, Android's trash, WhatsApp's statuses) are left
+out; on Windows, characters it doesn't take in names become `_`. A folder that isn't there (a
+disk not connected) is not made anew. Nothing is deleted from the copy because it is gone
 from the phone. A file that changed under the same name (`msgstore.db.crypt15`) doesn't
 replace the copy: the one before it is kept beside it, its date added to its name.
 

@@ -20,7 +20,7 @@ const connect: Step[] = [
     id: "allow",
     title: "Allow this computer",
     text: [
-      'Unlock the phone: it asks "Allow USB debugging?" with this computer\'s key. Tick "Always allow from this computer" and tap Allow.',
+      'Unlock the phone: it asks "Allow USB debugging?". Tick "Always allow from this computer" and tap Allow.',
       "Nothing shows? Unplug the phone and plug it in again, with the phone unlocked.",
     ],
     check: { kind: "phone-ready" },

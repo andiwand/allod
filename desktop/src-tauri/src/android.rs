@@ -53,6 +53,9 @@ pub fn set_key_dir(dir: PathBuf) {
 /// that allowed it don't ask again), else the app's own, made once and kept, so "Always allow"
 /// holds.
 fn key_path() -> Result<PathBuf, String> {
+    // Two phones signing in at once make one key.
+    static MAKING: Mutex<()> = Mutex::new(());
+    let _making = MAKING.lock().map_err(err)?;
     if let Some(home) = std::env::home_dir() {
         let sdk = home.join(".android").join("adbkey");
         if sdk.is_file() {
@@ -103,7 +106,8 @@ fn usb_id(vendor: u16, product: u16) -> String {
 fn usb_state(e: &RustADBError) -> &'static str {
     match e {
         RustADBError::DeviceBusy => "busy",
-        RustADBError::UsbError(rusb::Error::Access) => "noperm",
+        // No rights to the device (Linux: udev rules), or no driver for it (Windows).
+        RustADBError::UsbError(rusb::Error::Access | rusb::Error::NotSupported) => "noperm",
         _ => "unauthorized",
     }
 }
@@ -138,16 +142,15 @@ fn usb_phones() -> Result<Vec<Phone>, String> {
         let state = match usb.get(&id) {
             Some(Usb::Ready(_)) => "ready",
             Some(Usb::Connecting) => "unauthorized",
-            Some(Usb::Failed(state)) => {
-                let state = *state;
+            // New, or failed last time: (again) in the background.
+            last => {
+                let state = match last {
+                    Some(Usb::Failed(state)) => *state,
+                    _ => "unauthorized",
+                };
                 usb.insert(id.clone(), Usb::Connecting);
                 connect_usb(id.clone(), info.vendor_id, info.product_id);
                 state
-            }
-            None => {
-                usb.insert(id.clone(), Usb::Connecting);
-                connect_usb(id.clone(), info.vendor_id, info.product_id);
-                "unauthorized"
             }
         };
         out.push(Phone {
@@ -335,7 +338,10 @@ pub fn open_app(id: &str, package: &str) -> Result<(), String> {
 
 /// Copies a file from the phone into `out`.
 pub fn pull(id: &str, path: &str, out: &mut dyn Write) -> Result<(), String> {
-    device(id)?.pull(path, out).map_err(err)
+    device(id)?.pull(path, out).map_err(|e| {
+        forget(id);
+        err(e)
+    })
 }
 
 #[cfg(test)]

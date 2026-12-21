@@ -14,7 +14,7 @@ use tauri::{Manager, State};
 use crate::copy::{Progress, Summary};
 use crate::plan::RemoteFile;
 
-/// Set by "Stop" in the window; the copy stops after the file it is on.
+/// Set by "Stop" in the window; the copy stops, also inside a file.
 #[derive(Default)]
 struct Copying {
     cancel: Arc<AtomicBool>,
@@ -78,7 +78,15 @@ async fn backup(
     on_progress: Channel<Progress>,
 ) -> Result<Summary, String> {
     copying.cancel.store(false, Ordering::Relaxed);
-    let phone_dir = PathBuf::from(target).join(folder_name(&phone));
+    let target = PathBuf::from(target);
+    // A disk that isn't connected: its path is not made anew.
+    if !target.is_dir() {
+        return Err(format!(
+            "The folder {} isn't there (a disk not connected?). Choose another.",
+            target.display()
+        ));
+    }
+    let phone_dir = target.join(folder_name(&phone));
     let folder = phone_dir.to_string_lossy().into_owned();
     let lister = id.clone();
     let items = blocking(move || {
