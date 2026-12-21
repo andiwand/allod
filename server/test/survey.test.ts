@@ -1,10 +1,10 @@
 // What a folder holds, app by app, for an admin adding it.
 
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { hasContent, spareFolder, survey } from "../src/survey.ts";
+import { hasContent, spareFolder, survey, writable } from "../src/survey.ts";
 
 let work: string;
 
@@ -146,8 +146,23 @@ it("marks what is added already", async () => {
   ]);
 });
 
-it("refuses what isn't a folder", async () => {
-  await expect(survey(join(work, "nothing"), [], "/spare")).rejects.toThrow();
+it("says of a folder not there yet whether Allod can make it", async () => {
+  const s = await survey(join(work, "nothing", "yet"), [], join(work, "spare", "photos"));
+  expect(s).toMatchObject({ exists: false, writable: true, spareWritable: true, apps: [] });
+});
+
+it.skipIf(process.getuid?.() === 0)("tells a folder Allod can't write to", async () => {
+  const root = await tree(join(work, "read-only"), ["IMG_1.jpg"]);
+  await chmod(root, 0o555);
+  try {
+    expect(await writable(root)).toBe(false);
+    expect(await writable(join(root, "below"))).toBe(false);
+    const s = await survey(root, [], join(work, "spare2", "photos"));
+    expect(s).toMatchObject({ exists: true, writable: false, spareWritable: true });
+    expect(s.apps.map((a) => a.app)).toEqual(["files", "photos"]);
+  } finally {
+    await chmod(root, 0o755);
+  }
 });
 
 it("keeps a shared Photos library's own data apart, by the folder's name", () => {

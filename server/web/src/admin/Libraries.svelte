@@ -38,15 +38,62 @@ const blank = () => ({
   folder: "",
   write: false,
 });
+/** Photos: a library Allod lays out, or a folder people already have, read in place. */
+let mode = $state<"layout" | "inplace">("layout");
+/** What the folder in question holds, and whether Allod can write there. */
+let check = $state<Survey | null>(null);
+/** Allod's own folder was given by hand: don't put the suggested one over it. */
+let pathTouched = false;
+const inside = (a: string, b: string) => isIn(a, b) || isIn(b, a);
+
+/** Looks at the folder given (names only), for the hints below it. */
+async function checkFolder() {
+  const p = (mode === "inplace" ? form.folder : form.path).trim();
+  if (form.app !== "photos" || !p.startsWith("/")) {
+    check = null;
+    return;
+  }
+  try {
+    const s = await get<Survey>(
+      `/api/admin/survey?path=${encodeURIComponent(p)}${form.ownerId ? `&owner=${form.ownerId}` : ""}${editing ? `&except=${editing.id}` : ""}`,
+    );
+    check = s;
+    // Allod's own folder: the one it suggests, unless it was given or still fits.
+    if (mode === "inplace" && !pathTouched && (!editing || !form.path || inside(form.path, p)))
+      form.path = s.spare;
+  } catch {
+    check = null;
+  }
+}
+const looksExisting = $derived(
+  mode === "layout" && !!check?.exists && !!check.apps.some((a) => a.app === "photos" && a.inPlace),
+);
+
+/** The folder given turned out to hold photos: read it in place instead. */
+function readInPlace() {
+  formError = "";
+  form.folder = form.path;
+  form.path = "";
+  mode = "inplace";
+  pathTouched = false;
+  checkFolder();
+}
+
 /** What to send about a folder read in place: set it, end it, or leave it. */
 const inPlaceOf = (was: Lib["inPlace"] | undefined) =>
   form.app !== "photos"
     ? {}
-    : form.folder.trim()
+    : mode === "inplace" && form.folder.trim()
       ? { inPlace: { folder: form.folder.trim(), write: form.write } }
       : was
         ? { inPlace: null }
         : {};
+
+/** Brings an error into view where it appears (the dialog may be scrolled). */
+function reveal(node: HTMLElement) {
+  node.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+let saved = $state(false);
 let formError = $state("");
 let addUser = $state("");
 let addRole = $state<"read" | "write">("read");
@@ -179,6 +226,10 @@ interface Suggestion {
 }
 interface Survey {
   path: string;
+  exists: boolean;
+  writable: boolean;
+  spare: string;
+  spareWritable: boolean;
   name: string;
   apps: Suggestion[];
   partial: boolean;
@@ -316,7 +367,12 @@ function openLib(l: Lib) {
   formError = "";
   viewing = null;
   opened = null;
+  mode = l.inPlace ? "inplace" : "layout";
+  check = null;
+  pathTouched = false;
+  saved = false;
   editing = l;
+  if (l.app === "photos") checkFolder();
 }
 
 async function create() {
@@ -339,6 +395,7 @@ async function create() {
 async function save() {
   if (!editing) return;
   formError = "";
+  saved = false;
   try {
     const ownerId = form.ownerId ? Number(form.ownerId) : null;
     await patch(`/api/admin/libraries/${editing.id}`, {
@@ -348,6 +405,7 @@ async function save() {
       ...inPlaceOf(editing.inPlace),
     });
     await load();
+    saved = true;
     onChange();
   } catch (e) {
     formError = (e as Error).message;
@@ -380,31 +438,59 @@ async function remove() {
 }
 </script>
 
-{#snippet inPlaceFields()}
-  <fieldset class="inplace">
-    <legend>An existing photo folder</legend>
-    <label class="field">
-      <span>Read in place</span>
-      <input class="input" bind:value={form.folder} placeholder="/photos/anna" />
-      <small>
-        Allod shows the photos in this folder as they are: nothing is renamed or moved, its folders are the albums, and
-        imports go to its <code>Imports/</code> subfolder. Allod's own notes stay in the folder above. Leave empty for a
-        library Allod lays out itself.
-      </small>
+{#snippet photoFields(edit: boolean)}
+  <div class="choice" role="radiogroup" aria-label="Which photos">
+    <label class="radio" class:on={mode === "layout"}>
+      <input type="radio" name="photo-mode" checked={mode === "layout"} onchange={() => { mode = "layout"; if (form.folder && !form.path) form.path = form.folder; checkFolder(); }} />
+      <span><strong>Allod lays it out</strong><small>A new or empty folder: Allod puts the photos in it, by year and month.</small></span>
     </label>
-    {#if form.folder.trim()}
-      <label class="check">
-        <input type="checkbox" bind:checked={form.write} />
-        <span>Allod may delete and replace files there<small>Without this, deleting a photo only hides it, and the better of two copies is shown, the other hidden.</small></span>
-      </label>
+    <label class="radio" class:on={mode === "inplace"}>
+      <input type="radio" name="photo-mode" checked={mode === "inplace"} onchange={() => { mode = "inplace"; if (!form.folder && form.path) readInPlace(); else checkFolder(); }} />
+      <span><strong>A folder I already have</strong><small>Shown as it is: nothing renamed or moved, its folders are the albums.</small></span>
+    </label>
+  </div>
+  {#if mode === "layout"}
+    <label class="field">
+      <span>Folder for the photos</span>
+      <input class="input" bind:value={form.path} placeholder="/data/shared/family/photos" required onchange={checkFolder} />
+      {#if edit}<small>Moving the folder is up to you; this only tells Allod where it is.</small>{/if}
+    </label>
+    {#if looksExisting}
+      <div class="hint">
+        <span>This looks like an existing photo folder ({check?.apps.find((a) => a.inPlace)?.found.replace(", read in place", "")}). Read it in place?</span>
+        <button class="btn small" type="button" onclick={readInPlace}>Read it in place</button>
+      </div>
+    {:else if check && !check.writable}
+      <p class="warn">Allod can't write to this folder, and laying out photos means writing there. For photos already in it, choose "A folder I already have".</p>
     {/if}
-  </fieldset>
+  {:else}
+    <label class="field">
+      <span>Your photo folder</span>
+      <input class="input" bind:value={form.folder} placeholder="/photos/anna" required onchange={checkFolder} />
+      <small>Imports go to its <code>Imports/</code> subfolder.</small>
+    </label>
+    {#if check && !check.exists}<p class="warn">There is no such folder on the server.</p>{/if}
+    <label class="check">
+      <input type="checkbox" bind:checked={form.write} />
+      <span>Allod may delete and replace files there<small>Without this, deleting a photo only hides it, and the better of two copies is shown, the other hidden.</small></span>
+    </label>
+    {#if form.write && check?.exists && !check.writable}<p class="warn">The folder is read-only for Allod: deleting and replacing won't work.</p>{/if}
+    <details class="more" open={!!check && form.path === check.spare && !check.spareWritable}>
+      <summary>More</summary>
+      <label class="field">
+        <span>Allod's own folder</span>
+        <input class="input" bind:value={form.path} oninput={() => (pathTouched = true)} required />
+        <small>For its notes: sidecars, albums, <code>allod.toml</code>. Outside the photo folder; Allod picks one in the data folder.</small>
+      </label>
+      {#if check && form.path === check.spare && !check.spareWritable}<p class="warn">Allod can't write to this folder.</p>{/if}
+    </details>
+  {/if}
 {/snippet}
 
 <div class="bar-top">
   <p class="muted">Every user has a folder of their own, with a library for each app. Shared folders live where you choose; the people you add can look at them or change them.</p>
   <div class="adds">
-    <button class="btn ghost" onclick={() => { form = blank(); formError = ""; creating = true; }}>One library</button>
+    <button class="btn ghost" onclick={() => { form = blank(); formError = ""; mode = "layout"; check = null; pathTouched = false; creating = true; }}>One library</button>
     <button class="btn" onclick={() => openAdd()}><Icon name="plus" size={18} /> Add folder</button>
   </div>
 </div>
@@ -649,7 +735,7 @@ async function remove() {
 <Dialog bind:open={creating} title="One library" width={500}>
   <form class="form" id="lib-form" onsubmit={(e) => { e.preventDefault(); create(); }}>
     <div class="tabs" role="tablist">
-      <button type="button" role="tab" aria-selected={form.app === "photos"} onclick={() => (form.app = "photos")}>Photos</button>
+      <button type="button" role="tab" aria-selected={form.app === "photos"} onclick={() => { form.app = "photos"; checkFolder(); }}>Photos</button>
       <button type="button" role="tab" aria-selected={form.app === "messages"} onclick={() => (form.app = "messages")}>Messages</button>
       <button type="button" role="tab" aria-selected={form.app === "files"} onclick={() => (form.app = "files")}>Files</button>
       <button type="button" role="tab" aria-selected={form.app === "mail"} onclick={() => (form.app = "mail")}>Mail</button>
@@ -659,9 +745,9 @@ async function remove() {
     </div>
     {#if form.app === "files"}<p class="muted">A folder on the server, shown as it is in Files to the people you add: to look at, or to change.</p>{/if}
     <label class="field"><span>Name</span><input class="input" bind:value={form.name} placeholder="Family" required /></label>
-    <label class="field"><span>Folder on the server</span><input class="input" bind:value={form.path} placeholder="/data/shared/family" required /><small>An existing folder works too: Allod reads what is there.</small></label>
-    {#if form.app === "photos"}{@render inPlaceFields()}{/if}
-    {#if formError}<p class="error-box">{formError}</p>{/if}
+    {#if form.app === "photos"}{@render photoFields(false)}
+    {:else}<label class="field"><span>Folder on the server</span><input class="input" bind:value={form.path} placeholder="/data/shared/family" required /><small>An existing folder works too: Allod reads what is there.</small></label>{/if}
+    {#if formError}<p class="error-box" use:reveal>{formError}</p>{/if}
   </form>
   {#snippet actions()}
     <button class="btn ghost" onclick={() => (creating = false)}>Cancel</button>
@@ -674,10 +760,14 @@ async function remove() {
   <Dialog bind:open={() => true, (v) => !v && (editing = null)} title={lib.name} width={540}>
     <form class="form" onsubmit={(e) => { e.preventDefault(); save(); }}>
       <label class="field"><span>Name</span><input class="input" bind:value={form.name} /></label>
-      <label class="field"><span>Folder on the server</span><input class="input" bind:value={form.path} /><small>Moving the folder is up to you; this only tells Allod where it is.</small></label>
+      {#if lib.app === "photos"}{@render photoFields(true)}
+      {:else}<label class="field"><span>Folder on the server</span><input class="input" bind:value={form.path} /><small>Moving the folder is up to you; this only tells Allod where it is.</small></label>{/if}
       {@render owners(form.ownerId, (v) => (form.ownerId = v))}
-      {#if lib.app === "photos"}{@render inPlaceFields()}{/if}
-      <button class="btn ghost small" type="submit">Save</button>
+      <div class="saving">
+        <button class="btn ghost small" type="submit">Save</button>
+        {#if saved && !formError}<small>Saved</small>{/if}
+      </div>
+      {#if formError}<p class="error-box" use:reveal>{formError}</p>{/if}
     </form>
     <div class="form">
       <h3>Members</h3>
@@ -701,7 +791,6 @@ async function remove() {
         <button class="btn small" disabled={!addUser} onclick={() => setMember(Number(addUser), addRole)}>Add</button>
       </div>
     </div>
-    {#if formError}<p class="error-box">{formError}</p>{/if}
     {#snippet actions()}<button class="btn" onclick={() => (editing = null)}>Done</button>{/snippet}
   </Dialog>
 {/if}
@@ -716,19 +805,6 @@ async function remove() {
 </Dialog>
 
 <style>
-  .inplace {
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 10px 14px 14px;
-    display: grid;
-    gap: 12px;
-    margin: 0;
-  }
-  .inplace legend {
-    font-weight: 600;
-    font-size: 13px;
-    padding: 0 4px;
-  }
   .check span {
     display: grid;
   }
@@ -751,6 +827,61 @@ async function remove() {
   li.empty img {
     opacity: 0.35;
     filter: grayscale(1);
+  }
+  .choice {
+    display: grid;
+    gap: 8px;
+    width: 100%;
+  }
+  .radio {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    cursor: pointer;
+  }
+  .radio.on {
+    border-color: var(--accent);
+    background: var(--hover);
+  }
+  .radio input {
+    margin-top: 3px;
+  }
+  .radio span {
+    display: grid;
+    gap: 2px;
+  }
+  .hint {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: var(--hover);
+  }
+  .warn {
+    color: var(--warn);
+    font-size: 13px;
+  }
+  .more {
+    width: 100%;
+  }
+  .more summary {
+    cursor: pointer;
+    font-weight: 600;
+    font-size: 13px;
+  }
+  .more[open] > .field {
+    margin-top: 10px;
+  }
+  .saving {
+    display: flex;
+    gap: 10px;
+    align-items: center;
   }
   .adds {
     display: flex;
@@ -851,7 +982,6 @@ async function remove() {
     justify-items: start;
   }
   .form > .field,
-  .form > .inplace,
   .form > .member {
     width: 100%;
   }

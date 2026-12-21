@@ -76,7 +76,7 @@ import {
   verifyPassword,
   withPiece,
 } from "./state.ts";
-import { filledOf, spareFolder, survey } from "./survey.ts";
+import { filledOf, spareFolder, survey, writable } from "./survey.ts";
 import { BROWSER_IMAGE, previewTools, thumbnail } from "./thumbs.ts";
 import { diskSpace } from "./usage.ts";
 import { offerZip, uniqueNames, type ZipEntry, zipName, zipRoutes } from "./zip.ts";
@@ -1956,7 +1956,9 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const owner = req.query.get("owner")
       ? ctx.state.userById(Number(req.query.get("owner")))
       : undefined;
-    const libraries = ctx.state.libraries();
+    // The library being edited isn't in the way of what it may become.
+    const except = Number(req.query.get("except"));
+    const libraries = ctx.state.libraries().filter((l) => l.id !== except);
     const known = await Promise.all(
       libraries.map(async (l) => ({ ...l, inPlace: (await ctx.inPlaceOf(l))?.folder })),
     );
@@ -1968,7 +1970,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     try {
       return await survey(root, known, spare);
     } catch {
-      throw new HttpError(404, `${root} is not a folder on the server`);
+      throw new HttpError(400, `${root} can't be read`);
     }
   });
 
@@ -1982,6 +1984,20 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     return id;
   };
 
+  /**
+   * A library's own folder must take writing: Allod keeps its notes there (all apps but Files,
+   * which can show a read-only folder to look at). Photos you have read in place instead.
+   */
+  const checkWritable = async (app: App, path: string, inPlace: boolean) => {
+    if (app === "files" || (await writable(path))) return;
+    throw new HttpError(
+      400,
+      app === "photos" && !inPlace
+        ? `Allod can't write to ${path}. For photos you already have there, choose "A folder I already have": Allod reads it in place and keeps its notes elsewhere.`
+        : `Allod can't write to ${path}, and the library keeps its own notes there. Give a folder Allod can write to.`,
+    );
+  };
+
   router.post("/api/admin/libraries", async (req) => {
     adminOf(req);
     const body = await readJson<{
@@ -1993,6 +2009,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     }>(req);
     const path = folder(body.path);
     const inPlace = body.inPlace === undefined ? undefined : inPlaceOption(body.inPlace);
+    await checkWritable(body.app as App, path, !!inPlace);
     const library = ctx.state.createLibrary({
       app: body.app as App,
       name: String(body.name ?? ""),
@@ -2025,6 +2042,13 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     if (owner !== undefined) patch.ownerId = owner;
     if (body.path !== undefined) {
       patch.path = folder(body.path);
+      const was = ctx.state.libraryById(libraryId(req));
+      if (was && patch.path !== was.path)
+        await checkWritable(
+          was.app,
+          patch.path,
+          body.inPlace !== undefined && body.inPlace !== null,
+        );
       await mkdir(patch.path, { recursive: true });
     }
     const before = ctx.state.libraryById(libraryId(req));
