@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Allod opens at once again.** Before showing anything, the app waited for the server to add up
+  the space your files take, a walk over every file (seconds on a big library), at most every
+  ten minutes and after every import. It now shows the last sum straight away and adds up again
+  behind it; the walk itself is about four times faster. The last sum is kept over restarts, and
+  is walked again only when something changed or after an hour, and only when someone asks, so
+  idle data disks may sleep.
+
 ## 0.22.0 — 2026-12-05
 
 - **Files: a calmer page.** The list of places on the left is gone; when you have more than one

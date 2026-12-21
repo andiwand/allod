@@ -132,7 +132,7 @@ export class Context {
   /** Documents people write in together. */
   readonly live: LiveDocs;
   readonly state: State;
-  readonly usage = new UsageCache();
+  readonly usage: UsageCache;
   readonly log: (line: string) => void;
   private readonly photos = new Map<string, Promise<PhotoLibrary>>();
   private readonly notes = new Map<string, NotesLibrary>();
@@ -170,6 +170,14 @@ export class Context {
     this.dataDir = resolve(options.dataDir);
     this.configDir = resolve(options.configDir ?? join(dirname(this.dataDir), "config"));
     this.state = new State(join(this.configDir, "state.sqlite"), this.dataDir);
+    // The last usage lives with the state (the config disk): showing it after a restart doesn't
+    // walk the data disks.
+    this.usage = new UsageCache({
+      store: {
+        load: () => this.state.setting("usage", {}),
+        save: (all) => this.state.setSetting("usage", all),
+      },
+    });
     this.trustProxy = options.trustProxy ?? false;
     this.vision = options.vision ?? clipVision(this.configDir);
     this.defaultImportRoots = (options.importRoots ?? []).map((p) => resolve(p));
@@ -796,13 +804,15 @@ export class Context {
   }
 
   /** Bytes a user uses: their own libraries and their uploads. */
-  async usedBytes(user: User): Promise<number> {
+  async usedBytes(user: User, opts: { stale?: boolean } = {}): Promise<number> {
     const folders = this.state
       .libraries()
       .filter((l) => l.ownerId === user.id)
       .map((l) => l.path);
     folders.push(this.uploadDir(user));
-    return this.usage.get(`user:${user.id}`, folders);
+    const key = `user:${user.id}`;
+    // Showing it may use the last value: a walk of a big library takes seconds.
+    return opts.stale ? this.usage.peek(key, folders) : this.usage.get(key, folders);
   }
 
   /** Throws if adding `bytes` to a library would go over its owner's quota (none: no limit). */

@@ -273,7 +273,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     return {
       user: publicUser(user),
       libraries: ctx.state.librariesFor(user.id),
-      usedBytes: await ctx.usedBytes(user),
+      usedBytes: await ctx.usedBytes(user, { stale: true }),
     };
   });
 
@@ -1807,7 +1807,10 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const users = ctx.state.users();
     return {
       users: await Promise.all(
-        users.map(async (u) => ({ ...publicUser(u), usedBytes: await ctx.usedBytes(u) })),
+        users.map(async (u) => ({
+          ...publicUser(u),
+          usedBytes: await ctx.usedBytes(u, { stale: true }),
+        })),
       ),
     };
   });

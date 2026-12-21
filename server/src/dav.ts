@@ -585,14 +585,15 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
       );
   }
 
+  /** For showing (clients ask in every sync): the last usage walked, no new walk to wait for. */
   async function quotaOf(owner: User | undefined, folder: string) {
     if (owner && owner.quotaBytes !== null) {
-      const used = await ctx.usedBytes(owner);
+      const used = await ctx.usedBytes(owner, { stale: true });
       return { used, available: Math.max(0, owner.quotaBytes - used) };
     }
     const disk = await diskSpace(folder);
     return {
-      ...(owner ? { used: await ctx.usedBytes(owner) } : {}),
+      ...(owner ? { used: await ctx.usedBytes(owner, { stale: true }) } : {}),
       ...(disk.total ? { available: disk.free } : {}),
     };
   }
