@@ -9,7 +9,7 @@ mod target;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -27,6 +27,33 @@ fn data_dir() -> Result<&'static Path, String> {
     DATA.get()
         .map(PathBuf::as_path)
         .ok_or_else(|| "the app has no folder of its own".into())
+}
+
+/// The server connected to, read once: each look into the keychain may ask the user for their
+/// password. Locked while reading, so two commands at once ask once.
+#[derive(Default)]
+struct Connected(Mutex<Option<Account>>);
+
+static CONNECTED: LazyLock<Connected> = LazyLock::new(Connected::default);
+
+impl Connected {
+    fn get(&self, load: impl FnOnce() -> Option<Account>) -> Result<Option<Account>, String> {
+        let mut kept = self.0.lock().map_err(|e| e.to_string())?;
+        if kept.is_none() {
+            *kept = load();
+        }
+        Ok(kept.clone())
+    }
+
+    fn set(&self, account: Option<Account>) -> Result<(), String> {
+        *self.0.lock().map_err(|e| e.to_string())? = account;
+        Ok(())
+    }
+}
+
+fn account() -> Result<Option<Account>, String> {
+    let dir = data_dir()?;
+    CONNECTED.get(|| Account::load(dir))
 }
 
 /// Set by "Stop" in the window; the copy stops, also inside a file.
@@ -101,7 +128,7 @@ struct ServerInfo {
 async fn server_account() -> Result<Option<ServerInfo>, String> {
     // The keychain may ask the user first: not on the main thread, the window would hang.
     blocking(|| {
-        Ok(Account::load(data_dir()?).map(|a| ServerInfo {
+        Ok(account()?.map(|a| ServerInfo {
             url: a.url,
             user: a.user,
         }))
@@ -124,6 +151,7 @@ async fn server_connect_answer(url: String, secret: String) -> Result<&'static s
             dav::Answer::Denied => "denied",
             dav::Answer::Approved(account) => {
                 account.save(data_dir()?)?;
+                CONNECTED.set(Some(account))?;
                 "connected"
             }
         })
@@ -135,7 +163,7 @@ async fn server_connect_answer(url: String, secret: String) -> Result<&'static s
 async fn server_sign_out() -> Result<(), String> {
     blocking(|| {
         Account::forget(data_dir()?);
-        Ok(())
+        CONNECTED.set(None)
     })
     .await
 }
@@ -144,7 +172,7 @@ async fn server_sign_out() -> Result<(), String> {
 #[tauri::command]
 async fn server_folders(path: String) -> Result<Vec<String>, String> {
     blocking(move || {
-        let account = Account::load(data_dir()?).ok_or("Sign in to the server first.")?;
+        let account = account()?.ok_or("Sign in to the server first.")?;
         Server::new(&account).folders(&path)
     })
     .await
@@ -167,7 +195,7 @@ async fn backup(
         let target: Box<dyn Target> = match target {
             Where::Folder(dir) => Box::new(Folder::open(Path::new(&dir), &name)?),
             Where::Server(dir) => {
-                let account = Account::load(data_dir()?).ok_or("Sign in to the server first.")?;
+                let account = account()?.ok_or("Sign in to the server first.")?;
                 Box::new(Server::open(&account, &dir, &name)?)
             }
         };
@@ -248,7 +276,23 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::folder_name;
+    use super::{Account, Connected, folder_name};
+
+    #[test]
+    fn looks_into_the_keychain_once() {
+        let account = Account {
+            url: "https://h/dav".into(),
+            user: "a".into(),
+            password: "b".into(),
+        };
+        let connected = Connected::default();
+        assert!(connected.get(|| None).unwrap().is_none());
+        assert!(connected.get(|| Some(account)).unwrap().is_some());
+        let again = connected.get(|| panic!("asked again")).unwrap();
+        assert_eq!(again.unwrap().user, "a");
+        connected.set(None).unwrap();
+        assert!(connected.get(|| None).unwrap().is_none());
+    }
 
     #[test]
     fn names_folders() {

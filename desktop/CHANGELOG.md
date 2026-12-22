@@ -5,6 +5,9 @@ the section of its version from here.
 
 ## Unreleased
 
+- **The keychain is asked once** each time the app runs, not for every folder opened and every
+  copy: macOS could ask for the password each time.
+
 ## 0.2.1 — 2026-12-22
 
 - **Connecting to the server works.** The app missed that it was allowed in the browser and
