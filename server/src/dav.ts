@@ -514,7 +514,7 @@ async function namedExtras(space: FileSpace, folder: string, way: readonly strin
     (e) => !e.dir || ![...way, folder].some((w) => w === e.path || w.startsWith(`${e.path}/`)),
   );
   if (!extras.length) return [];
-  extras.sort((a, b) => (a.path < b.path ? -1 : 1));
+  // In the order they were added: a name goes on meaning the same file when one is moved.
   return distinctNames(
     extras,
     (await space.list(folder)).map((e) => e.name),
@@ -560,7 +560,8 @@ async function follow(space: FileSpace, rel: readonly string[]): Promise<Followe
  * saves by deleting and writing anew still means the same file.
  */
 const takenOut = new Map<string, { path: string; at: number }>();
-const TAKEN_MS = 2 * 60_000;
+/** Short: another file of that name put there later must not go over the real one. */
+const TAKEN_MS = 10_000;
 const takenKey = (space: FileSpace, folder: string, name: string) =>
   `${space.root}\0${folder}\0${name}`;
 
@@ -1299,9 +1300,16 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
       label === undefined
         ? []
         : distinctNames(
-            index
-              .all({ labels: [label], limit: 1_000_000 })
-              .entries.sort((a, b) => (a.path < b.path ? -1 : 1)),
+            index.all({ labels: [label], limit: 1_000_000 }).entries.sort((a, b) =>
+              // The one known longest keeps the plain name when another comes.
+              (a.added ?? "") === (b.added ?? "")
+                ? a.path < b.path
+                  ? -1
+                  : 1
+                : (a.added ?? "") < (b.added ?? "")
+                  ? -1
+                  : 1,
+            ),
           );
     const file = name === undefined ? undefined : files.find((f) => f.shown === name);
     const there = more.length === 0 && (name !== undefined ? file : folder === undefined || label);

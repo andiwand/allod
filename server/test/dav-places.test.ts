@@ -100,7 +100,7 @@ it("lists them, and reads and writes the thing itself", async () => {
     await mkdir(join(root(), path, ".."), { recursive: true });
     await writeFile(join(root(), path), text);
   }
-  for (const path of ["S/Taxes/Invoice.txt", "S/Other/Invoice.txt", "S/Taxes/2024"])
+  for (const path of ["S/Other/Invoice.txt", "S/Taxes/Invoice.txt", "S/Taxes/2024"])
     expect((await show(path, "S/Club")).status).toBe(200);
   // Two of a name get different ones, the same each time.
   expect((await list("S/Club")).sort()).toEqual([
@@ -110,6 +110,11 @@ it("lists them, and reads and writes the thing itself", async () => {
     "S/Club/Minutes.txt",
   ]);
   expect((await dav("GET", at("S/Club/Invoice (2).txt"))).text).toBe("one");
+  // Also when one of them is moved.
+  await dav("MKCOL", at("S/A"));
+  await dav("MOVE", at("S/Taxes/Invoice.txt"), to("S/A/Invoice.txt"));
+  expect((await dav("GET", at("S/Club/Invoice (2).txt"))).text).toBe("one");
+  await dav("MOVE", at("S/A/Invoice.txt"), to("S/Taxes/Invoice.txt"));
   expect(await list("S/Club/2024")).toEqual(["S/Club/2024/Return.txt"]);
   expect((await dav("GET", at("S/Club/2024/Return.txt"))).text).toBe("return");
   expect((await dav("PUT", at("S/Club/Invoice (2).txt"), { body: "two" })).status).toBe(204);
@@ -178,8 +183,8 @@ it("has a folder for each label, to look at and to save in", async () => {
     anna.call("POST", `/api/files/${id}/labels`, { paths, add });
   await mkdir(join(root(), "L/Trip"), { recursive: true });
   await mkdir(join(root(), "L/Home"), { recursive: true });
-  await writeFile(join(root(), "L/Trip/plan.txt"), "trip");
   await writeFile(join(root(), "L/Home/plan.txt"), "home");
+  await writeFile(join(root(), "L/Trip/plan.txt"), "trip");
   await label(["L/Home/plan.txt"], ["to do", "a/b"]);
   await label(["L/Trip"], ["to do"]);
   const top = "/dav/My%20files%20by%20label";
