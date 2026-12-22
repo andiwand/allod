@@ -105,9 +105,11 @@ Connect, then copy. Nothing to prepare on the phone.
   app connects through the browser: the user types the address, allows the app in Allod (signed
   in as usual, the same code shown in both), and the app gets an app password of its own, which
   ends 90 days after its last use and is revoked under Devices and apps (see "Connecting an app"
-  in spec/files.md). It is kept in the system's keychain (macOS Keychain, Windows Credential
-  Manager, the Secret Service on Linux); without one, in the app's data folder, which only the
-  user can read. The folder is a place (`My files/Phones/`) or "Photos upload", which takes
+  in spec/files.md). The user chooses where it is kept, when connecting or later: in the system's
+  keychain (the default: macOS Keychain, Windows Credential Manager, the Secret Service on
+  Linux; without one, in the file), in a file in the app's data folder that only the user can
+  read (not encrypted), or nowhere, until the app quits. The keychain is read once each time the
+  app runs, as the system may ask the user each time. The folder is a place (`My files/Phones/`) or "Photos upload", which takes
   photos and videos into Photos (other files are left out and counted). A folder only to look
   at is told before anything is copied. Each file goes straight from the phone into its upload,
   nothing kept on this computer on the way; a file cut short is not kept (its length is sent

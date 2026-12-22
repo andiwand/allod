@@ -29,9 +29,19 @@ const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
 const PROPFIND: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getcontentlength/><D:getlastmodified/></D:prop></D:propfind>"#;
 
-/// The server connected to. The app password it got (see `connect`) is kept in the system's
-/// keychain; where there is none (Linux without a keyring), in the app's data folder, which only
-/// this user can read.
+/// Where the app password is kept, as the user chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Keep {
+    /// The system's keychain; where there is none (Linux without a keyring), a file.
+    Keychain,
+    /// The app's data folder, in a file only this user can read.
+    File,
+    /// Nowhere: gone when the app quits.
+    Nowhere,
+}
+
+/// The server connected to, with the app password it got (see `connect`).
 #[derive(Debug, Clone)]
 pub struct Account {
     /// The WebDAV root, as `https://allod.example/dav`.
@@ -45,7 +55,7 @@ pub struct Account {
 struct Saved {
     url: String,
     user: String,
-    /// Only when the keychain couldn't take it.
+    /// Only when kept in the file; else it is in the keychain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     password: Option<String>,
 }
@@ -57,53 +67,93 @@ fn keychain(saved: &Saved) -> Option<keyring::Entry> {
     keyring::Entry::new(KEYCHAIN, &format!("{}@{}", saved.user, saved.url)).ok()
 }
 
+fn saved(dir: &Path) -> Option<Saved> {
+    let text = std::fs::read_to_string(dir.join(ACCOUNT_FILE)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
 impl Account {
-    pub fn load(dir: &Path) -> Option<Self> {
-        let text = std::fs::read_to_string(dir.join(ACCOUNT_FILE)).ok()?;
-        let saved: Saved = serde_json::from_str(&text).ok()?;
-        let password = match &saved.password {
-            Some(p) => p.clone(),
-            None => keychain(&saved)?.get_password().ok()?,
+    /// The one kept, and where.
+    pub fn load(dir: &Path) -> Option<(Self, Keep)> {
+        let saved = saved(dir)?;
+        let (password, keep) = match &saved.password {
+            Some(p) => (p.clone(), Keep::File),
+            None => (keychain(&saved)?.get_password().ok()?, Keep::Keychain),
         };
-        Some(Self {
+        let account = Self {
             url: saved.url,
             user: saved.user,
             password,
-        })
+        };
+        Some((account, keep))
     }
 
-    pub fn save(&self, dir: &Path) -> Result<(), String> {
-        let mut saved = Saved {
+    /// Keeps it as chosen, and nowhere else any more. Answers where it is: a file when there is
+    /// no keychain.
+    pub fn save(&self, dir: &Path, keep: Keep) -> Result<Keep, String> {
+        let before = saved(dir);
+        let mut now = Saved {
             url: self.url.clone(),
             user: self.user.clone(),
             password: None,
         };
-        let kept = keychain(&saved).is_some_and(|k| k.set_password(&self.password).is_ok());
-        if !kept {
-            saved.password = Some(self.password.clone());
+        let keep = match keep {
+            Keep::Keychain
+                if keychain(&now).is_some_and(|k| k.set_password(&self.password).is_ok()) =>
+            {
+                Keep::Keychain
+            }
+            Keep::Keychain | Keep::File => {
+                now.password = Some(self.password.clone());
+                Keep::File
+            }
+            Keep::Nowhere => Keep::Nowhere,
+        };
+        if keep == Keep::Nowhere {
+            remove_file(dir)?;
+        } else {
+            write_file(dir, &now)?;
         }
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options
-            .open(dir.join(ACCOUNT_FILE))
-            .map_err(|e| e.to_string())?;
-        let text = serde_json::to_string(&saved).map_err(|e| e.to_string())?;
-        std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| e.to_string())
+        // The one before, unless it was just written over.
+        if let Some(before) = before
+            && before.password.is_none()
+            && (keep != Keep::Keychain || before.url != now.url || before.user != now.user)
+            && let Some(k) = keychain(&before)
+        {
+            let _ = k.delete_credential();
+        }
+        Ok(keep)
     }
 
     /// Forgets it here (the server keeps it until it is revoked or ends).
-    pub fn forget(dir: &Path) {
-        if let Some(saved) = std::fs::read_to_string(dir.join(ACCOUNT_FILE))
-            .ok()
-            .and_then(|t| serde_json::from_str::<Saved>(&t).ok())
+    pub fn forget(dir: &Path) -> Result<(), String> {
+        if let Some(saved) = saved(dir)
+            && saved.password.is_none()
             && let Some(k) = keychain(&saved)
         {
             let _ = k.delete_credential();
         }
-        let _ = std::fs::remove_file(dir.join(ACCOUNT_FILE));
+        remove_file(dir)
+    }
+}
+
+fn write_file(dir: &Path, saved: &Saved) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(dir.join(ACCOUNT_FILE))
+        .map_err(|e| e.to_string())?;
+    let text = serde_json::to_string(saved).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| e.to_string())
+}
+
+fn remove_file(dir: &Path) -> Result<(), String> {
+    match std::fs::remove_file(dir.join(ACCOUNT_FILE)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(()),
     }
 }
 
@@ -821,10 +871,9 @@ mod tests {
             panic!("not approved");
         };
         let tmp = tempfile::tempdir().unwrap();
-        account.save(tmp.path()).unwrap();
-        let saved = std::fs::read_to_string(tmp.path().join(ACCOUNT_FILE)).unwrap();
-        eprintln!("in the keychain: {}", !saved.contains("password"));
-        let loaded = Account::load(tmp.path()).unwrap();
+        let keep = account.save(tmp.path(), Keep::Keychain).unwrap();
+        eprintln!("kept: {keep:?}");
+        let (loaded, _) = Account::load(tmp.path()).unwrap();
         assert_eq!(loaded.password, account.password);
         assert!(
             Server::new(&loaded)
@@ -832,7 +881,7 @@ mod tests {
                 .unwrap()
                 .contains(&"My files".to_string())
         );
-        Account::forget(tmp.path());
+        Account::forget(tmp.path()).unwrap();
         assert!(
             keychain(&Saved {
                 url: account.url,
@@ -843,6 +892,31 @@ mod tests {
             .get_password()
             .is_err()
         );
+    }
+
+    /// Without the keychain: a test must not make the system ask.
+    #[test]
+    fn keeps_the_password_where_the_user_wants() {
+        let tmp = tempfile::tempdir().unwrap();
+        let account = Account {
+            url: "https://h/dav".into(),
+            user: "a".into(),
+            password: "secret".into(),
+        };
+        assert_eq!(account.save(tmp.path(), Keep::File), Ok(Keep::File));
+        let (loaded, keep) = Account::load(tmp.path()).unwrap();
+        assert_eq!((loaded.password.as_str(), keep), ("secret", Keep::File));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file = std::fs::metadata(tmp.path().join(ACCOUNT_FILE)).unwrap();
+            assert_eq!(file.permissions().mode() & 0o777, 0o600);
+        }
+        // Chosen anew: nothing stays behind.
+        assert_eq!(account.save(tmp.path(), Keep::Nowhere), Ok(Keep::Nowhere));
+        assert!(Account::load(tmp.path()).is_none());
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+        assert_eq!(Account::forget(tmp.path()), Ok(()));
     }
 
     #[test]

@@ -5,6 +5,10 @@ the section of its version from here.
 
 ## Unreleased
 
+- **Choose where the server's password is kept:** in the system's keychain (as before), in a file
+  of the app that only you can read (never asks, but isn't encrypted), or nowhere (connect again each
+  time). Chosen when connecting, and changed later where you pick the folder. The address is
+  remembered.
 - **The keychain is asked once** each time the app runs, not for every folder opened and every
   copy: macOS could ask for the password each time.
 

@@ -16,7 +16,7 @@ use tauri::ipc::Channel;
 use tauri::{Manager, State};
 
 use crate::copy::{Progress, Summary};
-use crate::dav::{Account, Server};
+use crate::dav::{Account, Keep, Server};
 use crate::plan::RemoteFile;
 use crate::target::{Folder, Target};
 
@@ -32,12 +32,15 @@ fn data_dir() -> Result<&'static Path, String> {
 /// The server connected to, read once: each look into the keychain may ask the user for their
 /// password. Locked while reading, so two commands at once ask once.
 #[derive(Default)]
-struct Connected(Mutex<Option<Account>>);
+struct Connected(Mutex<Option<(Account, Keep)>>);
 
 static CONNECTED: LazyLock<Connected> = LazyLock::new(Connected::default);
 
 impl Connected {
-    fn get(&self, load: impl FnOnce() -> Option<Account>) -> Result<Option<Account>, String> {
+    fn get(
+        &self,
+        load: impl FnOnce() -> Option<(Account, Keep)>,
+    ) -> Result<Option<(Account, Keep)>, String> {
         let mut kept = self.0.lock().map_err(|e| e.to_string())?;
         if kept.is_none() {
             *kept = load();
@@ -45,13 +48,13 @@ impl Connected {
         Ok(kept.clone())
     }
 
-    fn set(&self, account: Option<Account>) -> Result<(), String> {
+    fn set(&self, account: Option<(Account, Keep)>) -> Result<(), String> {
         *self.0.lock().map_err(|e| e.to_string())? = account;
         Ok(())
     }
 }
 
-fn account() -> Result<Option<Account>, String> {
+fn account() -> Result<Option<(Account, Keep)>, String> {
     let dir = data_dir()?;
     CONNECTED.get(|| Account::load(dir))
 }
@@ -122,18 +125,23 @@ enum Where {
 struct ServerInfo {
     url: String,
     user: String,
+    keep: Keep,
+}
+
+impl From<(Account, Keep)> for ServerInfo {
+    fn from((a, keep): (Account, Keep)) -> Self {
+        Self {
+            url: a.url,
+            user: a.user,
+            keep,
+        }
+    }
 }
 
 #[tauri::command]
 async fn server_account() -> Result<Option<ServerInfo>, String> {
     // The keychain may ask the user first: not on the main thread, the window would hang.
-    blocking(|| {
-        Ok(account()?.map(|a| ServerInfo {
-            url: a.url,
-            user: a.user,
-        }))
-    })
-    .await
+    blocking(|| Ok(account()?.map(ServerInfo::from))).await
 }
 
 /// Asks the server to connect this app: the page to allow it on, and the code it shows.
@@ -142,16 +150,20 @@ async fn server_connect(url: String) -> Result<dav::Asked, String> {
     blocking(move || dav::connect(&url)).await
 }
 
-/// Whether the user allowed it yet: `waiting`, `denied` or `connected` (then kept).
+/// Whether the user allowed it yet: `waiting`, `denied` or `connected` (then kept as chosen).
 #[tauri::command]
-async fn server_connect_answer(url: String, secret: String) -> Result<&'static str, String> {
+async fn server_connect_answer(
+    url: String,
+    secret: String,
+    keep: Keep,
+) -> Result<&'static str, String> {
     blocking(move || {
         Ok(match dav::answer_of(&url, &secret)? {
             dav::Answer::Waiting => "waiting",
             dav::Answer::Denied => "denied",
             dav::Answer::Approved(account) => {
-                account.save(data_dir()?)?;
-                CONNECTED.set(Some(account))?;
+                let keep = account.save(data_dir()?, keep)?;
+                CONNECTED.set(Some((account, keep)))?;
                 "connected"
             }
         })
@@ -162,8 +174,20 @@ async fn server_connect_answer(url: String, secret: String) -> Result<&'static s
 #[tauri::command]
 async fn server_sign_out() -> Result<(), String> {
     blocking(|| {
-        Account::forget(data_dir()?);
-        CONNECTED.set(None)
+        CONNECTED.set(None)?;
+        Account::forget(data_dir()?)
+    })
+    .await
+}
+
+/// Keeps the password somewhere else from now on.
+#[tauri::command]
+async fn server_keep(keep: Keep) -> Result<ServerInfo, String> {
+    blocking(move || {
+        let (account, _) = account()?.ok_or("Sign in to the server first.")?;
+        let keep = account.save(data_dir()?, keep)?;
+        CONNECTED.set(Some((account.clone(), keep)))?;
+        Ok((account, keep).into())
     })
     .await
 }
@@ -172,7 +196,7 @@ async fn server_sign_out() -> Result<(), String> {
 #[tauri::command]
 async fn server_folders(path: String) -> Result<Vec<String>, String> {
     blocking(move || {
-        let account = account()?.ok_or("Sign in to the server first.")?;
+        let (account, _) = account()?.ok_or("Sign in to the server first.")?;
         Server::new(&account).folders(&path)
     })
     .await
@@ -195,7 +219,7 @@ async fn backup(
         let target: Box<dyn Target> = match target {
             Where::Folder(dir) => Box::new(Folder::open(Path::new(&dir), &name)?),
             Where::Server(dir) => {
-                let account = account()?.ok_or("Sign in to the server first.")?;
+                let (account, _) = account()?.ok_or("Sign in to the server first.")?;
                 Box::new(Server::open(&account, &dir, &name)?)
             }
         };
@@ -268,6 +292,7 @@ pub fn run() {
             server_connect,
             server_connect_answer,
             server_sign_out,
+            server_keep,
             server_folders
         ])
         .run(tauri::generate_context!())
@@ -276,7 +301,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Account, Connected, folder_name};
+    use super::{Account, Connected, Keep, folder_name};
 
     #[test]
     fn looks_into_the_keychain_once() {
@@ -287,9 +312,14 @@ mod tests {
         };
         let connected = Connected::default();
         assert!(connected.get(|| None).unwrap().is_none());
-        assert!(connected.get(|| Some(account)).unwrap().is_some());
+        assert!(
+            connected
+                .get(|| Some((account, Keep::Keychain)))
+                .unwrap()
+                .is_some()
+        );
         let again = connected.get(|| panic!("asked again")).unwrap();
-        assert_eq!(again.unwrap().user, "a");
+        assert_eq!(again.unwrap().0.user, "a");
         connected.set(None).unwrap();
         assert!(connected.get(|| None).unwrap().is_none());
     }

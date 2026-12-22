@@ -12,7 +12,30 @@ let { onchoose }: { onchoose: (target: api.Target) => void } = $props();
 
 let onServer = $state(false);
 let account = $state<api.ServerInfo | null>(null);
-let address = $state("");
+const ADDRESS_KEY = "server-address";
+const KEEP_KEY = "server-keep";
+const keeps: { value: api.Keep; label: string; about: string }[] = [
+  {
+    value: "keychain",
+    label: "In the system's keychain",
+    about: "The system may ask you before the app can read it, on a Mac again after each update.",
+  },
+  {
+    value: "file",
+    label: "In a file of this app",
+    about: "Never asks. Not encrypted: programs you run, and copies of your disk, can read it.",
+  },
+  {
+    value: "nowhere",
+    label: "Don't keep it",
+    about:
+      "Forgotten when the app quits: you connect again each time, as a new entry in Devices and apps.",
+  },
+];
+let address = $state(localStorage.getItem(ADDRESS_KEY) ?? "");
+let keep = $state<api.Keep>(
+  keeps.find((k) => k.value === localStorage.getItem(KEEP_KEY))?.value ?? "keychain",
+);
 /** Asked to connect: waiting for the user's answer in the browser. */
 let asked = $state<api.Asked | null>(null);
 let stopAsking = () => {};
@@ -43,18 +66,34 @@ async function toServer() {
   onServer = true;
   await run(async () => {
     account = await api.serverAccount();
-    if (account) await go("/");
+    if (!account) return;
+    keep = account.keep;
+    await go("/");
   });
 }
+
+/** Chosen anew while connected. */
+const keepElsewhere = () =>
+  run(async () => {
+    try {
+      account = await api.serverKeep(keep);
+      localStorage.setItem(KEEP_KEY, keep);
+    } finally {
+      // Where it really is: a file when there is no keychain.
+      if (account) keep = account.keep;
+    }
+  });
 
 const connect = () =>
   run(async () => {
     const a = await api.serverConnect(address);
     asked = a;
+    localStorage.setItem(ADDRESS_KEY, address);
+    localStorage.setItem(KEEP_KEY, keep);
     stopAsking();
     stopAsking = poll(
       async () => {
-        const state = await api.serverConnectAnswer(address, a.secret);
+        const state = await api.serverConnectAnswer(address, a.secret, keep);
         return state === "waiting" ? undefined : state;
       },
       (state) => {
@@ -93,6 +132,18 @@ const up = () => run(() => go(path.replace(/\/[^/]+\/?$/, "") || "/"));
 const into = (name: string) => run(() => go(`${path === "/" ? "" : path}/${name}`));
 </script>
 
+{#snippet keeping(onchange?: () => void)}
+  <label class="field">
+    <span>Keep this app's password</span>
+    <select class="input" bind:value={keep} {onchange} disabled={busy}>
+      {#each keeps as k (k.value)}
+        <option value={k.value}>{k.label}</option>
+      {/each}
+    </select>
+  </label>
+  <p class="muted">{keeps.find((k) => k.value === keep)?.about}</p>
+{/snippet}
+
 {#if !onServer}
   <div class="actions">
     <button class="btn" onclick={onThisComputer}>
@@ -107,8 +158,8 @@ const into = (name: string) => run(() => go(`${path === "/" ? "" : path}/${name}
     <p>Allow it in your browser, signed in to Allod. It shows this code:</p>
     <p class="code">{asked.code}</p>
     <p class="muted">
-      The app gets a password of its own, kept in this computer's keychain. It ends 90 days after
-      it was last used, and you can revoke it in Allod under your name → Devices and apps.
+      The app gets a password of its own, not your account's. It ends 90 days after it was last
+      used, and you can revoke it in Allod under your name → Devices and apps.
     </p>
     <div class="actions">
       <button class="btn ghost" onclick={() => asked && openUrl(asked.page)}>Open the page again</button>
@@ -127,6 +178,7 @@ const into = (name: string) => run(() => go(`${path === "/" ? "" : path}/${name}
       <span>Your Allod's address</span>
       <input class="input" bind:value={address} placeholder="allod.example.org" required />
     </label>
+    {@render keeping()}
     <div class="actions">
       <button class="btn" disabled={busy}>Connect</button>
       <button type="button" class="btn quiet" onclick={() => (onServer = false)}>Back</button>
@@ -164,6 +216,7 @@ const into = (name: string) => run(() => go(`${path === "/" ? "" : path}/${name}
         left out.
       </p>
     {/if}
+    {@render keeping(keepElsewhere)}
     <div class="actions">
       <button class="btn" disabled={busy || path === "/"} onclick={() => onchoose({ server: path })}>
         Choose this folder

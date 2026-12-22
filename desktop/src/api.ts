@@ -26,9 +26,13 @@ export interface Summary {
 /** Where the copy goes: a folder here, or one on the server (`/My files/Phone`). */
 export type Target = { folder: string } | { server: string };
 
+/** Where the server's app password is kept: nowhere means until the app quits. */
+export type Keep = "keychain" | "file" | "nowhere";
+
 export interface ServerInfo {
   url: string;
   user: string;
+  keep: Keep;
 }
 
 export const serverAccount = () => invoke<ServerInfo | null>("server_account");
@@ -40,8 +44,9 @@ export interface Asked {
 }
 
 export const serverConnect = (url: string) => invoke<Asked>("server_connect", { url });
-export const serverConnectAnswer = (url: string, secret: string) =>
-  invoke<"waiting" | "denied" | "connected">("server_connect_answer", { url, secret });
+export const serverConnectAnswer = (url: string, secret: string, keep: Keep) =>
+  invoke<"waiting" | "denied" | "connected">("server_connect_answer", { url, secret, keep });
+export const serverKeep = (keep: Keep) => invoke<ServerInfo>("server_keep", { keep });
 export const serverSignOut = () => invoke<void>("server_sign_out");
 export const serverFolders = (path: string) => invoke<string[]>("server_folders", { path });
 
