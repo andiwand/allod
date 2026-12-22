@@ -73,7 +73,8 @@ Planned parts are marked as such.
     `<place>/.allod-keys/<k>.age`, encrypted for the place's recipients.
   - `n`: XChaCha20-Poly1305 with that key, a random 24-byte nonce and the associated data
     `allod name v1 <id>`, of `{"name":…,"type":…,"size":…,"modified":…}` (`type` a media
-    type, `size` the plain size, `modified` an ISO time).
+    type, `size` the plain size, `modified` an ISO time), and `"labels":[…]` if it has any (see
+    "Labels" in [`files.md`](files.md)).
   - `dir`: whether it is a folder (the admin sees that anyway).
   - A later line for the same id replaces an earlier one (a rename). A line whose file is gone
     is ignored; lines are dropped when the file is rewritten (renames, moves).

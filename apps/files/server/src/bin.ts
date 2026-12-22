@@ -24,6 +24,7 @@ import {
 import { basename, dirname, extname, join, relative, sep } from "node:path";
 import type { NameLine } from "@allod/seal";
 import { appendName, removeName } from "@allod/seal/node";
+import { cleanLabels, type LabelLine } from "./labels.ts";
 import { encryptedDiskName, type FileSpace, FileSpaceError, nameLine } from "./space.ts";
 
 /** The bin's folder at the root of a place (hidden, like every name starting with a dot). */
@@ -45,6 +46,9 @@ export interface BinItem {
   dir: boolean;
   /** An encrypted item's names line: its name is in it (see spec/encryption.md). */
   encrypted?: NameLine;
+  /** Its labels, and whether it was kept out of "All files": back with it when restored. */
+  labels?: string[];
+  hidden?: true;
 }
 
 const ID = /^[a-z0-9]{1,16}-[a-f0-9]{12}$/;
@@ -136,6 +140,10 @@ export class FileBin {
         size: typeof meta.size === "number" ? meta.size : 0,
         dir: info.isDirectory(),
         ...(encrypted && encrypted.dir === info.isDirectory() ? { encrypted } : {}),
+        ...(Array.isArray(meta.labels) && meta.labels.length
+          ? { labels: cleanLabels(meta.labels) }
+          : {}),
+        ...(meta.hidden === true ? { hidden: true as const } : {}),
       },
     };
   }
@@ -163,6 +171,9 @@ export class FileBin {
     };
     const line = await this.space.encryptedAt(abs);
     if (line) item.encrypted = line;
+    const said = await this.space.labelsAt(abs);
+    if (said?.labels.length) item.labels = said.labels;
+    if (said?.hidden) item.hidden = true;
     let copied = false;
     try {
       await mkdir(join(dir, "content"), { recursive: true });
@@ -182,7 +193,22 @@ export class FileBin {
     }
     for (const p of [dir, join(dir, "content"), join(dir, "item.json")]) await this.space.adopt(p);
     if (line) await removeName(dirname(abs), line.id).catch(() => {});
+    await this.space.dropLabels(abs);
     return item;
+  }
+
+  /** Gives what was restored to `target` its labels back. */
+  private async relabel(item: BinItem, target: string): Promise<void> {
+    await this.space.dropLabels(target);
+    if (!item.labels?.length && !item.hidden) return;
+    const info = await stat(target).catch(() => undefined);
+    const line: LabelLine = {
+      name: basename(target),
+      labels: item.labels ?? [],
+      ...(item.hidden ? { hidden: true } : {}),
+      ...(info?.isFile() ? { size: info.size, modified: info.mtime.toISOString() } : {}),
+    };
+    await this.space.giveLabels(target, line);
   }
 
   /** What is in the bin, newest first. */
@@ -234,6 +260,7 @@ export class FileBin {
           ? new FileSpaceError("it is there already", 409)
           : new FileSpaceError("it can't be put back");
       });
+      await this.relabel(item, target);
       await rm(read.dir, { recursive: true, force: true });
       return toPosix(relative(this.space.root, target));
     }
@@ -252,6 +279,7 @@ export class FileBin {
         },
       );
       if (taken) continue;
+      await this.relabel(item, target);
       await rm(read.dir, { recursive: true, force: true });
       return toPosix(relative(this.space.root, target));
     }

@@ -129,7 +129,10 @@ export class PlaceCrypt {
    * A file to upload encrypted: its id, its names line, and what to send (made piece by piece
    * from the plain file while it uploads, named `<id>.age`).
    */
-  async encryptFile(file: File): Promise<{ id: string; line: NameLine; source: UploadSource }> {
+  async encryptFile(
+    file: File,
+    labels: string[] = [],
+  ): Promise<{ id: string; line: NameLine; source: UploadSource }> {
     const id = newId();
     const sealing = await SealingFile.start(
       await this.encryptFor(),
@@ -141,6 +144,7 @@ export class PlaceCrypt {
       type: file.type || typeOf(file.name),
       size: file.size,
       modified: new Date(file.lastModified || Date.now()).toISOString(),
+      ...(labels.length ? { labels } : {}),
     });
     return {
       id,
@@ -192,6 +196,8 @@ export async function listFolder(
     size: number;
     modified: string;
     encrypted?: NameLine;
+    labels?: string[];
+    hidden?: true;
   }[]
 > {
   return (
@@ -203,6 +209,8 @@ export async function listFolder(
         size: number;
         modified: string;
         encrypted?: NameLine;
+        labels?: string[];
+        hidden?: true;
       }[];
     }>(`/api/files/${place}/list?path=${encodeURIComponent(path)}`)
   ).entries;

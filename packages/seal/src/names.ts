@@ -60,6 +60,8 @@ export interface NameDetails {
   size: number;
   /** ISO time of the last change. */
   modified: string;
+  /** Labels the user gave it (Files), if any. */
+  labels?: string[];
 }
 
 /** One line of `.allod-names.jsonl`. */
@@ -89,6 +91,7 @@ export function sealName(
       type: details.type,
       size: details.size,
       modified: details.modified,
+      ...(details.labels?.length ? { labels: details.labels } : {}),
     }),
   );
   const sealed = xchacha20poly1305(entry.key, nonce, aad(id)).encrypt(plain);
@@ -106,11 +109,13 @@ export function openName(key: Uint8Array, line: Pick<NameLine, "id" | "n">): Nam
       both.subarray(24),
     );
     const d = JSON.parse(new TextDecoder().decode(plain)) as Partial<NameDetails>;
+    const labels = Array.isArray(d.labels) ? d.labels.filter((l) => typeof l === "string") : [];
     return {
       name: String(d.name ?? ""),
       type: String(d.type ?? ""),
       size: Number(d.size ?? 0),
       modified: String(d.modified ?? ""),
+      ...(labels.length ? { labels } : {}),
     };
   } catch {
     throw new SealError("damaged", "An encrypted name doesn't open: it is damaged.");

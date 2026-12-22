@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Files opens on all your files.** Every file whatever its folder, newest first (or by name,
+  size or when it was added), narrowed by label, kind and words. The folders are one tap away, as
+  they were. Nothing moves on disk. A folder can be kept out of the list, a phone backup say.
+- **Labels in Files.** On files and folders (a folder's count for everything in it), one at a time
+  or on several chosen, and on files added while the list is narrowed to a label. They are kept in
+  a small hidden file in each folder and go along when things are moved, copied, deleted and
+  restored; encrypted files' labels are encrypted.
+- **Unsorted.** Files in no folder no longer lie among the folders, but behind one entry.
+- **Importing Google Drive again knows files you moved,** renamed or edited since (those imported
+  from this version on), and can label what it brings.
+- **Files' index is on the config disk,** and is brought up to date when something changed instead
+  of every two minutes, so idle data disks can sleep. It is made again once after the update.
+  Listing by date goes by the file's own date, not by when it was moved here.
+- **Fixed:** a new folder at the top of a place that encrypts everything had its name in the clear.
+
 - **Upright pictures fit the screen.** In Photos and in Files' preview, a picture taller than the
   window was only fitted to its width and ran off the bottom; now all of it is shown.
 

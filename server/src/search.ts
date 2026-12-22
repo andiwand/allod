@@ -2,39 +2,98 @@
 // files (names and the text of documents). Each app answers a few of its best; the web app shows
 // them together and leads into each app's own search for more. See "Search and AI" in PLAN.md.
 
+import { rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDocument, TextReader } from "@allod/documents-server";
-import { type FileHit, FileIndex } from "@allod/files-server";
+import { type FileHit, FileIndex, FileSpace, LABELS_FILE } from "@allod/files-server";
 import type { GalleryItem } from "@allod/photos-server";
+import { NAMES_FILE } from "@allod/seal";
 import type { Context } from "./context.ts";
 import type { Request, Router } from "./http.ts";
 import type { Library, User } from "./state.ts";
+import { TreeWatch } from "./watch.ts";
 
 /** Text files are read as they are; other documents through the renderer. */
 const PLAIN = /\.(txt|text|md|markdown|csv)$/i;
 const MAX_DOCUMENT = 50 * 1024 * 1024;
 
-const indexes = new Map<number, FileIndex>();
+/** A Files place's index, and whether it still says what is there. */
+interface PlaceIndex {
+  index: FileIndex;
+  root: string;
+  /** Tells when something in the place changes, so it isn't read again on a timer. */
+  watch: TreeWatch;
+  /** Something changed since the last reading began (or it wasn't read since the start). */
+  stale: boolean;
+  /** Read since the server started: reading it again is quick. */
+  read: boolean;
+  run?: Promise<void>;
+}
+const indexes = new Map<number, PlaceIndex>();
 
-/** A Files place's search index (a cache in the data folder's .cache). */
-export function fileIndex(ctx: Context, libraryId: number): FileIndex {
-  let index = indexes.get(libraryId);
-  if (!index) {
-    index = new FileIndex(join(ctx.dataDir, ".cache", "search", `files-${libraryId}.sqlite`));
-    indexes.set(libraryId, index);
-  }
-  return index;
+const indexPath = (ctx: Pick<Context, "configDir">, libraryId: number) =>
+  join(ctx.configDir, "cache", `files-${libraryId}.sqlite`);
+
+function removeIndex(path: string): void {
+  for (const end of ["", "-wal", "-shm"]) rmSync(`${path}${end}`, { force: true });
 }
 
-/** Something changed in a place: its index is read again at the next search. */
+/**
+ * A Files place's index: a cache on the config disk (looking at it leaves the data disks asleep),
+ * kept in step by watching the folder.
+ */
+function placeIndex(ctx: Context, lib: Pick<Library, "id" | "path">): PlaceIndex {
+  let place = indexes.get(lib.id);
+  // The library was given another folder.
+  if (place && place.root !== lib.path) {
+    closePlace(place);
+    place = undefined;
+  }
+  if (!place) {
+    // Where it was before 0.26, on the data disk.
+    removeIndex(join(ctx.dataDir, ".cache", "search", `files-${lib.id}.sqlite`));
+    const made: PlaceIndex = {
+      index: new FileIndex(indexPath(ctx, lib.id), lib.path),
+      root: lib.path,
+      stale: true,
+      read: false,
+      watch: new TreeWatch([lib.path], {
+        onChange: () => {
+          made.stale = true;
+        },
+        onFail: (error) => ctx.log(`files ${lib.path}: watching stopped (${error.message})`),
+        // Hidden names don't show, but for labels and the names of encrypted items.
+        skip: (name) => name.startsWith(".") && name !== LABELS_FILE && name !== NAMES_FILE,
+      }),
+    };
+    place = made;
+    indexes.set(lib.id, place);
+  }
+  return place;
+}
+
+function closePlace(place: PlaceIndex): void {
+  place.watch.close();
+  place.index.close();
+}
+
+/** Something changed in a place: its index is read again when it is next looked at. */
 export function staleFileIndex(libraryId: number): void {
-  const index = indexes.get(libraryId);
-  if (index && index.lastRefresh > 1) index.lastRefresh = 1;
+  const place = indexes.get(libraryId);
+  if (place) place.stale = true;
+}
+
+/** The library is gone: its index goes too. */
+export function dropFileIndex(ctx: Context, libraryId: number): void {
+  const place = indexes.get(libraryId);
+  if (place) closePlace(place);
+  indexes.delete(libraryId);
+  removeIndex(indexPath(ctx, libraryId));
 }
 
 export function closeFileIndexes(): void {
-  for (const i of indexes.values()) i.close();
+  for (const p of indexes.values()) closePlace(p);
   indexes.clear();
   void textReader?.close();
   textReader = undefined;
@@ -58,28 +117,63 @@ export function textFor(_ctx: Context) {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Without watching (too many folders, a system that can't), read again after two minutes. */
 const REFRESH_AFTER = 2 * 60_000;
 
+/** Reads the place again, until nothing changed while it was read. */
+function readPlace(ctx: Context, place: PlaceIndex): Promise<void> {
+  place.run ??= (async () => {
+    // From here on changes are told; those before are seen by the reading.
+    await place.watch.ready;
+    for (let n = 0; n < 5; n++) {
+      place.stale = false;
+      await place.index.list(place.root).catch((error) => {
+        place.stale = true;
+        throw error;
+      });
+      place.read = true;
+      // Files something else moved keep their labels.
+      const space = new FileSpace(place.root, { writable: true });
+      for (const { from, to } of place.index.moved())
+        if (await space.followLabels(from, to).catch(() => false)) place.stale = true;
+      if (!place.stale) break;
+    }
+    // Documents' text comes after, behind what is asked for.
+    void place.index.readTexts(place.root, textFor(ctx)).catch(() => {});
+  })().finally(() => {
+    delete place.run;
+  });
+  return place.run;
+}
+
 /**
- * A place's index, brought up to date: read again in the background when it is older than two
- * minutes; the first time, waited for a few seconds (a big folder is still being read after).
+ * A place's index, brought up to date when something changed: waited for a few seconds (a big
+ * folder read for the first time is still being read after: `reading`). `texts`: documents' text
+ * too. Without `wait`, a place not read since the server started answers what was known;
+ * `wait: "all"` waits however long the folders take (an import must not miss a file).
  */
-async function freshIndex(
+export async function freshIndex(
   ctx: Context,
-  lib: Library,
-  wait = true,
+  lib: Pick<Library, "id" | "path">,
+  options: { wait?: boolean | "all"; texts?: boolean } = {},
 ): Promise<{ index: FileIndex; reading: boolean }> {
-  const index = fileIndex(ctx, lib.id);
-  if (Date.now() - index.lastRefresh < REFRESH_AFTER) return { index, reading: false };
-  const run = index.refresh(lib.path, textFor(ctx)).catch(() => 0);
-  // Never read before: a big folder takes long; asked not to wait, it goes on behind.
-  if (!wait && index.lastRefresh === 0) return { index, reading: true };
-  // Never read, or changed through Allod since: waited for (reading again is quick).
-  if (index.lastRefresh <= 1) {
-    const done = await Promise.race([run.then(() => true), sleep(4000).then(() => false)]);
-    return { index, reading: !done };
+  const place = placeIndex(ctx, lib);
+  const { index } = place;
+  const old = !place.watch.ok && Date.now() - index.lastRefresh > REFRESH_AFTER;
+  const current = !place.stale && !old && !place.run;
+  if (current && !options.texts) return { index, reading: false };
+  const quick = place.read;
+  const run = (current ? Promise.resolve() : readPlace(ctx, place))
+    .then(() => (options.texts ? index.readTexts(place.root, textFor(ctx)) : undefined))
+    // A folder that isn't there (an unmounted drive): what was known stays.
+    .catch(() => {});
+  if (options.wait === false && !quick) return { index, reading: index.lastRefresh === 0 };
+  if (options.wait === "all") {
+    await run;
+    return { index, reading: false };
   }
-  return { index, reading: false };
+  const done = await Promise.race([run.then(() => true), sleep(4000).then(() => false)]);
+  return { index, reading: !done };
 }
 
 interface Group<T> {
@@ -217,7 +311,7 @@ export async function searchAll(
     } else if (lib.app === "files") {
       tasks.push(
         (async () => {
-          const { index, reading } = await freshIndex(ctx, lib);
+          const { index, reading } = await freshIndex(ctx, lib, { texts: true });
           const hits = index.search(q, 12);
           if (hits.length || reading) out.files.push({ library, hits, reading });
         })(),
@@ -256,7 +350,7 @@ export async function recentAll(ctx: Context, user: User): Promise<RecentResults
       tasks.push(
         (async () => {
           // What the index has: it is brought up to date behind, the home page doesn't wait.
-          const { index, reading } = await freshIndex(ctx, lib, false);
+          const { index, reading } = await freshIndex(ctx, lib, { wait: false });
           const hits = index.recent(8);
           if (hits.length || reading) out.files.push({ library, hits, reading });
         })(),

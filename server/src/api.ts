@@ -11,7 +11,15 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { DocumentError, isDocument } from "@allod/documents-server";
-import { BIN_DAYS, type Entry, FileBin, FileSpaceError, nameLine } from "@allod/files-server";
+import {
+  type AllSort,
+  BIN_DAYS,
+  type Entry,
+  FileBin,
+  type FileKind,
+  FileSpaceError,
+  nameLine,
+} from "@allod/files-server";
 import { type Message, MessagesLocked } from "@allod/messages-server";
 import type { GalleryItem } from "@allod/photos-server";
 import { encryptBytes, type NameLine, openName, sealName } from "@allod/seal";
@@ -63,7 +71,7 @@ import { liveRoutes } from "./live-docs.ts";
 import { mailRoutes } from "./mail.ts";
 import { notesRoutes } from "./notes.ts";
 import { photosEncryptionRoutes } from "./photos-encryption.ts";
-import { searchRoutes } from "./search.ts";
+import { freshIndex, searchRoutes } from "./search.ts";
 import { shareRoutes } from "./shares.ts";
 import { sharingRoutes } from "./sharing.ts";
 import {
@@ -1007,13 +1015,94 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   router.get("/api/files/:id/list", async (req) => {
     const { space, kind, single } = await place(req);
     return files(async () => ({
-      entries: await space.list(filePath(req)),
+      entries: await space.list(filePath(req), { labels: kind !== "photos" }),
       writable: space.writable && !single,
       // What is in the files may be changed (also where only one file is shared).
       editable: space.writable,
       encryption: await folderEncryption(space, kind, await space.resolve(filePath(req))),
       crumbs: await crumbsOf(space, filePath(req)),
     }));
+  });
+
+  /** A Files library with its index, for what shows it whatever the folders. */
+  const wholePlace = async (req: Request) => {
+    const p = await place(req);
+    if (p.kind !== "files") throw new HttpError(400, "this place only shows its folders");
+    const lib = ctx.access(userOf(req), libraryId(req));
+    // Says so if the folder isn't there (an unmounted drive), not what was known of it.
+    await files(async () => {
+      if (!(await stat(await p.space.resolve("")).catch(() => undefined))?.isDirectory())
+        throw new FileSpaceError("no such folder", 404);
+    });
+    return { ...p, ...(await freshIndex(ctx, lib)) };
+  };
+
+  /**
+   * "All files": every file of the place but those in folders kept out, sorted and narrowed. The
+   * encrypted ones come apart (`sealed`, with the first page): only the app can sort them.
+   */
+  router.get("/api/files/:id/all", async (req) => {
+    const { space, kind, index, reading } = await wholePlace(req);
+    const q = req.query;
+    const number = (name: string, most: number, otherwise: number) => {
+      const n = Number(q.get(name) ?? otherwise);
+      return Number.isInteger(n) && n >= 0 ? Math.min(n, most) : otherwise;
+    };
+    const sorts: AllSort[] = ["modified", "added", "name", "size"];
+    const kinds: FileKind[] = ["picture", "video", "audio", "document", "archive", "other"];
+    const fileKind = kinds.find((k) => k === q.get("kind"));
+    const offset = number("offset", Number.MAX_SAFE_INTEGER, 0);
+    return {
+      ...index.all({
+        sort: sorts.find((s) => s === q.get("sort")) ?? "modified",
+        reverse: q.get("reverse") === "1",
+        labels: q.getAll("label").slice(0, 12),
+        ...(fileKind ? { kind: fileKind } : {}),
+        q: (q.get("q") ?? "").slice(0, 200),
+        offset,
+        limit: number("limit", 2000, 200),
+      }),
+      ...(offset === 0
+        ? {
+            sealed: index.sealed(),
+            labels: index.labels(),
+            writable: space.writable,
+            encryption: await folderEncryption(space, kind, space.root),
+          }
+        : {}),
+      reading,
+    };
+  });
+
+  /** The labels in use in a place, to pick from. */
+  router.get("/api/files/:id/labels", async (req) => {
+    const { index } = await wholePlace(req);
+    return { labels: index.labels() };
+  });
+
+  /** Adds and takes away labels of files and folders. */
+  router.post("/api/files/:id/labels", async (req) => {
+    const { space, changed, kind } = await placeToChange(req);
+    if (kind === "photos") throw new HttpError(400, "photos have tags, in Photos");
+    const body = await readJson<{ paths?: unknown; add?: unknown; remove?: unknown }>(
+      req,
+      4 * 1024 * 1024,
+    );
+    const paths = strings(body.paths);
+    if (!paths.length) throw new HttpError(400, "which files?");
+    await files(() => space.label(paths, { add: strings(body.add), remove: strings(body.remove) }));
+    changed();
+    return { ok: true };
+  });
+
+  /** Keeps a folder out of "All files", or shows it there again. */
+  router.post("/api/files/:id/hidden", async (req) => {
+    const { space, changed, kind } = await placeToChange(req);
+    if (kind !== "files") throw new HttpError(400, "not in this place");
+    const body = await readJson<{ path?: string; hidden?: boolean }>(req);
+    await files(() => space.hideFolder(String(body.path ?? ""), body.hidden === true));
+    changed();
+    return { ok: true };
   });
 
   router.get("/api/files/:id/file", async (req) => {
@@ -1420,6 +1509,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       encrypted?: Record<string, unknown>;
       /** Kept plain even in a folder that encrypts (the user decrypted it on purpose). */
       plain?: boolean;
+      /** Labels for the plain files (encrypted ones have theirs in their names line). */
+      labels?: unknown;
     }>(req);
     const uploads = [...new Set(strings(body.uploads))].map((id) => {
       const upload = ctx.state.upload(id);
@@ -1466,6 +1557,10 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
         }
         await ctx.deleteUpload(upload.id);
       }
+      const labels = strings(body.labels);
+      const plain = placed.filter((p) => !encryptedNameOf(basename(p)));
+      if (labels.length && plain.length && kind !== "photos")
+        await files(() => space.label(plain, { add: labels }));
     } finally {
       if (placed.length) changed();
     }
@@ -2089,6 +2184,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     ctx.state.deleteLibrary(id);
     // What its lists were made of goes with it (the folder itself stays).
     if (lib) await rm(join(ctx.configDir, "cache", `${lib.app}-${lib.id}.json`), { force: true });
+    if (lib?.app === "files") ctx.forgetFiles(lib);
     return { ok: true };
   });
 

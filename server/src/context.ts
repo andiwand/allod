@@ -36,11 +36,12 @@ import type { ImapConnect } from "@allod/source-imap";
 import { Arrivals } from "./arrivals.ts";
 import { forgetDecrypted } from "./decrypt.ts";
 import { sealArrival } from "./files-encryption.ts";
+import { Imported } from "./imported.ts";
 import { type ImportKind, importKinds, type Progress } from "./imports.ts";
 import { Keys } from "./keys.ts";
 import { directLink, LinkError, openLink, pull, safeName, withExtension } from "./links.ts";
 import { LiveDocs } from "./live-docs.ts";
-import { closeFileIndexes, staleFileIndex } from "./search.ts";
+import { closeFileIndexes, dropFileIndex, freshIndex, staleFileIndex } from "./search.ts";
 import { Secrets } from "./secrets.ts";
 import {
   type App,
@@ -272,6 +273,7 @@ export class Context {
     for (const lib of this.mails.values()) (await lib.catch(() => undefined))?.close();
     await closeThumbnails();
     this.arrivalsDb?.close();
+    this.importedDb?.close();
     this.usage.close();
     this.state.close();
   }
@@ -422,6 +424,19 @@ export class Context {
   get arrivals(): Arrivals {
     this.arrivalsDb ??= new Arrivals(this.configDir, this.vault.derive("webdav-arrivals"));
     return this.arrivalsDb;
+  }
+
+  /** What imports into Files brought in; see imported.ts. */
+  private importedDb: Imported | undefined;
+  get imported(): Imported {
+    this.importedDb ??= new Imported(this.configDir, this.vault.derive("files-imported"));
+    return this.importedDb;
+  }
+
+  /** What was kept about a Files library besides its folder goes with it. */
+  forgetFiles(lib: Library): void {
+    dropFileIndex(this, lib.id);
+    this.imported.forget(lib.id);
   }
 
   /** Encrypts what arrives in a place (its root) for the place's recipients; see seal/node. */
@@ -1411,6 +1426,12 @@ export class Context {
                     ? sealArrival(this, space, into, rel, source)
                     : space.put(source, into, rel);
                 },
+                imported: {
+                  where: (rel: string, sha: string) => this.imported.where(lib.id, rel, sha),
+                  note: (rel: string, sha: string, at: string) =>
+                    this.imported.note(lib.id, rel, sha, at),
+                },
+                index: async () => (await freshIndex(this, lib, { wait: "all" })).index,
               },
             }
           : {}),
@@ -1427,6 +1448,7 @@ export class Context {
         finishedAt: new Date().toISOString(),
       });
       this.log(`import #${jobId}: done`);
+      if (lib.app === "files") staleFileIndex(lib.id);
       // New chats' pictures show in Photos.
       if (lib.app === "messages") this.queueLinkChats(lib);
       // New contacts name chats' numbers.

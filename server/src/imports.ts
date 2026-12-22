@@ -4,16 +4,17 @@
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { inTakeoutDrive, openPart } from "@allod/archive";
 import type { CalendarLibrary } from "@allod/calendar-server";
 import type { ContactsLibrary } from "@allod/contacts-server";
-import type { FileSpace } from "@allod/files-server";
+import { cleanLabel, type FileIndex, type FileSpace } from "@allod/files-server";
 import type { MailLibrary } from "@allod/mail-server";
 import type { MessageLibrary } from "@allod/messages-server";
 import type { NotesLibrary } from "@allod/notes-server";
 import { dhash, type LinkedFile, type PhotoLibrary, SURE } from "@allod/photos-server";
+import { encryptedNameOf } from "@allod/seal/node";
 import { basicAuth, readAccounts, syncAccount as syncDavAccount } from "@allod/source-dav";
 import { importFiles } from "@allod/source-files";
 import { importKeep } from "@allod/source-google-keep";
@@ -57,9 +58,17 @@ export interface ImportRun {
   dav?: { password: (account: string) => string | undefined };
   /**
    * Files: moves a file in at `rel` below `into` (folders made as needed, never over another
-   * file), encrypted on arrival where the folder says so. Returns where it went.
+   * file), encrypted on arrival where the folder says so. Returns where it went. `imported`: where
+   * an import before put a file; `index`: what is in the place now, to find it if it was moved.
    */
-  files?: { put: (source: string, into: string, rel: string) => Promise<string> };
+  files?: {
+    put: (source: string, into: string, rel: string) => Promise<string>;
+    imported?: {
+      where: (rel: string, sha256: string) => string | undefined;
+      note: (rel: string, sha256: string, at: string) => void;
+    };
+    index?: () => Promise<FileIndex>;
+  };
   /**
    * Photos: the pictures other apps keep that this library shows (a chat's, from the owner's
    * Messages archives), by source.
@@ -135,13 +144,40 @@ async function sha256(path: string): Promise<string> {
 
 /**
  * Google Drive from Takeout: the files under Takeout/Drive/, with their folders, into a Files
- * library. A file that is there already (same place, same bytes) is left; one that changed
- * since comes next to it ("Report (2).pdf"), as Files never overwrites.
+ * library. A file that is there already (same place, same bytes) is left, also one an import
+ * before brought that was moved since; one that changed comes next to it ("Report (2).pdf"), as
+ * Files never overwrites. With the option `label`, the folder they go into gets that label.
  */
 async function importDrive(run: ImportRun): Promise<Record<string, unknown>> {
   const space = run.library as FileSpace;
   const put = run.files?.put ?? ((source, into, rel) => space.put(source, into, rel));
   const into = text(run.options.folder) ?? "Google Drive";
+  const label = text(run.options.label);
+  if (label && !cleanLabel(label)) throw new Error("a label is 1 to 64 characters");
+  const known = run.files?.imported;
+  let index: Promise<FileIndex | undefined> | undefined;
+  /** Whether a file an import before put at `at` is still in the place, there or elsewhere. */
+  const stillThere = async (at: string, size: number, sha: string): Promise<boolean> => {
+    const isFile = (path: string) =>
+      space.file(path).then(
+        (abs) => abs,
+        () => undefined,
+      );
+    if (await isFile(at)) return true;
+    index ??= run.files?.index?.() ?? Promise.resolve(undefined);
+    const places = await index;
+    if (!places) return false;
+    // An encrypted file keeps its name on disk wherever it goes.
+    if (encryptedNameOf(basename(at))) {
+      for (const path of places.named(basename(at))) if (await isFile(path)) return true;
+      return false;
+    }
+    for (const path of places.ofSize(size)) {
+      const abs = await isFile(path);
+      if (abs && (await sha256(abs).catch(() => "")) === sha) return true;
+    }
+    return false;
+  };
   await mkdir(run.tmpDir, { recursive: true });
   const scratch = await mkdtemp(join(run.tmpDir, "drive-"));
   let added = 0;
@@ -180,19 +216,27 @@ async function importDrive(run: ImportRun): Promise<Record<string, unknown>> {
             createWriteStream(tmp),
           );
           if (entry.mtime) await utimes(tmp, entry.mtime, entry.mtime).catch(() => {});
+          const sha = hash.digest("hex");
+          const { size } = await stat(tmp);
+          const before = known?.where(rel, sha);
+          if (before !== undefined && (await stillThere(before, size, sha))) {
+            existing++;
+            return;
+          }
           const there = await space
             .resolve(`${into}/${rel}`)
             .then((abs) => stat(abs).then((info) => ({ abs, info })))
             .catch(() => undefined);
           if (
             there?.info.isFile() &&
-            there.info.size === entry.size &&
-            (await sha256(there.abs)) === hash.digest("hex")
+            there.info.size === size &&
+            (await sha256(there.abs)) === sha
           ) {
+            known?.note(rel, sha, `${into}/${rel}`);
             existing++;
             return;
           }
-          await put(tmp, "", `${into}/${rel}`);
+          known?.note(rel, sha, await put(tmp, "", `${into}/${rel}`));
           added++;
         } catch (error) {
           failed++;
@@ -205,6 +249,11 @@ async function importDrive(run: ImportRun): Promise<Record<string, unknown>> {
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
+  // One label on the folder counts for everything in it. Not there if nothing came.
+  if (label && added + existing > 0)
+    await space.label([into], { add: [label] }).catch((error: Error) => {
+      errors.push({ path: into, message: `the label wasn't set: ${error.message}` });
+    });
   return { files: done, added, existing, failed, errors };
 }
 
@@ -542,7 +591,10 @@ export const importKinds: ImportKind[] = [
     label: "Google Drive",
     hint: "Google Takeout's Drive (the Takeout .zip or .tgz parts): your files with their folders, into Files. Google Docs, Sheets and Slides come as Word, Excel and PowerPoint files. Importing again adds only what is new or changed.",
     accept: ".zip,.tgz,.gz,.tar",
-    options: [{ id: "folder", label: "Into the folder", placeholder: "Google Drive" }],
+    options: [
+      { id: "folder", label: "Into the folder", placeholder: "Google Drive" },
+      { id: "label", label: "Label them", placeholder: "None" },
+    ],
     run: importDrive,
   },
   {

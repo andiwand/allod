@@ -1,6 +1,8 @@
 <script lang="ts">
 // Files: folders on the server as they are. Your own, folders an admin gave you, and the folders
 // of your Photos libraries. Drop files or whole folders anywhere on the page to add them here.
+// Three views of a place: all its files whatever their folder (the first shown), its folders, and
+// the files in no folder ("Unsorted").
 
 import { DocumentView, isDocumentName, isEditableName } from "@allod/documents-web";
 import { type NameDetails, type NameLine, newId } from "@allod/seal";
@@ -35,7 +37,25 @@ import {
   zipBlob,
 } from "@allod/web-ui";
 import { untrack } from "svelte";
+import AllBar from "./AllBar.svelte";
+import {
+  compare,
+  countLabels,
+  distinct,
+  type Facts,
+  type Filter,
+  hasLabel,
+  type Kind,
+  type LabelCount,
+  matches,
+  merge,
+  narrowed,
+  SORTS,
+  type Sort,
+  sealedAbove,
+} from "./all.ts";
 import { listFolder, PlaceCrypt, typeOf } from "./crypt.ts";
+import LabelDialog from "./LabelDialog.svelte";
 
 interface Place {
   id: number;
@@ -54,6 +74,13 @@ interface Entry {
   modified: string;
   /** Encrypted (see spec/encryption.md): its names line; the name above is its id. */
   encrypted?: NameLine;
+  /** Its own labels (an encrypted item's are in its names line). */
+  labels?: string[];
+  /** A folder kept out of "All files". */
+  hidden?: true;
+  /** In "All files": when it came to the place, and the labels of the folders it is in. */
+  added?: string;
+  inherited?: string[];
 }
 interface Encryption {
   /** The folder whose rule encrypts what comes in here, or null. */
@@ -74,21 +101,26 @@ interface Sending {
   done: boolean;
   /** Encrypted in the browser as it goes (the folder encrypts what comes in). */
   encrypt: boolean;
+  /** Labels it gets: those "All files" is narrowed to. */
+  labels: string[];
 }
 
 let {
   placeId,
   path = "",
-  opened: shownName,
+  params,
   navigate,
 }: {
   placeId?: string;
   path?: string;
-  /** The file shown (a document, a picture or a video), by its name in the folder: it is in
-   *  the address (`?open=`), so a copied link shows it too, and Back closes it. */
-  opened?: string;
+  /** The address's: `open`, `view` and `label` (several). */
+  params: URLSearchParams;
   navigate: (path: string, replace?: boolean) => void;
 } = $props();
+
+/** The file shown (a document, a picture or a video), by its name in the folder (in "All files" by
+ *  its path): it is in the address, so a copied link shows it too, and Back closes it. */
+const shownName = $derived(params.get("open") ?? undefined);
 
 let places: Place[] | undefined = $state();
 let entries: Entry[] | undefined = $state();
@@ -109,6 +141,8 @@ let zipping = $state(false);
 $effect(() => {
   void place?.id;
   void path;
+  void view;
+  void wantedKey;
   choosing = false;
   chosen = [];
 });
@@ -131,7 +165,9 @@ async function downloadMany(list: Entry[], name?: string) {
         ? label(list[0] as Entry)
         : crumbs.length
           ? crumbLabel(crumbs.at(-1) as string, crumbs.length - 1)
-          : place.name);
+          : view === "loose"
+            ? "Unsorted"
+            : place.name);
     if (!list.some((e) => e.encrypted) || decryptsOnServer()) {
       await downloadZip(`/api/files/${id}/zip`, { paths: list.map((e) => e.path), name: title });
       return;
@@ -187,7 +223,7 @@ let preview: Entry | undefined = $state();
 let renaming: Entry | undefined = $state();
 let newName = $state("");
 let making = $state(false);
-let folderName = $state("");
+let newFolder = $state("");
 let moving: Entry | undefined = $state();
 let moveTo = $state("");
 let moveDirs: Entry[] | undefined = $state();
@@ -213,7 +249,40 @@ function save(key: string, value: string) {
 const place = $derived(places?.find((p) => String(p.id) === placeId) ?? places?.[0]);
 const crumbs = $derived(path.split("/").filter(Boolean));
 const base = $derived(place ? `/files/${place.id}` : "/files");
-const at = (p: string) => `${base}${p ? `/${p.split("/").map(encodeURIComponent).join("/")}` : ""}`;
+
+type View = "all" | "folders" | "loose";
+/** Someone's photos, and what is shared with them, show as folders only. */
+const wholePlace = $derived(place?.kind === "files");
+const view: View = $derived.by(() => {
+  if (!wholePlace || path) return "folders";
+  const v = params.get("view");
+  return v === "folders" || v === "loose" ? v : "all";
+});
+/** The labels "All files" is narrowed to (as one text, so it only changes when they do). */
+const wantedKey = $derived(
+  view === "all" ? JSON.stringify(distinct(params.getAll("label"))) : "[]",
+);
+const wanted: string[] = $derived(JSON.parse(wantedKey));
+
+/** A folder's address; the place's own is its list of folders. */
+const at = (p: string) =>
+  p
+    ? `${base}/${p.split("/").map(encodeURIComponent).join("/")}`
+    : `${base}${wholePlace ? "?view=folders" : ""}`;
+const allUrl = (labels: string[] = [], open?: string) => {
+  const q = new URLSearchParams(labels.map((l) => ["label", l]));
+  if (open !== undefined) q.set("open", open);
+  return `${base}${q.size ? `?${q}` : ""}`;
+};
+const looseUrl = $derived(`${base}?view=loose`);
+/** The address of what is shown now, with a file open or not. */
+function here(e?: Entry): string {
+  if (view === "all") return allUrl(wanted, e?.path);
+  const url = view === "loose" ? looseUrl : at(path);
+  return e ? `${url}${url.includes("?") ? "&" : "?"}open=${encodeURIComponent(e.name)}` : url;
+}
+/** What `open` in the address says of a file. */
+const refOf = (e: Entry) => (view === "all" ? e.path : e.name);
 const fileUrl = (e: Entry, download = false) =>
   `/api/files/${place?.id}/file${qs({ path: e.path, download: download ? "1" : undefined })}`;
 const thumbUrl = (e: Entry, size: "s" | "l" = "s") =>
@@ -230,14 +299,99 @@ const label = (e: { name: string; dir: boolean; encrypted?: NameLine }) =>
   e.encrypted ? (details(e)?.name ?? (e.dir ? "Encrypted folder" : "Encrypted file")) : e.name;
 const sizeOf = (e: Entry) => details(e)?.size ?? e.size;
 const changedOf = (e: Entry) => details(e)?.modified || e.modified;
-/** Folders first, then by the name shown (numbers in order). */
-const shown = $derived(
-  (entries ?? []).toSorted(
+const labelsOf = (e: { encrypted?: NameLine; labels?: string[] }) =>
+  e.encrypted ? (details(e)?.labels ?? []) : (e.labels ?? []);
+
+// ---------- all files ----------
+
+let words = $state("");
+/** The words asked for: what is typed, once typing pauses. */
+let q = $state("");
+let kind: Kind | "" = $state("");
+let sort: Sort = $state(SORTS.find((s) => s.id === load("allod.files.sort"))?.id ?? "modified");
+$effect(() => save("allod.files.sort", sort));
+$effect(() => {
+  const now = words.trim();
+  const t = setTimeout(() => (q = now), now ? 250 : 0);
+  return () => clearTimeout(t);
+});
+const filter: Filter = $derived({ labels: wanted, kind, words: q });
+
+/** How many plain files there are; `entries` holds the first pages of them. */
+let plainTotal = $state(0);
+let plainLabels: LabelCount[] = $state([]);
+/** The encrypted files, all of them, and the encrypted folders by path. */
+let sealedFiles: Entry[] = $state([]);
+let sealedFolders: Record<string, NameLine> = $state({});
+/** The server is still reading the folders. */
+let stillReading = $state(false);
+let loadingMore = $state(false);
+const PAGE = 200;
+const more = $derived(view === "all" && (entries?.length ?? 0) < plainTotal);
+
+/** The labels of the folders something is in (each once, also if several have it). */
+const inheritedOf = (e: Entry) =>
+  distinct([
+    ...(e.inherited ?? []),
+    ...sealedAbove(e.path, sealedFolders).flatMap((line) => labelsOf({ encrypted: line })),
+  ]);
+const factsOf = (e: Entry): Facts => ({
+  name: label(e),
+  size: sizeOf(e),
+  modified: changedOf(e),
+  added: e.added ?? e.modified,
+  labels: [...labelsOf(e), ...inheritedOf(e)],
+});
+/** Encrypted files that fit; one whose name isn't open fits only when everything shows. */
+const sealedShown = $derived(
+  view !== "all"
+    ? []
+    : sealedFiles.filter((e) => !narrowed(filter) || (details(e) && matches(factsOf(e), filter))),
+);
+const allLabels = $derived(
+  countLabels(
+    plainLabels,
+    sealedFiles.map((e) => distinct([...labelsOf(e), ...inheritedOf(e)])),
+  ),
+);
+/** The folder a file is in, by the names shown; "" for one in no folder. */
+const folderName = (e: Entry) =>
+  e.path
+    .split("/")
+    .slice(0, -1)
+    .map((name, i, parts) => {
+      const line = sealedFolders[parts.slice(0, i + 1).join("/")];
+      return line ? label({ name, dir: true, encrypted: line }) : name;
+    })
+    .join("/");
+function toggleLabel(l: string) {
+  const without = wanted.filter((w) => w.toLowerCase() !== l.toLowerCase());
+  navigate(allUrl(without.length < wanted.length ? without : [...wanted, l]));
+}
+
+/** The files in no folder: an entry of its own in the list of folders. */
+const loose = $derived(
+  wholePlace && view === "folders" && !path ? (entries ?? []).filter((e) => !e.dir) : [],
+);
+/** Folders first, then by the name shown (numbers in order); all files as they are sorted. */
+const shown = $derived.by(() => {
+  const list = entries ?? [];
+  if (view === "all") {
+    const by = compare(sort);
+    return merge(list, sealedShown, (a, b) => by(factsOf(a), factsOf(b)), more);
+  }
+  const some =
+    view === "loose"
+      ? list.filter((e) => !e.dir)
+      : wholePlace && !path
+        ? list.filter((e) => e.dir)
+        : list;
+  return some.toSorted(
     (a, b) =>
       Number(b.dir) - Number(a.dir) ||
       label(a).localeCompare(label(b), undefined, { numeric: true }),
-  ),
-);
+  );
+});
 const crumbLabel = (c: string, i: number) => {
   const line = crumbLines[i];
   return line ? label({ name: c, dir: true, encrypted: line }) : c;
@@ -259,6 +413,8 @@ $effect(() => {
     untrack(() =>
       reveal([
         ...(entries ?? []).map((e) => e.encrypted),
+        ...sealedFiles.map((e) => e.encrypted),
+        ...Object.values(sealedFolders),
         ...crumbLines,
         ...(moveDirs ?? []).map((e) => e.encrypted),
         ...(bin?.items ?? []).map((i) => i.encrypted),
@@ -283,10 +439,95 @@ async function loadPlaces() {
 }
 loadPlaces();
 
+/** The last asked for: an answer to an earlier question is dropped. */
+let turn = 0;
+let again: ReturnType<typeof setTimeout> | undefined;
+$effect(() => () => clearTimeout(again));
+
+interface AllPage {
+  entries: Entry[];
+  total: number;
+  reading: boolean;
+  sealed?: { files: Entry[]; folders: Record<string, NameLine> };
+  labels?: LabelCount[];
+  writable?: boolean;
+  encryption?: Encryption;
+}
+function askAll(id: number, offset: number, limit: number) {
+  const p = new URLSearchParams(wanted.map((l) => ["label", l]));
+  p.set("sort", sort === "modified-reverse" ? "modified" : sort);
+  if (sort === "modified-reverse") p.set("reverse", "1");
+  if (kind) p.set("kind", kind);
+  if (q) p.set("q", q);
+  p.set("offset", String(offset));
+  p.set("limit", String(limit));
+  return get<AllPage>(`/api/files/${id}/all?${p}`);
+}
+
+async function refreshAll(id: number) {
+  const mine = ++turn;
+  clearTimeout(again);
+  try {
+    // As many as were loaded, so the page stays where it is.
+    const res = await askAll(id, 0, Math.min(2000, Math.max(PAGE, entries?.length ?? 0)));
+    if (mine !== turn) return;
+    const sealed = res.sealed ?? { files: [], folders: {} };
+    await reveal([...sealed.files.map((e) => e.encrypted), ...Object.values(sealed.folders)]);
+    if (mine !== turn) return;
+    entries = res.entries;
+    plainTotal = res.total;
+    sealedFiles = sealed.files;
+    sealedFolders = sealed.folders;
+    plainLabels = res.labels ?? [];
+    writable = editable = res.writable ?? false;
+    encryption = res.encryption;
+    crumbLines = [];
+    stillReading = res.reading;
+    error = "";
+    if (res.reading) again = setTimeout(() => view === "all" && refresh(), 3000);
+  } catch (e) {
+    if (mine !== turn) return;
+    entries = [];
+    plainTotal = 0;
+    sealedFiles = [];
+    stillReading = false;
+    error = (e as Error).message;
+  }
+}
+
+async function loadMore() {
+  if (!place || !more || loadingMore) return;
+  loadingMore = true;
+  const mine = turn;
+  try {
+    const res = await askAll(place.id, entries?.length ?? 0, PAGE);
+    if (mine !== turn) return;
+    // What came in meanwhile moves the pages: nothing twice.
+    const there = new Set(entries?.map((e) => e.path));
+    const fresh = res.entries.filter((e) => !there.has(e.path));
+    entries = [...(entries ?? []), ...fresh];
+    plainTotal = fresh.length ? res.total : entries.length;
+  } catch (e) {
+    if (mine === turn) error = (e as Error).message;
+  } finally {
+    loadingMore = false;
+  }
+}
+/** Loads the next page when the end of the list comes near. */
+function nearEnd(node: HTMLElement) {
+  const o = new IntersectionObserver((seen) => seen.some((s) => s.isIntersecting) && loadMore(), {
+    rootMargin: "600px",
+  });
+  o.observe(node);
+  return { destroy: () => o.disconnect() };
+}
+
 async function refresh() {
   const id = place?.id;
   const at = path;
   if (id === undefined) return;
+  if (view === "all") return refreshAll(id);
+  const mine = ++turn;
   try {
     const res = await get<{
       entries: Entry[];
@@ -295,9 +536,9 @@ async function refresh() {
       encryption: Encryption;
       crumbs: (NameLine | null)[];
     }>(`/api/files/${id}/list${qs({ path: at })}`);
-    if (id !== place?.id || at !== path) return;
+    if (mine !== turn) return;
     await reveal([...res.entries.map((e) => e.encrypted), ...res.crumbs]);
-    if (id !== place?.id || at !== path) return;
+    if (mine !== turn) return;
     entries = res.entries;
     writable = res.writable;
     editable = res.editable;
@@ -305,7 +546,7 @@ async function refresh() {
     crumbLines = res.crumbs;
     error = "";
   } catch (e) {
-    if (id !== place?.id || at !== path) return;
+    if (mine !== turn) return;
     entries = [];
     error = (e as Error).message;
   }
@@ -314,8 +555,23 @@ async function refresh() {
 $effect(() => {
   void place?.id;
   void path;
+  void view;
   entries = undefined;
+  sealedFiles = [];
+  sealedFolders = {};
   untrack(refresh);
+});
+// Narrowed or sorted otherwise: what is there stays until the answer comes.
+let asked = "";
+$effect(() => {
+  const now = [wantedKey, kind, sort, q].join("\0");
+  untrack(() => {
+    if (view === "all" && asked && asked !== now && entries) {
+      entries = entries.slice(0, PAGE);
+      refresh();
+    }
+    asked = now;
+  });
 });
 
 /** The plain address of the encrypted file shown in the preview. */
@@ -348,7 +604,7 @@ function beside(by: 1 | -1): Entry | undefined {
 /** Shows the file beside: the address changes in place (Back still leaves the preview). */
 function step(by: 1 | -1) {
   const to = beside(by);
-  if (to) navigate(`${at(path)}?open=${encodeURIComponent(to.name)}`, true);
+  if (to) navigate(here(to), true);
 }
 /** Pictures a browser shows itself: zoomed in, the file instead of the large thumbnail. */
 const SHARP = /\.(jpe?g|png|gif|webp|avif)$/i;
@@ -356,13 +612,19 @@ const SHARP = /\.(jpe?g|png|gif|webp|avif)$/i;
 /** Opens a folder, or shows a file: by the address, which `opened` then follows. */
 function open(e: Entry) {
   if (e.dir) return navigate(at(e.path));
-  if (shownHere(e)) return navigate(`${at(path)}?open=${encodeURIComponent(e.name)}`);
+  if (shownHere(e)) return navigate(here(e));
   window.open(fileUrl(e), "_blank", "noopener");
 }
 
 /** Closes what is shown: the address goes back to the folder. */
 function shut() {
-  navigate(at(path));
+  navigate(here());
+}
+
+/** A file "All files" hasn't loaded (yet), by its path. */
+async function locate(id: number, path: string): Promise<Entry | undefined> {
+  const list = await listFolder(id, parentOf(path)).catch(() => []);
+  return list.find((e) => e.path === path && !e.dir);
 }
 
 /** The name being opened (an encrypted file may wait for its key): not opened twice. */
@@ -381,16 +643,21 @@ $effect(() => {
       if (preview) closePreview();
       return;
     }
-    if (!list || showing === name || (reading ?? preview)?.name === name) return;
-    const e = list.find((x) => x.name === name && !x.dir);
-    if (!e) return;
+    const current = reading ?? preview;
+    if (!list || !place || showing === name || (current && refOf(current) === name)) return;
+    const e = [...list, ...sealedFiles].find((x) => refOf(x) === name && !x.dir);
+    if (!e && view !== "all") return;
+    const id = place.id;
     reading = undefined;
     if (preview) closePreview();
     // A file that only downloads (encrypted, of no kind shown here) leaves the address as it was.
     showing = name;
-    show(e).finally(() => {
+    (async () => {
+      const found = e ?? (await locate(id, name));
+      if (found && shownName === name) await show(found);
+    })().finally(() => {
       showing = "";
-      if (!reading && !preview && shownName === name) navigate(at(path), true);
+      if (!reading && !preview && shownName === name) navigate(here(), true);
     });
   });
 });
@@ -489,7 +756,7 @@ function add(files: Picked[]) {
   const into = path;
   const id = place.id;
   // The folder encrypts what comes in: encrypted here, before it leaves the device.
-  const encrypt = !!encryption?.rule;
+  const encrypt = encryption?.rule !== null && encryption?.rule !== undefined;
   sending = [
     ...sending.filter((s) => !s.done),
     ...files.map((p) => ({
@@ -501,6 +768,7 @@ function add(files: Picked[]) {
       received: 0,
       done: false,
       encrypt,
+      labels: wanted,
     })),
   ];
   pump();
@@ -521,7 +789,7 @@ async function send(item: Sending) {
     if (item.encrypt && crypt?.place === item.place) {
       const c = crypt;
       const folder = await encryptedFolders(c, item.into, item.folder);
-      const sealed = await c.encryptFile(item.file);
+      const sealed = await c.encryptFile(item.file, item.labels);
       const source: UploadSource = sealed.source;
       info = await createUpload(source, folder);
       info = await upload(
@@ -538,7 +806,11 @@ async function send(item: Sending) {
     } else {
       info = await createUpload(item.file, item.folder);
       info = await upload(item.file, info, (received) => update({ received }), controller.signal);
-      await post(`/api/files/${item.place}/upload`, { path: item.into, uploads: [info.id] });
+      await post(`/api/files/${item.place}/upload`, {
+        path: item.into,
+        uploads: [info.id],
+        labels: item.labels,
+      });
     }
     update({ received: item.file.size, done: true });
   } catch (e) {
@@ -569,9 +841,10 @@ function encryptedFolders(c: PlaceCrypt, into: string, folder: string): Promise<
       const parent = await encryptedFolders(c, into, parts.slice(0, -1).join("/"));
       const name = parts.at(-1) as string;
       if (!parent && into === path) {
-        const there = (entries ?? []).find(
-          (e) => e.dir && e.encrypted && details(e)?.name === name,
-        );
+        // "All files" has no folders to look at.
+        const list = view === "all" ? await listFolder(c.place, into) : (entries ?? []);
+        await reveal(list.map((e) => e.encrypted));
+        const there = list.find((e) => e.dir && e.encrypted && details(e)?.name === name);
         if (there) return there.name;
       }
       const line = await c.seal(
@@ -615,16 +888,18 @@ function onDrop(e: DragEvent) {
 async function makeFolder() {
   if (!place) return;
   try {
-    if (encryption?.rule && crypt) {
+    // The rule may be the place's own folder: "".
+    if (encryption?.rule !== null && encryption?.rule !== undefined) {
+      if (!crypt) return;
       const line = await crypt.seal(
         newId(),
-        { name: folderName.trim(), type: "", size: 0, modified: new Date().toISOString() },
+        { name: newFolder.trim(), type: "", size: 0, modified: new Date().toISOString() },
         true,
       );
       await post(`/api/files/${place.id}/folder`, { path, name: line.id, encrypted: line });
-    } else await post(`/api/files/${place.id}/folder`, { path, name: folderName.trim() });
+    } else await post(`/api/files/${place.id}/folder`, { path, name: newFolder.trim() });
     making = false;
-    folderName = "";
+    newFolder = "";
     await refresh();
   } catch (e) {
     error = (e as Error).message;
@@ -686,7 +961,13 @@ async function encryptItem(e: Entry) {
       if (item.dir) {
         const line = await c.seal(
           newId(),
-          { name: item.name, type: "", size: 0, modified: item.modified },
+          {
+            name: item.name,
+            type: "",
+            size: 0,
+            modified: item.modified,
+            ...(item.labels?.length ? { labels: item.labels } : {}),
+          },
           true,
         );
         const made = await post<{ path: string }>(`/api/files/${id}/folder`, {
@@ -694,6 +975,7 @@ async function encryptItem(e: Entry) {
           name: line.id,
           encrypted: line,
         });
+        if (item.hidden) await post(`/api/files/${id}/hidden`, { path: made.path, hidden: true });
         for (const child of await listFolder(id, item.path)) await one(child, made.path);
       } else if (!item.encrypted) {
         const res = await fetch(`/api/files/${id}/file${qs({ path: item.path })}`);
@@ -702,7 +984,7 @@ async function encryptItem(e: Entry) {
           type: typeOf(item.name),
           lastModified: Date.parse(item.modified),
         });
-        const sealed = await c.encryptFile(file);
+        const sealed = await c.encryptFile(file, item.labels);
         await putFile(id, into, sealed.source, {}, sealed.line);
       } else {
         // Encrypted already (inside a folder being encrypted): moved along as it is.
@@ -744,6 +1026,9 @@ async function decryptItem(e: Entry) {
             name: `${name} (decrypted)`,
           }),
         );
+        if (d?.labels?.length)
+          await post(`/api/files/${id}/labels`, { paths: [made.path], add: d.labels });
+        if (item.hidden) await post(`/api/files/${id}/hidden`, { path: made.path, hidden: true });
         for (const child of await listFolder(id, item.path)) await one(child, made.path);
       } else if (item.encrypted && d) {
         const plain = await c.bytes(item.path);
@@ -751,7 +1036,7 @@ async function decryptItem(e: Entry) {
           type: d.type,
           lastModified: Date.parse(d.modified) || Date.now(),
         });
-        await putFile(id, into, file, { plain: true });
+        await putFile(id, into, file, { plain: true, labels: d.labels ?? [] });
       } else {
         await post(`/api/files/${id}/move`, { path: item.path, to: into, name: item.name });
         return;
@@ -786,11 +1071,13 @@ async function setRule(on: boolean) {
 async function encryptHere() {
   confirmAll = false;
   encryptionOpen = false;
-  for (const e of shown.filter((x) => !x.encrypted)) await encryptItem(e);
+  for (const e of (entries ?? []).filter((x) => !x.encrypted)) await encryptItem(e);
 }
 
-const plainHere = $derived(shown.filter((e) => !e.encrypted).length);
-const encryptedHere = $derived(shown.filter((e) => e.encrypted).length);
+/** Of the folder; "All files" is none. */
+const inFolder = $derived(view === "all" ? [] : (entries ?? []));
+const plainHere = $derived(inFolder.filter((e) => !e.encrypted).length);
+const encryptedHere = $derived(inFolder.filter((e) => e.encrypted).length);
 /** The folder (or the one above) encrypts what comes in, or something here is encrypted. */
 const anyEncrypted = $derived(
   (encryption?.rule !== null && encryption?.rule !== undefined) || encryptedHere > 0,
@@ -798,6 +1085,82 @@ const anyEncrypted = $derived(
 const folderTitle = $derived(
   crumbs.length ? crumbLabel(crumbs.at(-1) as string, crumbs.length - 1) : (place?.name ?? ""),
 );
+
+// ---------- labels ----------
+
+const canLabel = $derived(writable && place?.kind !== "photos");
+/** What labels are being chosen for. */
+let labelling: Entry[] | undefined = $state();
+let knownLabels: string[] = $state([]);
+
+async function startLabels(list: Entry[]) {
+  if (!place || !list.length) return;
+  for (const e of list) if (e.encrypted && !(await unlocked(e))) return;
+  error = "";
+  // At once with those in sight; the place's others follow.
+  knownLabels =
+    view === "all"
+      ? allLabels.map((l) => l.name)
+      : countLabels([], inFolder.map(labelsOf)).map((l) => l.name);
+  labelling = list;
+  if (view === "all" || !wholePlace) return;
+  const id = place.id;
+  const got = await get<{ labels: LabelCount[] }>(`/api/files/${id}/labels`).catch(() => undefined);
+  if (got && labelling === list)
+    knownLabels = countLabels(got.labels, inFolder.filter((e) => e.encrypted).map(labelsOf)).map(
+      (l) => l.name,
+    );
+}
+
+/** Writes them: beside plain things, sealed with the name of encrypted ones. */
+async function saveLabels(list: Entry[], add: string[], remove: string[]): Promise<boolean> {
+  if (!place || !crypt) return false;
+  const id = place.id;
+  try {
+    const plain = list.filter((e) => !e.encrypted).map((e) => e.path);
+    if (plain.length) await post(`/api/files/${id}/labels`, { paths: plain, add, remove });
+    const lines = new Map<string, NameLine[]>();
+    for (const e of list) {
+      if (!e.encrypted) continue;
+      const d = details(e);
+      if (!d) throw new Error("an item doesn't open with your key");
+      const gone = new Set(remove.map((l) => l.toLowerCase()));
+      const labels = countLabels(
+        [],
+        [(d.labels ?? []).filter((l) => !gone.has(l.toLowerCase())), add],
+      );
+      const { labels: _, ...rest } = d;
+      const line = await crypt.seal(
+        e.encrypted.id,
+        labels.length ? { ...rest, labels: labels.map((l) => l.name) } : rest,
+        e.dir,
+      );
+      const folder = parentOf(e.path);
+      lines.set(folder, [...(lines.get(folder) ?? []), line]);
+    }
+    for (const [folder, all] of lines)
+      for (let i = 0; i < all.length; i += 1000)
+        await post(`/api/files/${id}/names`, { path: folder, lines: all.slice(i, i + 1000) });
+    choosing = false;
+    chosen = [];
+    await refresh();
+    return true;
+  } catch (err) {
+    error = (err as Error).message;
+    return false;
+  }
+}
+
+/** Keeps a folder out of "All files", or shows it there again. */
+async function setHidden(e: Entry, hidden: boolean) {
+  if (!place) return;
+  try {
+    await post(`/api/files/${place.id}/hidden`, { path: e.path, hidden });
+    await refresh();
+  } catch (err) {
+    error = (err as Error).message;
+  }
+}
 
 // ---------- moving ----------
 
@@ -985,9 +1348,11 @@ const daysLeft = (i: BinItem, days: number) =>
             {@const to = crumbs.slice(0, i + 1).join("/")}
             <button class="crumb" class:over={over === to} onclick={() => navigate(at(to))} {...dropOn(to)}>{#if crumbLines[i]}<Icon name={seal.locked ? "lock" : "unlock"} size={13} />{/if}{crumbLabel(c, i)}</button>
           {/each}
+          {#if view === "loose"}<Icon name="right" size={14} /><button class="crumb" onclick={() => navigate(looseUrl)}>Unsorted</button>{/if}
         </nav>
         <p class="subtitle">
-          {#if entries}{plural(entries.length, "item")}{:else}&nbsp;{/if}
+          {#if !entries}&nbsp;{:else if view === "all"}{plural(plainTotal + sealedShown.length, "file")}{#if stillReading} · still reading the folders…{/if}{:else if view === "loose"}{plural(shown.length, "file")} in no folder{:else}{plural(entries.length, "item")}{/if}
+          {#if view === "all" && seal.locked && sealedFiles.length && narrowed(filter)}· <button class="link" onclick={() => requireUnlock()}>unlock</button> to look through {plural(sealedFiles.length, "encrypted file")} too{/if}
           {#if place?.by}· shared by {place.by}{/if}
         {#if place?.kind === "photos" && writable}· Photos picks up what you change here{/if}
           {#if place && !writable}· {editable ? "you can edit it" : "you can look, not change"}{/if}
@@ -1009,22 +1374,30 @@ const daysLeft = (i: BinItem, days: number) =>
             {/if}
           </select>
         {/if}
+        {#if wholePlace}
+          <div class="tabs" role="tablist" aria-label="Show">
+            <button role="tab" aria-selected={view === "all"} onclick={() => navigate(allUrl())}>All files</button>
+            <button role="tab" aria-selected={view !== "all"} onclick={() => navigate(at(""))}>Folders</button>
+          </div>
+        {/if}
         <div class="tabs" role="tablist" aria-label="View">
           <button role="tab" aria-selected={!grid} aria-label="List" title="List" onclick={() => { grid = false; save("allod.files.grid", "0"); }}><Icon name="file" size={16} /></button>
           <button role="tab" aria-selected={grid} aria-label="Grid" title="Grid" onclick={() => { grid = true; save("allod.files.grid", "1"); }}><Icon name="image" size={16} /></button>
         </div>
-        {#if entries?.length && !choosing}
-          <button class="icon-btn" onclick={() => (choosing = true)} aria-label="Choose" title="Choose (to download or delete several)"><Icon name="check" size={17} /></button>
-          <button class="icon-btn" disabled={zipping} onclick={() => downloadMany(shown)} aria-label="Download all as a zip" title={zipping ? "Making the zip…" : "Download all as a zip"}><Icon name="download" size={17} /></button>
+        {#if shown.length && !choosing}
+          <button class="icon-btn" onclick={() => (choosing = true)} aria-label="Choose" title="Choose (to label, download or delete several)"><Icon name="check" size={17} /></button>
         {/if}
-        {#if encryption?.available && (writable || anyEncrypted)}
+        {#if entries?.length && view !== "all" && !choosing}
+          <button class="icon-btn" disabled={zipping} onclick={() => downloadMany(view === "loose" ? shown : (entries ?? []))} aria-label="Download all as a zip" title={zipping ? "Making the zip…" : "Download all as a zip"}><Icon name="download" size={17} /></button>
+        {/if}
+        {#if view === "folders" && encryption?.available && (writable || anyEncrypted)}
           <button class="icon-btn" onclick={() => { confirmAll = false; encryptionOpen = true; }} aria-label="Encryption" title="Encryption"><Icon name={anyEncrypted ? "lock" : "unlock"} size={17} /></button>
         {/if}
         {#if writable && place?.kind !== "shared"}
           <button class="icon-btn" onclick={openBin} aria-label="Bin" title="Bin: what was deleted here, for 30 days"><Icon name="trash" size={17} /></button>
         {/if}
         {#if writable}
-          <button class="btn ghost small" onclick={() => { folderName = ""; making = true; }}><Icon name="plus" size={16} /> New folder</button>
+          {#if view === "folders"}<button class="btn ghost small" onclick={() => { newFolder = ""; making = true; }}><Icon name="plus" size={16} /> New folder</button>{/if}
           <label class="btn small">
             <input class="sr-only" type="file" multiple onchange={(e) => { const i = e.currentTarget as HTMLInputElement; if (i.files) add(pickedFiles(i.files)); i.value = ""; }} />
             <Icon name="upload" size={16} /> Add files
@@ -1044,6 +1417,7 @@ const daysLeft = (i: BinItem, days: number) =>
           <button class="btn quiet small" onclick={() => (chosen = chosen.length === shown.length ? [] : shown.map((e) => e.path))}>{chosen.length === shown.length ? "None" : "All"}</button>
           <span class="grow"></span>
           <button class="btn ghost small" onclick={() => { choosing = false; chosen = []; }}>Cancel</button>
+          {#if canLabel}<button class="btn ghost small" disabled={!chosen.length} onclick={() => startLabels(shown.filter((e) => chosen.includes(e.path)))}><Icon name="tag" size={16} /> Labels</button>{/if}
           {#if writable}<button class="btn ghost small" disabled={!chosen.length} onclick={removeChosen}><Icon name="trash" size={16} /> Delete</button>{/if}
           <button class="btn small" disabled={!chosen.length || zipping} onclick={() => downloadMany(shown.filter((e) => chosen.includes(e.path)))}><Icon name="download" size={16} /> {zipping ? "Making the zip…" : "Download"}</button>
         {/if}
@@ -1052,16 +1426,32 @@ const daysLeft = (i: BinItem, days: number) =>
     {#if error}<p class="error-box">{error}</p>{/if}
     {#if working}<p class="working" role="status"><Icon name="lock" size={15} /> {working}</p>{/if}
 
+    {#if view === "all" && entries}
+      <AllBar bind:words bind:kind bind:sort labels={allLabels} {wanted} onLabel={toggleLabel} />
+    {/if}
+
     {#if places?.length === 0}
       {#if !error}<Empty mark="/brand/apps/files.svg" title="No folders for you yet">Ask an admin to give you one.</Empty>{/if}
     {:else if entries === undefined}
       <div class="skeleton" style="height: 200px; border-radius: 16px"></div>
-    {:else if entries.length === 0 && !error}
+    {:else if view === "all" && !shown.length && !error && (narrowed(filter) || stillReading)}
+      <p class="muted">{stillReading ? "Reading the folders…" : "No files like that."}</p>
+    {:else if view === "loose" && !shown.length && !error}
+      <Empty mark="/brand/apps/files.svg" title="Every file is in a folder">Files added without a folder show here.</Empty>
+    {:else if !shown.length && !loose.length && !error}
       <Empty mark="/brand/apps/files.svg" title={crumbs.length ? "This folder is empty" : "Nothing here yet"}>
         {#if writable}Drop files or whole folders anywhere on this page; they keep their names and folders.{:else}There is nothing in this folder.{/if}
       </Empty>
     {:else if grid}
       <ul class="grid">
+        {#if loose.length && !choosing}
+          <li class="tile">
+            <button class="open" onclick={() => navigate(looseUrl)} title="Files in no folder">
+              <span class="pic"><Icon name="inbox" size={34} /></span>
+              <span class="name">Unsorted <small class="muted">{count(loose.length)}</small></span>
+            </button>
+          </li>
+        {/if}
         {#each shown as e (e.path)}
           <li class="tile" class:over={over === e.path} class:picked={choosing && chosen.includes(e.path)} draggable={writable && !choosing} ondragstart={(ev) => dragStart(ev, e)} ondragend={dragEnd} {...e.dir ? dropOn(e.path) : {}}>
             <button class="open" onclick={() => (choosing ? toggle(e) : open(e))} title={label(e)}>
@@ -1085,6 +1475,15 @@ const daysLeft = (i: BinItem, days: number) =>
       </ul>
     {:else}
       <ul class="list">
+        {#if loose.length && !choosing}
+          <li class="row">
+            <button class="open" onclick={() => navigate(looseUrl)} title="Files in no folder">
+              <span class="ico"><Icon name="inbox" size={20} /></span>
+              <span class="name">Unsorted</span>
+              <small class="muted">{plural(loose.length, "file")} in no folder</small>
+            </button>
+          </li>
+        {/if}
         {#each shown as e (e.path)}
           <li class="row" class:over={over === e.path} class:picked={choosing && chosen.includes(e.path)} draggable={writable && !choosing} ondragstart={(ev) => dragStart(ev, e)} ondragend={dragEnd} {...e.dir ? dropOn(e.path) : {}}>
             {#if choosing}<input class="pick" type="checkbox" checked={chosen.includes(e.path)} onchange={() => toggle(e)} aria-label="Choose {label(e)}" />{/if}
@@ -1102,9 +1501,10 @@ const daysLeft = (i: BinItem, days: number) =>
                 {#if e.encrypted}<span class="lock" title={details(e) ? "Encrypted; unlocked on this device" : "Encrypted"}><Icon name={details(e) ? "unlock" : "lock"} size={13} /></span>{/if}
                 {label(e)}
               </span>
-              <small class="meta">{e.dir ? "" : bytes(sizeOf(e))}</small>
-              <small class="meta when">{when(changedOf(e))}</small>
             </button>
+            {@render about(e)}
+            <small class="meta">{e.dir ? "" : bytes(sizeOf(e))}</small>
+            <small class="meta when">{when(view === "all" && sort === "added" ? (e.added ?? e.modified) : changedOf(e))}</small>
             <span class="acts">
               {#if e.dir}
                 <button class="icon-btn" aria-label="Download {label(e)} as a zip" title="Download as a zip" disabled={zipping} onclick={() => downloadMany([e])}><Icon name="download" size={17} /></button>
@@ -1114,6 +1514,12 @@ const daysLeft = (i: BinItem, days: number) =>
                 <a class="icon-btn" href={fileUrl(e, true)} download aria-label="Download {e.name}" title="Download"><Icon name="download" size={17} /></a>
               {/if}
               {#if writable}
+                {#if canLabel}
+                  <button class="icon-btn wide" aria-label="Labels of {label(e)}" title="Labels" onclick={() => startLabels([e])}><Icon name="tag" size={17} /></button>
+                {/if}
+                {#if wholePlace && e.dir}
+                  <button class="icon-btn wide" aria-label="{e.hidden ? 'Show' : 'Keep'} {label(e)} {e.hidden ? 'in' : 'out of'} All files" title={e.hidden ? "Show its files in All files again" : "Keep its files out of All files"} onclick={() => setHidden(e, !e.hidden)}><Icon name={e.hidden ? "eyeOff" : "eye"} size={17} /></button>
+                {/if}
                 {#if encryption?.available && seal.setUp}
                   {#if e.encrypted}
                     <button class="icon-btn wide" aria-label="Decrypt {label(e)}" title="Decrypt: keep it plain here" onclick={() => decryptItem(e)} disabled={!!working}><Icon name="unlock" size={17} /></button>
@@ -1133,6 +1539,11 @@ const daysLeft = (i: BinItem, days: number) =>
           </li>
         {/each}
       </ul>
+    {/if}
+    {#if more && entries}
+      <p class="more" use:nearEnd>
+        <button class="btn ghost small" disabled={loadingMore} onclick={loadMore}>{loadingMore ? "Loading…" : "Show more"}</button>
+      </p>
     {/if}
   </section>
 
@@ -1243,6 +1654,12 @@ const daysLeft = (i: BinItem, days: number) =>
   {#if acting}
     {@const e = acting}
     <div class="sheet">
+      {#if canLabel}
+        <button class="dir" onclick={() => { acting = undefined; startLabels([e]); }}><Icon name="tag" size={18} /><span>Labels</span></button>
+      {/if}
+      {#if wholePlace && e.dir}
+        <button class="dir" onclick={() => { acting = undefined; setHidden(e, !e.hidden); }}><Icon name={e.hidden ? "eye" : "eyeOff"} size={18} /><span>{e.hidden ? "Show in All files again" : "Keep out of All files"}</span></button>
+      {/if}
       <button class="dir" onclick={() => { acting = undefined; startMove(e); }}><Icon name="move" size={18} /><span>Move to…</span></button>
       {#if place?.kind === "files" && !e.encrypted}
         <button class="dir" onclick={() => { acting = undefined; linking = e; }}><Icon name="link" size={18} /><span>Share</span></button>
@@ -1259,6 +1676,37 @@ const daysLeft = (i: BinItem, days: number) =>
   {/if}
 </Dialog>
 
+{#if labelling}
+  {@const list = labelling}
+  <LabelDialog
+    bind:open={() => !!labelling, (v) => !v && (labelling = undefined)}
+    title={list.length === 1 && list[0] ? label(list[0]) : plural(list.length, "thing")}
+    have={list.map(labelsOf)}
+    known={knownLabels}
+    onSave={(add, remove) => saveLabels(list, add, remove)}
+  />
+{/if}
+
+<!-- Where a file is (in All files) and its labels, beside its name. -->
+{#snippet about(e: Entry)}
+  {@const own = labelsOf(e)}
+  {@const from = view === "all" ? inheritedOf(e).filter((l) => !hasLabel(own, l)) : []}
+  {@const folder = view === "all" ? folderName(e) : ""}
+  {#if own.length || from.length || folder || (e.hidden && wholePlace)}
+    <span class="about">
+      {#if e.hidden && wholePlace}<small class="muted">not in All files</small>{/if}
+      {#each own.slice(0, 3) as l (l)}
+        {#if wholePlace}<button class="chip tag" onclick={() => navigate(allUrl([l]))} title="All files labelled {l}">{l}</button>{:else}<span class="chip tag">{l}</span>{/if}
+      {/each}
+      {#if own.length > 3}<small class="muted" title={own.slice(3).join(", ")}>+{own.length - 3}</small>{/if}
+      {#each from.slice(0, 2) as l (l)}
+        <button class="chip tag from" onclick={() => navigate(allUrl([l]))} title="{l}: a label of the folder it is in">{l}</button>
+      {/each}
+      {#if folder}<button class="folder" onclick={() => navigate(at(parentOf(e.path)))} title="In {folder}"><Icon name="folder" size={13} />{folder.split("/").at(-1)}</button>{/if}
+    </span>
+  {/if}
+{/snippet}
+
 {#if place}<Sharing library={place.id} bind:open={sharing} />{/if}
 {#if place && linking}
   <ShareLink library={place.id} path={linking.path} title={linking.name} canWrite={linking.dir || isEditableName(linking.name)} bind:open={() => !!linking, (v) => !v && (linking = undefined)} />
@@ -1266,11 +1714,11 @@ const daysLeft = (i: BinItem, days: number) =>
 
 <Dialog bind:open={making} title="New folder" width={400}>
   <form id="mk" onsubmit={(e) => { e.preventDefault(); makeFolder(); }}>
-    <input class="input" bind:value={folderName} placeholder="Name" aria-label="Folder name" />
+    <input class="input" bind:value={newFolder} placeholder="Name" aria-label="Folder name" />
   </form>
   {#snippet actions()}
     <button class="btn ghost" onclick={() => (making = false)}>Cancel</button>
-    <button class="btn" type="submit" form="mk" disabled={!folderName.trim()}>Make it</button>
+    <button class="btn" type="submit" form="mk" disabled={!newFolder.trim()}>Make it</button>
   {/snippet}
 </Dialog>
 
@@ -1481,6 +1929,79 @@ const daysLeft = (i: BinItem, days: number) =>
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .about {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+    min-width: 0;
+    flex: 0 1 auto;
+    max-width: 45%;
+    overflow: hidden;
+  }
+  .about small {
+    white-space: nowrap;
+  }
+  .chip.tag {
+    border: 0;
+    max-width: 140px;
+    display: inline-block;
+    line-height: 24px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  button.chip.tag {
+    cursor: pointer;
+  }
+  .chip.tag.from {
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--line);
+    color: var(--muted);
+  }
+  .folder {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border: 0;
+    background: none;
+    padding: 3px 5px;
+    border-radius: 6px;
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--muted);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .folder:hover,
+  button.chip.tag:hover {
+    color: var(--accent);
+  }
+  .link {
+    border: 0;
+    background: none;
+    padding: 0;
+    font: inherit;
+    color: var(--accent);
+    cursor: pointer;
+  }
+  .more {
+    text-align: center;
+    margin: 16px 0 0;
+  }
+  @media (max-width: 800px) {
+    /* A second line under the name. */
+    .row:has(.about) {
+      flex-wrap: wrap;
+    }
+    .about {
+      order: 3;
+      flex: 1 0 100%;
+      max-width: 100%;
+      justify-content: flex-start;
+      padding: 0 6px 6px 54px;
+      margin-top: -6px;
+    }
   }
   .meta {
     color: var(--muted);

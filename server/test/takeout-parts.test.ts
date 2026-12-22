@@ -161,6 +161,29 @@ it("puts Google Drive into Files, with its folders, and adds nothing twice", asy
     failed: 0,
   });
   expect((await readdir(join(root, "Notes"))).sort()).toEqual(["todo (2).txt", "todo.txt"]);
+
+  // A file moved and renamed since is known, one deleted comes back; all get a label.
+  await call("POST", `/api/files/${files}/move`, {
+    path: "Google Drive/Thesis.pdf",
+    to: "",
+    name: "My thesis.pdf",
+  });
+  await rm(join(root, "Trips", "Italy", "IMG_1.jpg"));
+  const third = await upload("takeout-4-001.zip", part);
+  await call("POST", "/api/jobs/batch", {
+    jobs: [
+      { libraryId: files, kind: "google-drive", uploads: [third], options: { label: "drive" } },
+    ],
+  });
+  await server.context.idle();
+  expect((await readdir(root)).sort()).toEqual(["Notes", "Trips"]);
+  expect(await readdir(join(root, "Trips", "Italy"))).toEqual(["IMG_1.jpg"]);
+  const all = (await call("GET", `/api/files/${files}/all?label=drive&sort=name`)).data;
+  expect((all.entries as { path: string }[]).map((e) => e.path)).toEqual([
+    "Google Drive/Trips/Italy/IMG_1.jpg",
+    "Google Drive/Notes/todo (2).txt",
+    "Google Drive/Notes/todo.txt",
+  ]);
 });
 
 it("says what a part with nothing to import holds", async () => {

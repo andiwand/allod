@@ -22,6 +22,14 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import { pipeline } from "node:stream/promises";
 import { isId, NAMES_FILE, type NameLine } from "@allod/seal";
 import { appendName, encryptedNameOf, readNames, removeName } from "@allod/seal/node";
+import {
+  changeLabels,
+  cleanLabel,
+  cleanLabels,
+  LABELS_FILE,
+  type LabelLine,
+  readLabels,
+} from "./labels.ts";
 
 export interface Entry {
   name: string;
@@ -35,6 +43,10 @@ export interface Entry {
    * (name, type, size and date are in it). See spec/encryption.md.
    */
   encrypted?: NameLine;
+  /** Its own labels (an encrypted item's are in its names line). */
+  labels?: string[];
+  /** A folder kept out of "All files". */
+  hidden?: true;
 }
 
 /**
@@ -139,12 +151,17 @@ export class FileSpace {
     return !name.startsWith(".") && !(this.hide?.test(name) ?? false);
   }
 
-  async list(path: string): Promise<Entry[]> {
+  /** What is in a folder. `labels`: with labels, for people of the place (not on share links). */
+  async list(path: string, options: { labels?: boolean } = {}): Promise<Entry[]> {
     const dir = await this.resolve(path);
     const names = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
       throw new FileSpaceError(error.code === "ENOTDIR" ? "not a folder" : "no such folder", 404);
     });
     const lines = names.some((n) => encryptedNameOf(n)) ? await readNames(dir) : undefined;
+    const labels =
+      options.labels && this.only === undefined && names.includes(LABELS_FILE)
+        ? await readLabels(dir)
+        : undefined;
     const entries: Entry[] = [];
     for (const name of names) {
       if (!this.visible(name)) continue;
@@ -161,6 +178,9 @@ export class FileSpace {
       const form = encryptedNameOf(name);
       const line = form && form.dir === entry.dir ? lines?.get(form.id) : undefined;
       if (line && line.dir === entry.dir) entry.encrypted = line;
+      const said = labels?.get(name);
+      if (said?.labels.length && !entry.encrypted) entry.labels = said.labels;
+      if (said?.hidden && entry.dir) entry.hidden = true;
       entries.push(entry);
     }
     return entries.sort(
@@ -214,6 +234,113 @@ export class FileSpace {
     for (const line of lines) await appendName(dir, line);
   }
 
+  // ---------- labels ----------
+
+  /** Adds and takes away labels of files and folders. An encrypted item's are sealed by the app. */
+  async label(
+    paths: readonly string[],
+    change: { add?: readonly unknown[]; remove?: readonly unknown[] },
+  ): Promise<void> {
+    this.mustWrite();
+    if ((change.add ?? []).some((l) => cleanLabel(l) === undefined))
+      throw new FileSpaceError("a label is 1 to 64 characters");
+    const add = cleanLabels(change.add ?? []);
+    const drop = new Set(cleanLabels(change.remove ?? []).map((l) => l.toLowerCase()));
+    // Everything is looked at first, so a wrong path changes nothing.
+    const folders = new Map<string, LabelLine[]>();
+    for (const path of paths) {
+      const abs = await this.resolve(path);
+      if (abs === this.root) throw new FileSpaceError("the folder itself can't have labels");
+      const info = await stat(abs).catch(() => undefined);
+      if (!info) throw new FileSpaceError("no such file", 404);
+      if (await this.encryptedAt(abs))
+        throw new FileSpaceError("an encrypted item's labels are set in the app, encrypted");
+      const line: LabelLine = { name: basename(abs), labels: [] };
+      if (info.isFile()) {
+        line.size = info.size;
+        line.modified = info.mtime.toISOString();
+      }
+      folders.set(dirname(abs), [...(folders.get(dirname(abs)) ?? []), line]);
+    }
+    for (const [dir, items] of folders)
+      await this.changeLabels(dir, (lines) => {
+        for (const item of items) {
+          const before = lines.get(item.name);
+          const labels = cleanLabels([
+            ...(before?.labels ?? []).filter((l) => !drop.has(l.toLowerCase())),
+            ...add,
+          ]);
+          lines.set(item.name, { ...item, labels, ...(before?.hidden ? { hidden: true } : {}) });
+        }
+        return true;
+      });
+  }
+
+  /** Keeps a folder (and everything in it) out of "All files", or shows it there again. */
+  async hideFolder(path: string, hidden: boolean): Promise<void> {
+    this.mustWrite();
+    const abs = await this.resolve(path);
+    if (abs === this.root) throw new FileSpaceError("the folder itself can't be left out");
+    if (!(await stat(abs).catch(() => undefined))?.isDirectory())
+      throw new FileSpaceError("no such folder", 404);
+    await this.changeLabels(dirname(abs), (lines) => {
+      const { hidden: _, ...line } = lines.get(basename(abs)) ?? {
+        name: basename(abs),
+        labels: [],
+      };
+      lines.set(line.name, hidden ? { ...line, hidden: true } : line);
+      return true;
+    });
+  }
+
+  private changeLabels(dir: string, change: (lines: Map<string, LabelLine>) => boolean) {
+    return changeLabels(dir, change, (path) => this.adopt(path)).catch((error) => {
+      if (error instanceof FileSpaceError) throw error;
+      throw new FileSpaceError("the labels can't be written there");
+    });
+  }
+
+  /** What is said about the entry at `abs` (its labels), if anything. */
+  async labelsAt(abs: string): Promise<LabelLine | undefined> {
+    return (await readLabels(dirname(abs)).catch(() => undefined))?.get(basename(abs));
+  }
+
+  /**
+   * Gives the entry now at `abs` the labels `line` holds, besides those it has. Labels never stop
+   * what they go along with: what can't be written is left.
+   */
+  async giveLabels(abs: string, line: LabelLine | undefined): Promise<void> {
+    if (!line) return;
+    await this.changeLabels(dirname(abs), (lines) => {
+      const name = basename(abs);
+      const there = lines.get(name);
+      lines.set(name, {
+        ...line,
+        name,
+        labels: cleanLabels([...(there?.labels ?? []), ...line.labels]),
+        ...(there?.hidden ? { hidden: true } : {}),
+      });
+      return true;
+    }).catch(() => {});
+  }
+
+  /** Forgets the labels of a name in a folder (what had it is gone, or something new has it). */
+  async dropLabels(abs: string): Promise<void> {
+    await this.changeLabels(dirname(abs), (lines) => lines.delete(basename(abs))).catch(() => {});
+  }
+
+  /** The labels of a file something else moved (from `from` to `to`, paths) follow it. */
+  async followLabels(from: string, to: string): Promise<boolean> {
+    const old = join(this.root, from);
+    const abs = await this.resolve(to);
+    const line = await this.labelsAt(old);
+    if (!line || (await lstat(old).catch(() => undefined))) return false;
+    await this.giveLabels(abs, line);
+    if (!(await this.labelsAt(abs))) return false;
+    await this.dropLabels(old);
+    return true;
+  }
+
   /**
    * Makes a folder in `path`; returns its path. With `line`, an encrypted folder (named by its
    * id; its name is in the line, written first, so the folder is never there without it).
@@ -232,6 +359,7 @@ export class FileSpace {
       throw new FileSpaceError("the folder can't be made there");
     }
     await this.adopt(abs);
+    await this.dropLabels(abs);
     return toPosix(relative(this.root, abs));
   }
 
@@ -258,10 +386,12 @@ export class FileSpace {
     const line = await this.encryptedAt(from);
     if (line && name !== basename(from))
       throw new FileSpaceError("an encrypted item is renamed in the app, not by its name on disk");
-    if (await lstat(target).catch(() => undefined)) {
+    const existed = await lstat(target).catch(() => undefined);
+    if (existed) {
       if (!options.overwrite) throw new FileSpaceError(`${name} exists already`, 409);
       await rm(target, { recursive: true, force: true });
     }
+    const labels = await this.labelsAt(from);
     const across = line && dirname(target) !== dirname(from);
     if (line && across) await appendName(dirname(target), line);
     await rename(from, target).catch(async () => {
@@ -269,6 +399,12 @@ export class FileSpace {
       throw new FileSpaceError("it can't be moved there");
     });
     if (line && across) await removeName(dirname(from), line.id).catch(() => {});
+    // What was overwritten keeps its labels for what took its place (how some apps save).
+    if (!existed) await this.dropLabels(target);
+    if (labels) {
+      await this.giveLabels(target, labels);
+      await this.dropLabels(from);
+    }
     return toPosix(relative(this.root, target));
   }
 
@@ -341,6 +477,7 @@ export class FileSpace {
       throw error;
     }
     await this.adopt(abs);
+    if (!existing) await this.dropLabels(abs);
     return { path: toPosix(relative(this.root, abs)), created: !existing };
   }
 
@@ -371,7 +508,8 @@ export class FileSpace {
       throw new FileSpaceError("an encrypted item is copied to another folder, as it is");
     if (!(await stat(dirname(target)).catch(() => undefined))?.isDirectory())
       throw new FileSpaceError("the folder it goes into is not there", 409);
-    if (await lstat(target).catch(() => undefined)) {
+    const existed = await lstat(target).catch(() => undefined);
+    if (existed) {
       if (!options.overwrite) throw new FileSpaceError(`${name} exists already`, 412);
       await rm(target, { recursive: true, force: true });
     }
@@ -382,9 +520,12 @@ export class FileSpace {
       preserveTimestamps: true,
       // Links are copied as links (they lead where they led; reading checks them again).
       verbatimSymlinks: true,
-      // Hidden files stay behind, but not the names of encrypted items in it.
+      // Hidden files stay behind, but not the names of encrypted items in it, nor labels.
       filter: (source) =>
-        source === from || this.visible(basename(source)) || basename(source) === NAMES_FILE,
+        source === from ||
+        this.visible(basename(source)) ||
+        basename(source) === NAMES_FILE ||
+        basename(source) === LABELS_FILE,
     }).catch((error: NodeJS.ErrnoException) => {
       throw error.code === "EEXIST"
         ? new FileSpaceError(`${name} exists already`, 412)
@@ -392,6 +533,8 @@ export class FileSpace {
     });
     if (line) await appendName(dirname(target), line);
     await this.adopt(target);
+    if (!existed) await this.dropLabels(target);
+    await this.giveLabels(target, await this.labelsAt(from));
     return toPosix(relative(this.root, target));
   }
 
@@ -414,6 +557,7 @@ export class FileSpace {
     const line = await this.encryptedAt(abs);
     await rm(abs, { recursive: true, force: true });
     if (line) await removeName(dirname(abs), line.id).catch(() => {});
+    await this.dropLabels(abs);
   }
 
   /**
@@ -458,6 +602,7 @@ export class FileSpace {
       }
       await rm(source, { force: true });
       await this.adopt(target);
+      await this.dropLabels(target);
       return toPosix(relative(this.root, target));
     }
   }

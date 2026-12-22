@@ -1,6 +1,6 @@
 // One search across the apps: files by name and document text, photo albums by name.
 
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -169,6 +169,43 @@ it("writes marks made in a pdf's page into it", async () => {
     annotations: "not json",
   });
   expect(broken.status).toBe(400);
+});
+
+it("lists all files whatever their folder, with labels, and sees changes made outside", async () => {
+  const me = (await call("GET", "/api/me")).data;
+  const files = me.libraries.find((l: { app: string }) => l.app === "files").id;
+  const photos = me.libraries.find((l: { app: string }) => l.app === "photos").id;
+  const all = async (query = "") => {
+    const { data } = await call("GET", `/api/files/${files}/all${query}`);
+    return { ...data, paths: data.entries.map((e: { path: string }) => e.path) };
+  };
+  const id = await upload("scan.pdf", new Uint8Array([1, 2, 3]));
+  await call("POST", `/api/files/${files}/folder`, { path: "", name: "Papers" });
+  await call("POST", `/api/files/${files}/upload`, {
+    path: "Papers",
+    uploads: [id],
+    labels: ["tax"],
+  });
+  expect((await all("?label=tax")).paths).toEqual(["Papers/scan.pdf"]);
+  expect((await all()).labels).toEqual([{ name: "tax", count: 1 }]);
+  const listed = (await call("GET", `/api/files/${files}/list?path=Papers`)).data;
+  expect(listed.entries[0].labels).toEqual(["tax"]);
+  await call("POST", `/api/files/${files}/labels`, {
+    paths: ["Papers/scan.pdf"],
+    add: ["2024"],
+    remove: ["tax"],
+  });
+  expect((await all("?label=tax")).paths).toEqual([]);
+  expect((await all("?label=2024&kind=document&q=sca")).paths).toEqual(["Papers/scan.pdf"]);
+  await call("POST", `/api/files/${files}/hidden`, { path: "Papers", hidden: true });
+  expect((await all()).paths).not.toContain("Papers/scan.pdf");
+  // Written by something else: the watch tells.
+  await writeFile(join(work, "data", "users", "anna", "files", "outside.txt"), "hello");
+  await expect.poll(async () => (await all()).paths, { timeout: 5000 }).toContain("outside.txt");
+  // Not where only folders make sense, nor for who isn't asked.
+  expect((await call("GET", `/api/files/${photos}/all`)).status).toBe(400);
+  expect((await call("GET", "/api/files/9999/all")).status).toBe(404);
+  await rm(join(work, "data", "users", "anna", "files", "outside.txt"));
 });
 
 it("shows what is new for the home page: files changed last, notes written in last", async () => {

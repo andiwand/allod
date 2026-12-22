@@ -1,8 +1,8 @@
 # Files
 
 Files shows folders on the server as they are: to browse, add to, rename, move and delete in.
-There is no format of its own: a folder is the truth, and Files is a window onto it. Planned
-parts are marked as such.
+A folder is the truth, and Files is a window onto it; the only thing it adds is a small file for
+labels (see "Labels"). Planned parts are marked as such.
 
 ## Places
 
@@ -52,11 +52,71 @@ The admin picks the apps, a name, whose it is and the people; the web app makes 
 (Photos first) and gives each the same people. Admin → Libraries shows shared libraries by the
 folder they are in, people set for all of them at once.
 
+## All files, folders, Unsorted
+
+A Files library (My files, folders an admin gives) has three views. They show the same files; no
+view moves anything on disk.
+
+- **All files,** the first one shown: every file whatever its folder, newest first (by the file's
+  own date), or oldest first, added last, by name, largest first. Narrowed by labels (several:
+  files that have all of them), a kind (documents, pictures, videos, sound, archives, other) and
+  words in the name, the labels or a document's text. A row says which folder the file is in.
+- **Folders:** the folders as they are. The files that lie in the library's folder itself, in no
+  folder, are not listed among them but behind one entry, **Unsorted**.
+- **Unsorted** is that entry opened. It is no folder on disk: over WebDAV and in a file manager
+  these files are in the library's folder, as before.
+
+Files added in All files or Unsorted go to the library's folder, so into Unsorted (with the
+folders they were dropped with, if any); added while All files is narrowed to labels, they get
+those labels. A folder can be **kept out of All files**, with everything in it (a phone backup's
+thousands of files, say); it is still there in Folders and in search. Photos' folders and what
+others share show as folders only.
+
+- **Added** is when a file came to the place: its creation on this disk, the earliest the index
+  knows (saving a document writes a new file). Restoring the folder from a backup resets it.
+- **Encrypted files** are in All files too. The server can't read their names or labels, so it
+  hands them out apart and the app sorts and narrows them once unlocked; while locked, they show
+  only when nothing narrows the list. Words find them by name and label, not by text.
+- **Addresses:** `/files/<place>` is All files, with `?label=` (several) and `?open=<path>`;
+  `?view=folders` and `?view=loose` the other two.
+- **API:** GET `/api/files/:id/all?sort=&reverse=&label=&kind=&q=&offset=&limit=` answers
+  `entries` (with `added`, `labels`, and `inherited`: labels of the folders it is in), `total`,
+  `reading` (the folders are still being read), and with the first page `sealed` (`files`, and
+  `folders`: names lines by path) and `labels` (name and count).
+
+## Labels
+
+Files and folders can have labels, any number up to 50, of up to 64 characters; upper and lower
+case are the same label. A folder's labels count for everything in it. (Photos have tags, in
+Photos.)
+
+- **On disk:** `.allod-labels.jsonl` in the folder the labelled things are in, one JSON line each:
+
+  ```json
+  { "name": "Invoice.pdf", "labels": ["tax", "2026"], "size": 48213, "modified": "2026-11-29T10:00:00.000Z" }
+  { "name": "Phones", "labels": [], "hidden": true }
+  ```
+
+  `hidden` keeps a folder out of All files. A later line for a name replaces an earlier one. The
+  file is written whole and renamed into place, goes when nothing is left to say, and like every
+  dot name isn't shown or reachable, over WebDAV either.
+- **They go along** with a rename, move, copy, a file being saved or overwritten, and through the
+  bin and back, in Files and over WebDAV. A folder moved or renamed by anything else keeps the
+  labels of what is in it. A labelled *file* something else moved is found again by its size and
+  date (`size` and `modified`, or newer ones the index knows), if exactly one file without labels
+  has them. Lost: a program that deletes a file and then writes it anew.
+- **Encrypted items** have their labels in their names line, sealed (see
+  [`encryption.md`](encryption.md)), never in `.allod-labels.jsonl`; the server refuses them.
+- **Who sees them:** everyone with access to the place, also a folder shared with someone here
+  (its own content's labels, not those of folders above it). Links don't show them.
+- **API:** POST `/api/files/:id/labels` `{paths, add, remove}`, GET the labels in use; POST
+  `/api/files/:id/hidden` `{path, hidden}`; `labels` on POST `/api/files/:id/upload`.
+
 ## What Files does
 
 - **List** a folder: folders first, then files, by name (numbers in order: 2 before 10).
   Hidden files (starting with `.`) are not shown.
-- **Addresses:** `/files/<place>/<folder path>`, and `?open=<name>` for the document, picture or
+- **Addresses:** `/files/<place>/<folder path>` (the place itself: see above), and `?open=<name>` for the document, picture or
   video shown, so a copied address shows the same; Back closes it. A link page does the same
   with `?path=&open=`.
 - **Add:** files and whole folders dropped on the page (or chosen) are uploaded in pieces, like
@@ -84,13 +144,27 @@ folder they are in, people set for all of them at once.
 
 ## Search
 
-- File and folder names, and the text of documents (what OpenDocument.core renders of them;
+- File and folder names, labels, and the text of documents (what OpenDocument.core renders of them;
   text, Markdown and CSV as they are, up to 200,000 characters), are found by the app-wide
   search (`GET /api/search?q=`).
-- The index is a cache, `<data>/.cache/search/files-<library>.sqlite` (SQLite, FTS5), never in
-  the folder: made by reading the folder, then kept up to date by each file's size and date. It
-  is read again when Files changed something, or when it is older than two minutes at a search.
-- Hidden files and encrypted items (their names are encrypted) are not indexed.
+- The index, which All files is made of too, is a cache, `<config>/cache/files-<library>.sqlite`
+  (SQLite, FTS5), never in the folder: made by reading the folder, names first and documents'
+  text after, then kept up to date by each file's size and date. It is on the config disk, so
+  looking at it leaves the data disks asleep. It holds the text of plain documents: keep the
+  config folder as private as the data.
+- The folder is watched, and read again when it is next looked at after something changed. Where
+  watching doesn't work (more than 20,000 folders), it is read again when what is known is older
+  than two minutes.
+- Hidden files are not indexed; encrypted items are only listed, for All files.
+
+## Google Drive
+
+Takeout's Drive goes into a folder (`Google Drive` unless another is given) with its folders,
+each file with its date; a label given for the import goes on that folder. Importing again adds
+only what is new or changed: a file is known where the import put it, and also when it was moved,
+renamed or edited there since. For that the server keeps, on the config disk
+(`imported.sqlite`), where each imported file went, by a keyed hash of its path and content.
+Moved files are found by content (encrypted ones by their id). One that is gone comes again.
 
 ## Bin
 
@@ -117,7 +191,7 @@ at it), and people who can only look can't delete, see or change the bin.
 - **Delete for good** removes one item, **Empty the bin** all of them.
 - **After 30 days** an item is removed for good: the server looks on start and once a day, in
   every Files library and folder read in place. An item without a readable `item.json` counts
-  from its folder's date.
+  from its folder's date. `labels` and `hidden` are in it too, to come back with the item.
 - **Quota:** the bin is in the place's folder, so in someone's own folder it counts towards their
   quota until it is emptied. Files says how much emptying it frees.
 - **API:** GET `/api/files/:id/bin` (`items` with id, name, path, deletedAt, by, size, dir;

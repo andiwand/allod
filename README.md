@@ -21,7 +21,7 @@ An *allod* was land held outright. Allod does that for your data:
 | Photos    | Library and albums from a Takeout or any folder; tags, search by text, phone backup |
 | Messages  | Archive of WhatsApp, Signal, Telegram and Threema chats. Not a messenger |
 | Mail      | Archive of your mailboxes (IMAP, Gmail, mbox), searchable. Not a mail server |
-| Files     | The server's folders as they are; Office files and PDFs shown and edited |
+| Files     | The server's folders as they are, or all files by date and label; Office files and PDFs shown and edited |
 | Notes     | Markdown notes and checklists; Google Keep import                       |
 | Calendar  | Events and tasks (`.ics`), month, week and day; CalDAV                  |
 | Contacts  | Address book (`.vcf`); CardDAV                                          |

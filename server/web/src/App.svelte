@@ -244,7 +244,7 @@ $effect(() => {
         {@const lib = pick(contactLibs, parts[1])}
         {#if lib}<Contacts library={lib} />{:else}<p class="none">You have no address book.</p>{/if}
       {:else if section === "files"}
-        <Files placeId={parts[1]} path={parts.slice(2).join("/")} opened={route.params.get("open") ?? undefined} navigate={route.go} />
+        <Files placeId={parts[1]} path={parts.slice(2).join("/")} params={route.params} navigate={route.go} />
       {:else if section === "home"}
         <Home name={user.displayName.split(" ")[0]} navigate={route.go} />
       {:else if section === "search"}
