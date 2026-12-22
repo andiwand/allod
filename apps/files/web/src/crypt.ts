@@ -132,8 +132,9 @@ export class PlaceCrypt {
   async encryptFile(
     file: File,
     labels: string[] = [],
+    /** Its id, if it has one already. */
+    id = newId(),
   ): Promise<{ id: string; line: NameLine; source: UploadSource }> {
-    const id = newId();
     const sealing = await SealingFile.start(
       await this.encryptFor(),
       file.size,
@@ -198,6 +199,9 @@ export async function listFolder(
     encrypted?: NameLine;
     labels?: string[];
     hidden?: true;
+    id?: string;
+    /** The folder only shows it too: `path` is where it really is. */
+    extra?: boolean;
   }[]
 > {
   return (

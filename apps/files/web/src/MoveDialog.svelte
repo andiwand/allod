@@ -12,6 +12,7 @@ interface Item {
   dir: boolean;
   encrypted?: NameLine;
   from?: string;
+  extra?: boolean;
 }
 
 let {
@@ -22,7 +23,9 @@ let {
   label,
   reveal,
   whence,
+  here,
   onMove,
+  onAdd,
   onRelease,
   onPutBack,
   onClose,
@@ -37,7 +40,11 @@ let {
   reveal: (lines: (NameLine | undefined)[]) => Promise<unknown>;
   /** A path to show of where something was. */
   whence: (from: string) => string;
+  /** The folder they are shown in. */
+  here: string | undefined;
   onMove: (to: string) => void;
+  /** Into a folder too, besides where they are (`where`: its name). */
+  onAdd: (to: string, where: string) => void;
   onRelease: (options: { apart?: boolean; label?: string }) => void;
   onPutBack: () => void;
   onClose: () => void;
@@ -58,7 +65,9 @@ async function browse(path: string, above: string[]) {
   error = "";
   try {
     const res = await get<{ entries: Item[] }>(`/api/files/${place}/list${qs({ path })}`);
-    const list = res.entries.filter((e) => e.dir && !(loose && e.path === LOOSE_FOLDER));
+    const list = res.entries.filter(
+      (e) => e.dir && !e.extra && !(loose && e.path === LOOSE_FOLDER),
+    );
     await reveal(list.map((e) => e.encrypted));
     if (to === path) dirs = list;
   } catch (e) {
@@ -81,9 +90,13 @@ const canMove = $derived(
       !(loose && !to && !e.dir),
   ),
 );
-const inFolder = $derived(loose && items.some((e) => !isLoose(e)));
-const whole = $derived(items.every((e) => e.dir && !e.encrypted));
-const back = $derived(items.every((e) => e.from));
+/** Also here: in a folder of the user's that they aren't in yet. */
+const canAdd = $derived(canMove && (to !== "" || items.every((e) => e.dir)) && to !== here);
+const inFolder = $derived(loose && items.some((e) => e.extra || !isLoose(e)));
+const whole = $derived(items.every((e) => e.dir && !e.encrypted && !e.extra));
+const back = $derived(items.every((e) => e.from && !e.extra));
+/** Only shown in this folder: they stay where they really are. */
+const extra = $derived(items.every((e) => e.extra));
 const it = $derived(items.length === 1 ? "it" : "them");
 </script>
 
@@ -98,7 +111,7 @@ const it = $derived(items.length === 1 ? "it" : "them");
       {/if}
       {#if inFolder}
         <li>
-          <button class="dir" onclick={() => onRelease({})}><Icon name="inbox" size={18} /><span>Out of {items.length === 1 ? "its folder" : "their folders"}<small>To Unsorted{whole ? ", kept together" : ""}. You can put {it} back later.</small></span></button>
+          <button class="dir" onclick={() => onRelease({})}><Icon name="inbox" size={18} /><span>Out of {extra ? "this folder" : items.length === 1 ? "its folder" : "their folders"}<small>{#if extra}Only this folder; {items.length === 1 ? "it stays" : "they stay"} where {items.length === 1 ? "it is" : "they are"}.{:else}To Unsorted{whole ? ", kept together" : ""}. You can put {it} back later.{/if}</small></span></button>
         </li>
       {/if}
       {#if loose && whole}
@@ -131,7 +144,8 @@ const it = $derived(items.length === 1 ? "it" : "them");
   {#if error}<p class="error-box">{error}</p>{/if}
   {#snippet actions()}
     <button class="btn ghost" onclick={onClose}>Cancel</button>
-    <button class="btn" disabled={!canMove} onclick={() => onMove(to)}>Move here</button>
+    {#if loose}<button class="btn ghost" disabled={!canAdd} title="{items.length === 1 ? 'It stays' : 'They stay'} where {items.length === 1 ? 'it is' : 'they are'}, and this folder shows {it} too" onclick={() => onAdd(to, names.at(-1) ?? placeName)}>Show here too</button>{/if}
+    <button class="btn" disabled={!canMove || to === here} onclick={() => onMove(to)}>Move here</button>
   {/snippet}
 </Dialog>
 

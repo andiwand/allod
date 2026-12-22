@@ -15,6 +15,9 @@
 - **Out of a folder and back.** A file or folder can be released from the folder structure and put
   back where it was, also when that folder is gone by then. A folder stays together or is taken
   apart into its files, with its name as their label. If the folder is shared, Allod asks first.
+- **One file in several folders.** "Show here too" in "Move to…" lets a folder show a file or
+  folder that is in another one. It is the same file everywhere; taking it out of a folder leaves
+  the others as they are. People a folder is shared with don't see what it only shows.
 - **Files are known by more than their path.** One with labels keeps them when another program
   moves it, or saves it by deleting and writing it anew.
 - **Importing Google Drive again knows files you moved,** renamed or edited since (those imported

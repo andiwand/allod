@@ -49,8 +49,9 @@ export interface BinItem {
   /** Its labels, and whether it was kept out of "All files": back with it when restored. */
   labels?: string[];
   hidden?: true;
-  /** Its own id, and the folder a loose one was released from (see items.ts). */
+  /** Its own id, whether other folders show it, and where a loose one was released from. */
   item?: string;
+  linked?: true;
   from?: string;
 }
 
@@ -148,6 +149,7 @@ export class FileBin {
           : {}),
         ...(meta.hidden === true ? { hidden: true as const } : {}),
         ...(typeof meta.item === "string" && isId(meta.item) ? { item: meta.item } : {}),
+        ...(meta.linked === true ? { linked: true as const } : {}),
         ...(typeof meta.from === "string" && meta.from ? { from: meta.from } : {}),
       },
     };
@@ -180,6 +182,7 @@ export class FileBin {
     if (said?.labels.length) item.labels = said.labels;
     if (said?.hidden) item.hidden = true;
     if (said?.id) item.item = said.id;
+    if (said?.linked) item.linked = true;
     if (said?.from) item.from = said.from;
     let copied = false;
     try {
@@ -207,7 +210,7 @@ export class FileBin {
   /** Gives what was restored to `target` its labels back. */
   private async relabel(item: BinItem, target: string): Promise<void> {
     await this.space.dropLabels(target);
-    if (!item.labels?.length && !item.hidden && !item.from) return;
+    if (!item.labels?.length && !item.hidden && !item.from && !item.linked) return;
     // A program may have written it anew since, and that one is it now (see items.ts).
     const heir = await this.space.labelsAt(join(this.space.root, item.path));
     const info = await stat(target).catch(() => undefined);
@@ -216,6 +219,7 @@ export class FileBin {
       labels: item.labels ?? [],
       ...(item.item && heir?.id !== item.item ? { id: item.item } : {}),
       ...(item.from ? { from: item.from } : {}),
+      ...(item.linked && heir?.id !== item.item ? { linked: true } : {}),
       ...(item.hidden ? { hidden: true } : {}),
       ...(info?.isFile() ? { size: info.size, modified: info.mtime.toISOString() } : {}),
     };

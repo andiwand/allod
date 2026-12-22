@@ -125,6 +125,7 @@ of a file or folder (labels, where it was released from), it gets an **id**, and
   its content (`sha256`, noted for files up to 512 MB) among at most 20 of its size.
 - **Deleted and written anew** under its name within two minutes, as some programs save, also by
   a rename over WebDAV: it is the same file, with its id and labels.
+- **Encrypted or decrypted,** it is still the same, with its id.
 - **Copied:** the copy has the labels, not the id or `from`. Two files with one id (a folder
   copied by something else): the later one gets a new id.
 
@@ -163,6 +164,37 @@ My files/
   POST `…/release` `{paths, apart, label, sure}` (answers `moved`, or `shared` with nothing moved,
   until `sure`), POST `…/putback` `{paths}` or `{folder}`, POST `…/tidy`; `loose: true` on
   POST `…/upload`; `instead` on upload and folder: the item it replaces (encrypted, decrypted).
+
+## In several folders
+
+A file or folder is in one folder, and any number of others can **show it too** ("Move to…" →
+Show here too). Not a hard link: those break when a program saves by replacing the file, can't be
+made of folders or across disks, and nothing says which files are the same.
+
+- **On disk** the folder that shows it has a line in its `.allod-files.jsonl`: the id, and the
+  path it had then, looked at first. The thing itself is marked `linked`, so its id stays:
+
+  ```json
+  { "ref": "k3v…", "path": "Taxes/Invoice.pdf" }
+  ```
+
+- **In the list** it shows among what is in the folder, with an arrow and the folder it is really
+  in; the real one says where else it shows. Opening, editing, renaming, labelling, encrypting it
+  is doing that to the thing itself, so it is the same everywhere.
+- **Moves don't matter:** it is found by its id wherever it goes, loose too.
+- **Take out of this folder** (in place of Delete) takes away only this folder's line. Deleting the
+  thing itself takes it from every folder, and the note says from which; restored, it is back in
+  all of them. Moving a shown entry changes which folder shows it.
+- **Folders** can be shown too, but not in themselves.
+- **Not shown** in a file manager on the disk, in zips of the folder, nor to people the folder is
+  shared with, who would otherwise reach outside of what they were given: the Share dialog says
+  how many things that are. In All files and in search a file is there once.
+- A folder taken apart, or deleted for good, takes its lines along. A line whose thing is gone
+  shows nothing. A *folder* moved by another program is not found again (a file is).
+- **API:** GET `/api/files/:id/list` has them with `extra: true`, their real `path` and `id`; the
+  real ones have `also` (folders). POST `…/places` `{paths, to}`, POST `…/unplace` `{folder, ids}`,
+  GET `…/places?path=` (`count`: how many a folder and those in it only show); DELETE `…/item`
+  answers `also`.
 
 ## What Files does
 
@@ -243,7 +275,7 @@ at it), and people who can only look can't delete, see or change the bin.
 - **Delete for good** removes one item, **Empty the bin** all of them.
 - **After 30 days** an item is removed for good: the server looks on start and once a day, in
   every Files library and folder read in place. An item without a readable `item.json` counts
-  from its folder's date. `labels`, `hidden`, `from` and the id (`item`) are in it too, to come
+  from its folder's date. `labels`, `hidden`, `from`, `linked` and the id (`item`) are in it too, to come
   back with the item (a new id if a file written since has it).
 - **Quota:** the bin is in the place's folder, so in someone's own folder it counts towards their
   quota until it is emptied. Files says how much emptying it frees.

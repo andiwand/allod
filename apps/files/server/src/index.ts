@@ -18,5 +18,6 @@ export {
   FileSpaceError,
   type Moved,
   nameLine,
+  type Places,
   validName,
 } from "./space.ts";

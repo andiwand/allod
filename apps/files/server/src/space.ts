@@ -20,7 +20,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { isId, NAMES_FILE, type NameLine } from "@allod/seal";
+import { isId, NAMES_FILE, type NameLine, newId } from "@allod/seal";
 import { appendName, encryptedNameOf, readNames, removeName } from "@allod/seal/node";
 import {
   changeItems,
@@ -28,6 +28,8 @@ import {
   cleanLabels,
   ITEMS_FILE,
   type ItemLine,
+  type RefLine,
+  readFolder,
   readItems,
   recallGone,
   rememberGone,
@@ -52,6 +54,24 @@ export interface Entry {
   hidden?: true;
   /** A loose one's path before it was released from its folder. */
   from?: string;
+  /** Its own for good, once there is something to remember of it (see items.ts). */
+  id?: string;
+  /** The folder listed only shows it too: `path` is where it really is. */
+  extra?: true;
+  /** The other folders that show it (paths). */
+  also?: string[];
+}
+
+/** Where things are by their id, and which folders show them too: what an index knows. */
+export interface Places {
+  /** The paths of what has this id, the likeliest first; `fresh`: after looking again. */
+  paths(id: string, fresh: boolean): Promise<string[]>;
+  /** The folders that show it (as far as is known without looking). */
+  folders(id: string): Promise<string[]>;
+  /** A folder shows it from now on, or not any more. */
+  note(id: string, folder: string, shown: boolean): void;
+  /** The folders outside of `path` that show it, or something in it (as far as is known). */
+  foldersOf(path: string): Promise<string[]>;
 }
 
 /** Something released from its folder, or put back: where it was and where it is now. */
@@ -134,12 +154,18 @@ export class FileSpace {
   private readonly hide: RegExp | undefined;
   /** The only name in it, when a single file of the folder is shared. */
   private readonly only: string | undefined;
+  /** Where things are by their id: without it, folders only show what is in them. */
+  private readonly places: Places | undefined;
 
-  constructor(root: string, options: { writable: boolean; hide?: RegExp; only?: string }) {
+  constructor(
+    root: string,
+    options: { writable: boolean; hide?: RegExp; only?: string; places?: Places },
+  ) {
     this.root = resolve(root);
     this.writable = options.writable;
     this.hide = options.hide;
     this.only = options.only;
+    this.places = options.places;
   }
 
   /**
@@ -204,6 +230,12 @@ export class FileSpace {
       if (said?.labels.length && !entry.encrypted) entry.labels = said.labels;
       if (said?.hidden && entry.dir) entry.hidden = true;
       if (said?.from && looseItem(rel, entry.dir) === rel) entry.from = said.from;
+      if (said?.id) entry.id = said.id;
+      if (said?.linked && this.places && said.id) {
+        const here = toPosix(relative(this.root, dir));
+        const also = (await this.places.folders(said.id)).filter((f) => f !== here);
+        if (also.length) entry.also = also;
+      }
       entries.push(entry);
     }
     return entries.sort(
@@ -316,7 +348,10 @@ export class FileSpace {
     });
   }
 
-  private changeItems(dir: string, change: (lines: Map<string, ItemLine>) => boolean) {
+  private changeItems(
+    dir: string,
+    change: (lines: Map<string, ItemLine>, refs: Map<string, RefLine>) => boolean,
+  ) {
     return changeItems(dir, change, (path) => this.adopt(path)).catch((error) => {
       if (error instanceof FileSpaceError) throw error;
       throw new FileSpaceError("the labels can't be written there");
@@ -342,6 +377,8 @@ export class FileSpace {
         name,
         labels: cleanLabels([...(there?.labels ?? []), ...line.labels]),
         ...(there?.hidden ? { hidden: true } : {}),
+        // Other folders show what was there: they show what took its place.
+        ...(there?.linked && there.id ? { id: there.id, linked: true } : {}),
       });
       return true;
     }).catch(() => {});
@@ -381,7 +418,7 @@ export class FileSpace {
     await this.changeItems(dirname(abs), (lines) => {
       const line = lines.get(basename(abs));
       if (!line) return false;
-      const { id: _, from: __, ...rest } = line;
+      const { id: _, from: __, linked: ___, ...rest } = line;
       lines.set(line.name, rest);
       renewed = true;
       return true;
@@ -472,8 +509,146 @@ export class FileSpace {
       await this.dropLabels(from);
     } else if (options.saving && !existed && !isDir)
       await this.giveLabels(target, recallGone(target));
+    // In a folder that showed it already, it is there once.
+    const id = line?.id ?? (labels?.linked ? labels.id : undefined);
+    if (id)
+      await this.changeItems(dirname(target), (_, refs) => {
+        if (!refs.delete(id)) return false;
+        this.places?.note(id, toPosix(relative(this.root, dirname(target))), false);
+        return true;
+      }).catch(() => {});
     if (isDir) await this.followFolder(was, now);
     return now;
+  }
+
+  // ---------- in several folders ----------
+
+  /** The id of the entry at `path`, if it has one (an encrypted one's is its name). */
+  private async idAt(path: string): Promise<string | undefined> {
+    const abs = await this.resolve(path);
+    if (!(await lstat(abs).catch(() => undefined))) return undefined;
+    return encryptedNameOf(basename(abs))?.id ?? (await this.labelsAt(abs))?.id;
+  }
+
+  /** Where the thing with this id is now; undefined if it is gone (or in the bin). */
+  private async find(id: string, hint: string): Promise<string | undefined> {
+    const has = (path: string) =>
+      this.idAt(path).then(
+        (is) => is === id,
+        () => false,
+      );
+    if (hint && (await has(hint))) return hint;
+    // What was known is mostly right, and looking again takes a while in a big place.
+    for (const fresh of [false, true])
+      for (const path of (await this.places?.paths(id, fresh)) ?? [])
+        if (await has(path)) return path;
+    return undefined;
+  }
+
+  /**
+   * What the folder `path` shows besides what is in it: things that are in another folder, each
+   * with the path where it really is. What is gone, or in the bin, isn't among them.
+   */
+  async extras(path: string): Promise<Entry[]> {
+    if (!this.places || this.only !== undefined) return [];
+    const { refs } = await readFolder(await this.resolve(path));
+    const out: Entry[] = [];
+    const lists = new Map<string, Promise<Entry[]>>();
+    for (const { ref, path: hint } of refs.values()) {
+      const at = await this.find(ref, hint);
+      if (!at) continue;
+      const parent = at.split("/").slice(0, -1).join("/");
+      let list = lists.get(parent);
+      if (!list) {
+        list = this.list(parent, { labels: true }).catch(() => []);
+        lists.set(parent, list);
+      }
+      const entry = (await list).find((e) => e.path === at);
+      // Moved into this very folder by something else: it is here once.
+      const here = toPosix(relative(this.root, await this.resolve(path)));
+      if (entry && parent !== here) out.push({ ...entry, id: ref, extra: true });
+    }
+    return out;
+  }
+
+  /** The other folders that show the thing at `path`, or something in it. */
+  async shownIn(path: string): Promise<string[]> {
+    if (!this.places) return [];
+    const at = toPosix(relative(this.root, await this.resolve(path)));
+    const id = await this.idAt(at);
+    const own = id ? await this.places.folders(id) : [];
+    const parent = at.split("/").slice(0, -1).join("/");
+    const all = [...own.filter((f) => f !== parent), ...(await this.places.foldersOf(at))];
+    return [...new Set(all)].sort();
+  }
+
+  /** How many things the folder `path`, and those in it, only show. */
+  async countExtras(path: string): Promise<number> {
+    let n = (await this.extras(path)).length;
+    for (const e of await this.list(path)) if (e.dir) n += await this.countExtras(e.path);
+    return n;
+  }
+
+  /** Shows a file or folder in the folder `to` too. It stays where it is. */
+  async addPlace(path: string, to: string): Promise<void> {
+    this.mustWrite();
+    if (!this.places) throw new FileSpaceError("things are in one folder only in this place");
+    const abs = await this.resolve(path);
+    const folder = await this.resolve(to);
+    const at = toPosix(relative(this.root, abs));
+    const into = toPosix(relative(this.root, folder));
+    const info = await stat(abs).catch(() => undefined);
+    if (!info || (!info.isFile() && !info.isDirectory()) || abs === this.root || isShelf(at))
+      throw new FileSpaceError("no such file", 404);
+    if (!(await stat(folder).catch(() => undefined))?.isDirectory())
+      throw new FileSpaceError("no such folder", 404);
+    if (isShelf(into) || (!into && !info.isDirectory()))
+      throw new FileSpaceError("a file is only shown in folders");
+    if (dirname(abs) === folder) throw new FileSpaceError("it is in that folder already", 409);
+    if (info.isDirectory() && inside(abs, folder))
+      throw new FileSpaceError("a folder can't be shown in itself");
+    const name = basename(abs);
+    let id = encryptedNameOf(name)?.id;
+    await this.changeItems(dirname(abs), (lines) => {
+      const line = lines.get(name);
+      id ??= line?.id ?? newId();
+      lines.set(name, {
+        name,
+        labels: [],
+        ...(info.isFile() ? { size: info.size, modified: info.mtime.toISOString() } : {}),
+        ...line,
+        id,
+        linked: true,
+      });
+      return true;
+    });
+    const ref = id as string;
+    await this.changeItems(folder, (_, refs) => {
+      refs.set(ref, { ref, path: at });
+      return true;
+    });
+    this.places.note(ref, into, true);
+  }
+
+  /** The folder `folder` doesn't show the thing with this id any more; the thing itself stays. */
+  async removePlace(folder: string, id: string): Promise<void> {
+    this.mustWrite();
+    let gone: RefLine | undefined;
+    await this.changeItems(await this.resolve(folder), (_, refs) => {
+      gone = refs.get(id);
+      return refs.delete(id);
+    });
+    if (!gone) throw new FileSpaceError("it isn't shown in this folder", 404);
+    const here = toPosix(relative(this.root, await this.resolve(folder)));
+    this.places?.note(id, here, false);
+    const at = await this.find(id, gone.path);
+    if (!at || (await this.places?.folders(id))?.length) return;
+    const abs = await this.resolve(at);
+    await this.changeItems(dirname(abs), (lines) => {
+      const { linked: _, ...line } = lines.get(basename(abs)) ?? { name: "", labels: [] };
+      if (line.name) lines.set(line.name, line);
+      return !!line.name;
+    }).catch(() => {});
   }
 
   // ---------- loose files ----------
@@ -654,10 +829,31 @@ export class FileSpace {
     await this.dropLabels(abs);
   }
 
-  /** `now` took the place of `was` (encrypted, or decrypted): released from the same folder. */
+  /**
+   * `now` took the place of `was` (encrypted, or decrypted): it was released from the same folder,
+   * and is shown in the same ones. An encrypted one has its id in its name; a plain one gets it.
+   */
   async succeed(was: string, now: string): Promise<void> {
-    const from = (await this.labelsAt(await this.resolve(was)))?.from;
-    if (from && was !== now) await this.cameFrom(now, from);
+    if (was === now) return;
+    const line = await this.labelsAt(await this.resolve(was));
+    if (!line?.from && !line?.linked) return;
+    const { from, linked } = line;
+    const id = await this.idAt(was);
+    const abs = await this.resolve(now);
+    const info = await stat(abs);
+    await this.changeItems(dirname(abs), (lines) => {
+      const there = lines.get(basename(abs));
+      lines.set(basename(abs), {
+        name: basename(abs),
+        labels: [],
+        ...(info.isFile() ? { size: info.size, modified: info.mtime.toISOString() } : {}),
+        ...there,
+        ...(id ? { id } : {}),
+        ...(from ? { from } : {}),
+        ...(linked ? { linked } : {}),
+      });
+      return true;
+    });
   }
 
   /** Puts a loose thing back where it was released from; folders that are gone are made again. */
@@ -832,7 +1028,7 @@ export class FileSpace {
     const said = await this.labelsAt(from);
     if (said) {
       // Another file: with an id of its own, and released from nowhere.
-      const { id: _, from: __, ...copied } = said;
+      const { id: _, from: __, linked: ___, ...copied } = said;
       await this.giveLabels(target, copied);
     }
     return toPosix(relative(this.root, target));

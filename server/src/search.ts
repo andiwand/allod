@@ -7,7 +7,7 @@ import { createReadStream, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDocument, TextReader } from "@allod/documents-server";
-import { type FileHit, FileIndex, FileSpace, ITEMS_FILE } from "@allod/files-server";
+import { type FileHit, FileIndex, FileSpace, ITEMS_FILE, type Places } from "@allod/files-server";
 import type { GalleryItem } from "@allod/photos-server";
 import { NAMES_FILE } from "@allod/seal";
 import type { Context } from "./context.ts";
@@ -206,6 +206,17 @@ export async function freshIndex(
   }
   const done = await Promise.race([run.then(() => true), sleep(4000).then(() => false)]);
   return { index, reading: !done };
+}
+
+/** Where things of a Files library are by their id, for its `FileSpace` (see "In several folders"). */
+export function placesOf(ctx: Context, lib: Pick<Library, "id" | "path">): Places {
+  return {
+    paths: async (id, fresh) =>
+      (fresh ? (await freshIndex(ctx, lib)).index : placeIndex(ctx, lib).index).pathsOf(id),
+    folders: async (id) => placeIndex(ctx, lib).index.foldersShowing(id),
+    foldersOf: async (path) => placeIndex(ctx, lib).index.foldersShowingFrom(path),
+    note: (id, folder, shown) => placeIndex(ctx, lib).index.noteRef(id, folder, shown),
+  };
 }
 
 interface Group<T> {

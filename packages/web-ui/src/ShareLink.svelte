@@ -14,6 +14,7 @@ let {
   album,
   title,
   canWrite = false,
+  note = "",
 }: {
   open: boolean;
   library: number;
@@ -24,6 +25,8 @@ let {
   title: string;
   /** It can be shared to be changed too: a folder, or a document that can be edited. */
   canWrite?: boolean;
+  /** Something to know before sharing it. */
+  note?: string;
 } = $props();
 
 type Role = "read" | "write";
@@ -139,6 +142,7 @@ async function copy() {
 </script>
 
 <Dialog bind:open title="Share “{title}”" width={480}>
+  {#if note}<p class="note">{note}</p>{/if}
   {#if album === undefined && (people.length || having.length)}
     <section>
       <h3>With people here</h3>
@@ -224,6 +228,13 @@ async function copy() {
 </Dialog>
 
 <style>
+  .note {
+    margin: 0 0 14px;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    font-size: 13.5px;
+  }
   section {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

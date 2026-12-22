@@ -40,7 +40,7 @@ formats in the specs.
   threads and search, HTML in a sandbox.
 - **Files** ([spec](spec/files.md)) and **Documents** ([spec](spec/documents.md)): the server's
   folders, or all files by date and label whatever their folder; files released from their folder
-  and put back; WebDAV, a bin, zips; Office
+  and put back, or shown in several; WebDAV, a bin, zips; Office
   files and PDFs shown, searched and edited, also together.
 - **Notes** ([spec](spec/notes.md)): Markdown, notebooks, checklists, Keep import; changes made at
   once merged.

@@ -85,6 +85,11 @@ interface Entry {
   inherited?: string[];
   /** A loose one's path before it was released from its folder. */
   from?: string;
+  id?: string;
+  /** This folder only shows it too: `path` is where it really is. */
+  extra?: boolean;
+  /** The other folders that show it. */
+  also?: string[];
 }
 interface Encryption {
   /** The folder whose rule encrypts what comes in here, or null. */
@@ -187,7 +192,8 @@ async function downloadMany(list: Entry[], name?: string) {
       const d = details(e);
       const at = prefix ? `${prefix}/${d?.name ?? e.name}` : (d?.name ?? e.name);
       if (e.dir) {
-        for (const child of await listFolder(id, e.path)) await add(child, at);
+        // What it only shows is in another folder.
+        for (const child of await listFolder(id, e.path)) if (!child.extra) await add(child, at);
         return;
       }
       const data = e.encrypted
@@ -206,7 +212,8 @@ async function downloadMany(list: Entry[], name?: string) {
 
 async function removeChosen() {
   const list = shown.filter((e) => chosen.includes(e.path));
-  for (const e of list) await remove(e);
+  await takeOut(list.filter((e) => e.extra));
+  for (const e of list) if (!e.extra) await remove(e);
   choosing = false;
   chosen = [];
 }
@@ -218,6 +225,20 @@ let sharing = $state(false);
 let acting: Entry | undefined = $state();
 /** The entry a link is being made for. */
 let linking: Entry | undefined = $state();
+/** What of it isn't shared: things the folder only shows. */
+let linkNote = $state("");
+$effect(() => {
+  const e = linking;
+  const id = place?.id;
+  linkNote = "";
+  if (!e?.dir || !wholePlace || id === undefined) return;
+  get<{ count: number }>(`/api/files/${id}/places${qs({ path: e.path })}`)
+    .then(({ count: n }) => {
+      if (linking !== e || !n) return;
+      linkNote = `${plural(n, "thing")} shown in this folder ${n === 1 ? "is" : "are"} really in another one, and ${n === 1 ? "isn't" : "aren't"} shared with it. Share ${n === 1 ? "it" : "them"} too if they should see ${n === 1 ? "it" : "them"}.`;
+    })
+    .catch(() => {});
+});
 /** The encryption dialog, and its asking before everything here is encrypted. */
 let encryptionOpen = $state(false);
 let confirmAll = $state(false);
@@ -287,7 +308,7 @@ function here(e?: Entry): string {
   return e ? `${url}${url.includes("?") ? "&" : "?"}open=${encodeURIComponent(refOf(e))}` : url;
 }
 /** What `open` in the address says of a file. */
-const refOf = (e: Entry) => (view === "folders" ? e.name : e.path);
+const refOf = (e: Entry) => (view === "folders" && !e.extra ? e.name : e.path);
 
 // Where loose files are kept is no folder to show: an address of one shows them all.
 $effect(() => {
@@ -900,7 +921,9 @@ function encryptedFolders(c: PlaceCrypt, into: string, folder: string): Promise<
         // "All files" has no folders to look at.
         const list = view === "all" ? await listFolder(c.place, into) : (entries ?? []);
         await reveal(list.map((e) => e.encrypted));
-        const there = list.find((e) => e.dir && e.encrypted && details(e)?.name === name);
+        const there = list.find(
+          (e) => e.dir && e.encrypted && !e.extra && details(e)?.name === name,
+        );
         if (there) return there.name;
       }
       const line = await c.seal(
@@ -1016,7 +1039,8 @@ async function encryptItem(e: Entry) {
       working = `Encrypting ${item.name}…`;
       if (item.dir) {
         const line = await c.seal(
-          newId(),
+          // The same thing still: folders that show it go by its id.
+          item.id ?? newId(),
           {
             name: item.name,
             type: "",
@@ -1033,7 +1057,8 @@ async function encryptItem(e: Entry) {
           instead: item.path,
         });
         if (item.hidden) await post(`/api/files/${id}/hidden`, { path: made.path, hidden: true });
-        for (const child of await listFolder(id, item.path)) await one(child, made.path);
+        for (const child of await listFolder(id, item.path))
+          await (child.extra ? showIn(id, child, made.path) : one(child, made.path));
       } else if (!item.encrypted) {
         const res = await fetch(`/api/files/${id}/file${qs({ path: item.path })}`);
         if (!res.ok) throw new Error(`${item.name} can't be read`);
@@ -1041,7 +1066,7 @@ async function encryptItem(e: Entry) {
           type: typeOf(item.name),
           lastModified: Date.parse(item.modified),
         });
-        const sealed = await c.encryptFile(file, item.labels);
+        const sealed = await c.encryptFile(file, item.labels, item.id);
         await putFile(id, into, sealed.source, { instead: item.path }, sealed.line);
       } else {
         // Encrypted already (inside a folder being encrypted): moved along as it is.
@@ -1088,7 +1113,8 @@ async function decryptItem(e: Entry) {
         if (d?.labels?.length)
           await post(`/api/files/${id}/labels`, { paths: [made.path], add: d.labels });
         if (item.hidden) await post(`/api/files/${id}/hidden`, { path: made.path, hidden: true });
-        for (const child of await listFolder(id, item.path)) await one(child, made.path);
+        for (const child of await listFolder(id, item.path))
+          await (child.extra ? showIn(id, child, made.path) : one(child, made.path));
       } else if (item.encrypted && d) {
         const plain = await c.bytes(item.path);
         const file = new File([plain], name, {
@@ -1144,11 +1170,11 @@ async function encryptHere() {
       error = (e as Error).message;
       return;
     }
-  for (const e of list.filter((x) => !x.encrypted)) await encryptItem(e);
+  for (const e of list.filter((x) => !x.encrypted && !x.extra)) await encryptItem(e);
 }
 
 /** Of the folder; "All files" is none. */
-const inFolder = $derived(view === "all" ? [] : (entries ?? []));
+const inFolder = $derived(view === "all" ? [] : (entries ?? []).filter((e) => !e.extra));
 const plainHere = $derived(
   inFolder.filter((e) => !e.encrypted && !(loose && !e.dir)).length + loose,
 );
@@ -1253,10 +1279,59 @@ async function move(list: Entry[], to: string) {
   const id = place.id;
   moving = undefined;
   try {
-    for (const e of list)
-      if (canMove(e, to)) await post(`/api/files/${id}/move`, { path: e.path, to, name: e.name });
+    for (const e of list) {
+      if (!canMove(e, to)) continue;
+      // What this folder only shows stays where it is; another folder shows it instead.
+      if (e.extra) {
+        await post(`/api/files/${id}/places`, { paths: [e.path], to });
+        await post(`/api/files/${id}/unplace`, { folder: path, ids: [e.id] });
+      } else await post(`/api/files/${id}/move`, { path: e.path, to, name: e.name });
+    }
     choosing = false;
     chosen = [];
+  } catch (err) {
+    error = (err as Error).message;
+  }
+  await refresh();
+}
+
+/** Shows something in another folder too, as far as it can be. */
+const showIn = (id: number, e: Entry, to: string) =>
+  post(`/api/files/${id}/places`, { paths: [e.path], to }).catch(() => {});
+
+/** Shows things in the folder `to` too; they stay where they are. */
+async function addTo(list: Entry[], to: string, where: string) {
+  if (!place) return;
+  const id = place.id;
+  moving = undefined;
+  error = "";
+  let problem = "";
+  try {
+    await post(`/api/files/${id}/places`, { paths: list.map((e) => e.path), to });
+    const what = list.length === 1 && list[0] ? label(list[0]) : plural(list.length, "thing");
+    note = undefined;
+    if (to !== path) tell(what, `${list.length === 1 ? "is" : "are"} in ${where} too.`);
+    choosing = false;
+    chosen = [];
+  } catch (err) {
+    problem = (err as Error).message;
+  }
+  await refresh();
+  if (problem) error = problem;
+}
+
+/** Takes things out of this folder, which only shows them; they stay where they really are. */
+async function takeOut(list: Entry[]) {
+  if (!place || !list.length) return;
+  const id = place.id;
+  const folder = path;
+  try {
+    await post(`/api/files/${id}/unplace`, { folder, ids: list.map((e) => e.id) });
+    const what = list.length === 1 && list[0] ? label(list[0]) : plural(list.length, "thing");
+    tell(what, "isn't in this folder any more.", "Undo", async () => {
+      for (const e of list) await showIn(id, e, folder);
+      if (id === place?.id) await refresh();
+    });
   } catch (err) {
     error = (err as Error).message;
   }
@@ -1285,6 +1360,8 @@ async function release(list: Entry[], options: Release = {}, sure = false) {
   moving = undefined;
   asking = undefined;
   error = "";
+  await takeOut(list.filter((e) => e.extra));
+  list = list.filter((e) => !e.extra);
   // Together, a loose one stays as it is; taken apart, it isn't one any more.
   const some = options.apart ? list : list.filter((e) => !isLoose(e) || !shelfLength(e.path));
   if (!some.length) return;
@@ -1371,6 +1448,13 @@ async function tidyUp() {
   }
 }
 
+/** Folders to name: the first two, and how many more. */
+const foldersText = (list: string[]) =>
+  list
+    .slice(0, 2)
+    .map((f) => whence(f).split("/").at(-1) || place?.name || "")
+    .join(", ") + (list.length > 2 ? ` and ${list.length - 2} more` : "");
+
 /** A path to show of where something was; the names of encrypted folders aren't known here. */
 const whence = (from: string) =>
   from
@@ -1452,10 +1536,10 @@ interface Bin {
 }
 
 /** What was just done, and what can be done about it. */
-let note: { what: string; text: string; act: string; run: () => void } | undefined = $state();
-function tell(what: string, text: string, act: string, run: () => void) {
+let note: { what: string; text: string; act?: string; run?: () => void } | undefined = $state();
+function tell(what: string, text: string, act?: string, run?: () => void) {
   clearTimeout(noteTimer);
-  note = { what, text, act, run };
+  note = { what, text, ...(act && run ? { act, run } : {}) };
   noteTimer = setTimeout(() => (note = undefined), 10_000);
 }
 let noteTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1468,10 +1552,14 @@ let binError = $state("");
 /** Deleting moves to the place's bin at once; a note offers to take it back. */
 async function remove(e: Entry) {
   if (!place) return;
+  if (e.extra) return takeOut([e]);
   const id = place.id;
   try {
-    const res = await del<{ item: BinItem }>(`/api/files/${id}/item${qs({ path: e.path })}`);
-    tell(label(res.item), "is in the bin.", "Undo", () => takeBack(id, res.item));
+    const res = await del<{ item: BinItem; also?: string[] }>(
+      `/api/files/${id}/item${qs({ path: e.path })}`,
+    );
+    const also = res.also?.length ? `, and gone from ${foldersText(res.also)} too` : "";
+    tell(label(res.item), `is in the bin${also}.`, "Undo", () => takeBack(id, res.item));
     await refresh();
   } catch (err) {
     error = (err as Error).message;
@@ -1709,7 +1797,7 @@ const daysLeft = (i: BinItem, days: number) =>
               </span>
               <span class="name" class:sealed={e.encrypted && !details(e)} title={label(e)}>
                 {#if e.encrypted}<span class="lock" title={details(e) ? "Encrypted; unlocked on this device" : "Encrypted"}><Icon name={details(e) ? "unlock" : "lock"} size={13} /></span>{/if}
-                {label(e)}
+                {label(e)}{#if e.extra}<span class="shown" title="It is in {whence(parentOf(e.path)) || place?.name}; this folder shows it too"><Icon name="shown" size={14} /></span>{/if}
               </span>
             </button>
             {@render about(e)}
@@ -1742,7 +1830,7 @@ const daysLeft = (i: BinItem, days: number) =>
                 {/if}
                 <button class="icon-btn" aria-label="Rename {label(e)}" title="Rename" onclick={async () => { if (e.encrypted && !(await unlocked(e))) return; renaming = e; newName = label(e); }}><Icon name="edit" size={17} /></button>
                 <button class="icon-btn wide" aria-label="Move {label(e)}" title="Move to…" onclick={() => startMove([e])}><Icon name="move" size={17} /></button>
-                <button class="icon-btn wide" aria-label="Delete {label(e)}" title="Delete (to the bin)" onclick={() => remove(e)}><Icon name="trash" size={17} /></button>
+                <button class="icon-btn wide" aria-label="{e.extra ? 'Take out of this folder:' : 'Delete'} {label(e)}" title={e.extra ? "Take out of this folder (it stays where it is)" : "Delete (to the bin)"} onclick={() => remove(e)}><Icon name={e.extra ? "close" : "trash"} size={17} /></button>
                 <button class="icon-btn narrow" aria-label="More for {label(e)}" title="More" onclick={() => (acting = e)}><Icon name="more" size={17} /></button>
               {/if}
             </span>
@@ -1780,7 +1868,7 @@ const daysLeft = (i: BinItem, days: number) =>
     {@const n = note}
     <div class="card toast" role="status">
       <span><strong>{n.what}</strong> {n.text}</span>
-      <button class="btn quiet small" onclick={() => { const { run } = n; note = undefined; run(); }}><Icon name="undo" size={16} /> {n.act}</button>
+      {#if n.act}<button class="btn quiet small" onclick={() => { const { run } = n; note = undefined; run?.(); }}><Icon name="undo" size={16} /> {n.act}</button>{/if}
       <button class="icon-btn" aria-label="Close" onclick={() => (note = undefined)}><Icon name="close" size={16} /></button>
     </div>
   {/if}
@@ -1882,7 +1970,7 @@ const daysLeft = (i: BinItem, days: number) =>
           <button class="dir" disabled={!!working} onclick={() => { acting = undefined; encryptItem(e); }}><Icon name="lock" size={18} /><span>Encrypt it here</span></button>
         {/if}
       {/if}
-      <button class="dir bad" onclick={() => { acting = undefined; remove(e); }}><Icon name="trash" size={18} /><span>Delete (to the bin)</span></button>
+      <button class="dir bad" onclick={() => { acting = undefined; remove(e); }}><Icon name={e.extra ? "close" : "trash"} size={18} /><span>{e.extra ? "Take out of this folder" : "Delete (to the bin)"}</span></button>
     </div>
   {/if}
 </Dialog>
@@ -1902,8 +1990,9 @@ const daysLeft = (i: BinItem, days: number) =>
 {#snippet about(e: Entry)}
   {@const own = labelsOf(e)}
   {@const from = view === "all" ? inheritedOf(e).filter((l) => !hasLabel(own, l)) : []}
-  {@const folder = view === "all" ? folderName(e) : ""}
-  {#if own.length || from.length || folder || e.from || (e.hidden && wholePlace)}
+  {@const folder = view === "all" || e.extra ? folderName(e) : ""}
+  {@const also = e.extra ? [] : (e.also ?? [])}
+  {#if own.length || from.length || folder || also.length || e.from || (e.hidden && wholePlace)}
     <span class="about">
       {#if e.hidden && wholePlace}<small class="muted">not in All files</small>{/if}
       {#each own.slice(0, 3) as l (l)}
@@ -1914,6 +2003,7 @@ const daysLeft = (i: BinItem, days: number) =>
         <button class="chip tag from" onclick={() => navigate(allUrl([l]))} title="{l}: a label of the folder it is in">{l}</button>
       {/each}
       {#if folder}<button class="folder" onclick={() => navigate(at(parentOf(e.path)))} title="In {folder}"><Icon name="folder" size={13} />{folder.split("/").at(-1)}</button>{/if}
+      {#if also.length}<button class="folder" onclick={() => navigate(at(also[0] ?? ""))} title="Also in {also.map((f) => whence(f) || place?.name).join(', ')}"><Icon name="shown" size={13} />{foldersText(also)}</button>{/if}
       {#if e.from && writable && place}{@const id = place.id}{@const was = whence(parentOf(e.from)) || place.name}<button class="folder" onclick={() => putBack(id, { paths: [e.path] })} title="Put back in {was}"><Icon name="undo" size={13} />{was}</button>{/if}
     </span>
   {/if}
@@ -1921,7 +2011,7 @@ const daysLeft = (i: BinItem, days: number) =>
 
 {#if place}<Sharing library={place.id} bind:open={sharing} />{/if}
 {#if place && linking}
-  <ShareLink library={place.id} path={linking.path} title={linking.name} canWrite={linking.dir || isEditableName(linking.name)} bind:open={() => !!linking, (v) => !v && (linking = undefined)} />
+  <ShareLink library={place.id} path={linking.path} title={linking.name} canWrite={linking.dir || isEditableName(linking.name)} note={linkNote} bind:open={() => !!linking, (v) => !v && (linking = undefined)} />
 {/if}
 
 <Dialog bind:open={making} title="New folder" width={400}>
@@ -1946,6 +2036,8 @@ const daysLeft = (i: BinItem, days: number) =>
     {reveal}
     {whence}
     onMove={(to) => move(list, to)}
+    here={view === "folders" ? path : undefined}
+    onAdd={(to, where) => addTo(list, to, where)}
     onRelease={(options) => release(list, options)}
     onPutBack={() => putBack(id, { paths: list.map((e) => e.path) })}
     onClose={() => (moving = undefined)}
@@ -2493,6 +2585,12 @@ const daysLeft = (i: BinItem, days: number) =>
     vertical-align: -2px;
     margin-right: 5px;
     color: var(--accent);
+  }
+  .shown {
+    display: inline-flex;
+    vertical-align: -2px;
+    margin-left: 5px;
+    color: var(--muted);
   }
   .name.sealed {
     color: var(--muted);

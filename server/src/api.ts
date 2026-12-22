@@ -1017,7 +1017,10 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
   router.get("/api/files/:id/list", async (req) => {
     const { space, kind, single } = await place(req);
     return files(async () => ({
-      entries: await space.list(filePath(req), { labels: kind !== "photos" }),
+      entries: [
+        ...(await space.list(filePath(req), { labels: kind !== "photos" })),
+        ...(await space.extras(filePath(req))),
+      ],
       writable: space.writable && !single,
       // What is in the files may be changed (also where only one file is shared).
       editable: space.writable,
@@ -1108,6 +1111,41 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     const body = await readJson<{ path?: string; hidden?: boolean }>(req);
     await files(() => space.hideFolder(String(body.path ?? ""), body.hidden === true));
     changed();
+    return { ok: true };
+  });
+
+  // ---------- in several folders ----------
+
+  /** Shows things in the folder `to` too; they stay where they are. */
+  router.post("/api/files/:id/places", async (req) => {
+    const { space, changed } = await placeToSort(req);
+    const body = await readJson<{ paths?: unknown; to?: string }>(req, 4 * 1024 * 1024);
+    const paths = strings(body.paths);
+    if (!paths.length) throw new HttpError(400, "which files?");
+    try {
+      for (const path of paths) await files(() => space.addPlace(path, String(body.to ?? "")));
+    } finally {
+      changed();
+    }
+    return { ok: true };
+  });
+
+  /** How many things a folder, and those in it, only show: who it is shared with doesn't see them. */
+  router.get("/api/files/:id/places", async (req) => {
+    const { space } = await place(req);
+    return { count: await files(() => space.countExtras(filePath(req))) };
+  });
+
+  /** Takes things out of a folder that only shows them; the things stay. */
+  router.post("/api/files/:id/unplace", async (req) => {
+    const { space, changed } = await placeToSort(req);
+    const body = await readJson<{ folder?: string; ids?: unknown }>(req, 4 * 1024 * 1024);
+    try {
+      for (const id of strings(body.ids))
+        await files(() => space.removePlace(String(body.folder ?? ""), id));
+    } finally {
+      changed();
+    }
     return { ok: true };
   });
 
@@ -1553,6 +1591,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       return { ok: true };
     }
     if (!space.writable) throw new HttpError(403, "you can only look at this folder");
+    // Other folders that show it, or something in it, don't any more: said with the answer.
+    const also = kind === "files" ? await files(() => space.shownIn(filePath(req))) : [];
     // To the bin of the place it really is in, also from a shared folder.
     const item = await files(async () => {
       const abs = await space.resolve(filePath(req));
@@ -1560,7 +1600,7 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       return new FileBin(home.space).trash(join(home.path, filePath(req)), userOf(req).username);
     });
     changed();
-    return { ok: true, item };
+    return { ok: true, item, ...(also.length ? { also } : {}) };
   });
 
   // ---------- the bin of a place (for those who may change it) ----------

@@ -12,7 +12,7 @@ import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { NameLine } from "@allod/seal";
 import { encryptedNameOf, readNames } from "@allod/seal/node";
-import { cleanLabels, ITEMS_FILE, type ItemLine, readItems } from "./items.ts";
+import { cleanLabels, ITEMS_FILE, type ItemLine, readFolder } from "./items.ts";
 import type { Entry } from "./space.ts";
 
 export interface FileHit {
@@ -81,7 +81,7 @@ export function ftsQuery(q: string): string | undefined {
 }
 
 /** Changes when the tables do: an index of another version is made again. */
-const VERSION = "3";
+const VERSION = "4";
 /** Files larger than this aren't read whole to know them again by content. */
 const HASH_MAX = 512 * 1024 * 1024;
 const STAT_BATCH = 32;
@@ -111,6 +111,7 @@ interface Lost {
   sha256?: string;
 }
 
+const parentOf = (path: string) => path.split("/").slice(0, -1).join("/");
 const listOf = (json: string) => JSON.parse(json) as string[];
 
 export class FileIndex {
@@ -150,6 +151,8 @@ export class FileIndex {
       CREATE INDEX IF NOT EXISTS files_added ON files (added);
       CREATE INDEX IF NOT EXISTS files_size ON files (size);
       CREATE INDEX IF NOT EXISTS files_item ON files (item) WHERE item IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS refs (
+        item TEXT NOT NULL, folder TEXT NOT NULL, PRIMARY KEY (item, folder)) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS files_unread ON files (id) WHERE known = 0;
       CREATE TABLE IF NOT EXISTS labels (
         key TEXT NOT NULL, label TEXT NOT NULL, file INTEGER NOT NULL, PRIMARY KEY (key, file)
@@ -227,6 +230,8 @@ export class FileIndex {
     /** Labelled names that aren't there: files gone, or moved by something else. */
     const orphans: Lost[] = [];
     const unsure: { path: string; size: number; modified: string }[] = [];
+    /** What folders show besides what is in them. */
+    const refs: { id: string; folder: string }[] = [];
 
     const walk = async (rel: string, above: string[], out: boolean): Promise<void> => {
       if (this.closed) return;
@@ -239,9 +244,9 @@ export class FileIndex {
         return;
       }
       const has = (name: string) => entries.some((e) => e.name === name);
-      const said = has(ITEMS_FILE)
-        ? await readItems(dir).catch(() => new Map<string, ItemLine>())
-        : undefined;
+      const items = has(ITEMS_FILE) ? await readFolder(dir).catch(() => undefined) : undefined;
+      const said: Map<string, ItemLine> | undefined = items?.lines;
+      for (const id of items?.refs.keys() ?? []) refs.push({ id, folder: rel });
       const names = entries.some((e) => encryptedNameOf(e.name))
         ? await readNames(dir).catch(() => new Map<string, NameLine>())
         : undefined;
@@ -396,6 +401,8 @@ export class FileIndex {
         });
     }
     this.db.prepare("DELETE FROM files WHERE seen <> ?").run(generation);
+    this.db.exec("DELETE FROM refs");
+    for (const r of refs) this.noteRef(r.id, r.folder, true);
     this.db.exec("COMMIT");
     this.lost = [...lost.values()];
     this.unsure = unsure;
@@ -417,6 +424,47 @@ export class FileIndex {
     return list.map((f) => ({ ...f, hash: f.size <= HASH_MAX }));
   }
 
+  /** A folder shows the thing with this id, or not any more. */
+  noteRef(id: string, folder: string, shown: boolean): void {
+    this.db
+      .prepare(
+        shown
+          ? "INSERT OR IGNORE INTO refs (item, folder) VALUES (?, ?)"
+          : "DELETE FROM refs WHERE item = ? AND folder = ?",
+      )
+      .run(id, folder);
+  }
+
+  /** The folders that show the thing with this id, besides the one it is in. */
+  foldersShowing(id: string): string[] {
+    return (
+      this.db
+        .prepare("SELECT folder FROM refs WHERE item = ? ORDER BY folder")
+        .all(id) as unknown as { folder: string }[]
+    ).map((r) => r.folder);
+  }
+
+  /** The folders outside of `path` that show it, or something in it. */
+  foldersShowingFrom(path: string): string[] {
+    const within = (p: string) => p === path || p.startsWith(`${path}/`);
+    const rows = this.db
+      .prepare("SELECT DISTINCT r.folder, f.path FROM refs r JOIN files f ON f.item = r.item")
+      .all() as unknown as { folder: string; path: string }[];
+    const out = rows.filter(
+      (r) => within(r.path) && !within(r.folder) && r.folder !== parentOf(r.path),
+    );
+    return [...new Set(out.map((r) => r.folder))].sort();
+  }
+
+  /** Where the things with this id are: one, but for copies something else made. */
+  pathsOf(id: string): string[] {
+    return (
+      this.db
+        .prepare("SELECT path FROM files WHERE item = ? ORDER BY id")
+        .all(id) as unknown as Row[]
+    ).map((r) => r.path);
+  }
+
   /**
    * Entries with the id of another one (a folder something else copied, what is noted of it
    * included): all but the one known longest. They get ids of their own.
@@ -426,7 +474,7 @@ export class FileIndex {
       this.db
         .prepare(
           `SELECT path FROM files f WHERE item IS NOT NULL AND sealed IS NULL AND EXISTS
-             (SELECT 1 FROM files o WHERE o.item = f.item AND o.id < f.id)`,
+             (SELECT 1 FROM files o WHERE o.item = f.item AND o.sealed IS NULL AND o.id < f.id)`,
         )
         .all() as unknown as Row[]
     ).map((r) => r.path);
@@ -533,6 +581,9 @@ export class FileIndex {
   private entry(r: Row): AllEntry {
     const labels = listOf(r.labels);
     const inherited = listOf(r.inherited);
+    const also = r.item
+      ? this.foldersShowing(r.item).filter((folder) => folder !== parentOf(r.path))
+      : [];
     return {
       name: r.name,
       path: r.path,
@@ -543,6 +594,8 @@ export class FileIndex {
       ...(r.sealed ? { encrypted: JSON.parse(r.sealed) as NameLine } : {}),
       ...(labels.length ? { labels } : {}),
       ...(inherited.length ? { inherited } : {}),
+      ...(r.item ? { id: r.item } : {}),
+      ...(also.length ? { also } : {}),
     };
   }
 

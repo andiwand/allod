@@ -26,10 +26,20 @@ export interface ItemLine {
   hidden?: true;
   /** A loose one's path before it was released from its folder: "put back" goes there. */
   from?: string;
+  /** It is shown in other folders too (see `RefLine`): its id is kept whatever else is said. */
+  linked?: true;
   /** A file's size, date and content as last seen: finds it again when something else moved it. */
   size?: number;
   modified?: string;
   sha256?: string;
+}
+
+/** A file or folder that is somewhere else, shown in this folder too. */
+export interface RefLine {
+  /** Its id. */
+  ref: string;
+  /** Its path when it was added here: looked at first; the id says whether it is still it. */
+  path: string;
 }
 
 /** A label as it is kept (spaces tidied), or undefined if it can't be one. */
@@ -50,16 +60,26 @@ export function cleanLabels(values: readonly unknown[]): string[] {
 }
 
 const says = (line: ItemLine) =>
-  line.labels.length > 0 || line.hidden === true || line.from !== undefined;
+  line.labels.length > 0 || line.hidden === true || line.linked === true || line.from !== undefined;
 
-function parse(text: string): Map<string, ItemLine> {
+interface Items {
+  lines: Map<string, ItemLine>;
+  refs: Map<string, RefLine>;
+}
+
+function parse(text: string): Items {
   const out = new Map<string, ItemLine>();
+  const refs = new Map<string, RefLine>();
   for (const raw of text.split("\n")) {
     if (!raw.trim()) continue;
     let v: Record<string, unknown>;
     try {
       v = JSON.parse(raw) as Record<string, unknown>;
     } catch {
+      continue;
+    }
+    if (typeof v?.ref === "string") {
+      if (isId(v.ref) && typeof v.path === "string") refs.set(v.ref, { ref: v.ref, path: v.path });
       continue;
     }
     if (!v || typeof v.name !== "string" || !v.name) continue;
@@ -69,6 +89,7 @@ function parse(text: string): Map<string, ItemLine> {
       labels: cleanLabels(Array.isArray(v.labels) ? v.labels : []),
       ...(v.hidden === true ? { hidden: true as const } : {}),
       ...(typeof v.from === "string" && v.from ? { from: v.from } : {}),
+      ...(v.linked === true ? { linked: true as const } : {}),
       ...(typeof v.size === "number" ? { size: v.size } : {}),
       ...(typeof v.modified === "string" ? { modified: v.modified } : {}),
       ...(typeof v.sha256 === "string" && /^[0-9a-f]{64}$/.test(v.sha256)
@@ -79,18 +100,22 @@ function parse(text: string): Map<string, ItemLine> {
     if (says(line)) out.set(line.name, line);
     else out.delete(line.name);
   }
-  return out;
+  return { lines: out, refs };
 }
 
-/** The labels of what is in a folder, by name; empty if there are none. */
-export async function readItems(folder: string): Promise<Map<string, ItemLine>> {
+/** What is said of the things in a folder, by name; empty if there is nothing. */
+export const readItems = async (folder: string) => (await readFolder(folder)).lines;
+
+/** What is said in a folder: of the things in it, and what else it shows. */
+export async function readFolder(folder: string): Promise<Items> {
   let handle: Awaited<ReturnType<typeof open>>;
   try {
     // Never through a link: it could lead out of the place.
     handle = await open(join(folder, ITEMS_FILE), constants.O_RDONLY | constants.O_NOFOLLOW);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") return new Map();
+    if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP")
+      return { lines: new Map(), refs: new Map() };
     throw error;
   }
   try {
@@ -110,7 +135,7 @@ const queues = new Map<string, Promise<unknown>>();
  */
 export async function changeItems(
   folder: string,
-  change: (lines: Map<string, ItemLine>) => boolean,
+  change: (lines: Map<string, ItemLine>, refs: Map<string, RefLine>) => boolean,
   written?: (path: string) => Promise<void>,
 ): Promise<void> {
   const path = join(folder, ITEMS_FILE);
@@ -118,18 +143,20 @@ export async function changeItems(
   const run = before
     .catch(() => {})
     .then(async () => {
-      const lines = await readItems(folder);
-      if (!change(lines)) return;
+      const { lines, refs } = await readFolder(folder);
+      if (!change(lines, refs)) return;
       const keep = [...lines.values()].filter(says).map((l) => ({
         ...l,
         id: encryptedNameOf(l.name)?.id ?? l.id ?? newId(),
       }));
-      if (!keep.length) return rm(path, { force: true });
+      if (!keep.length && !refs.size) return rm(path, { force: true });
       const tmp = join(folder, `.allod-${randomBytes(8).toString("hex")}.part`);
       try {
         const handle = await open(tmp, "wx", 0o644);
         try {
-          await handle.writeFile(keep.map((l) => `${JSON.stringify(l)}\n`).join(""));
+          await handle.writeFile(
+            [...keep, ...refs.values()].map((l) => `${JSON.stringify(l)}\n`).join(""),
+          );
           await handle.sync();
         } finally {
           await handle.close();

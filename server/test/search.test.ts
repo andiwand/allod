@@ -263,6 +263,22 @@ it("releases files from their folders and puts them back, asking where they are 
   expect(await dav("MOVE", "Club/save.tmp1", { destination })).toBe(201);
   expect(await labels()).toEqual([["minutes.txt", ["club"]]]);
 
+  // Shown in another folder too; deleted, it says where it was shown.
+  await call("POST", `${api}/folder`, { path: "", name: "Desk" });
+  const add = { paths: ["Club/minutes.txt"], to: "Desk" };
+  expect((await call("POST", `${api}/places`, add)).status).toBe(200);
+  const desk = async () => (await call("GET", `${api}/list?path=Desk`)).data.entries;
+  expect(await desk()).toMatchObject([{ path: "Club/minutes.txt", extra: true }]);
+  expect((await call("GET", `${api}/places?path=Desk`)).data).toEqual({ count: 1 });
+  const gone = (await call("DELETE", `${api}/item?path=${encodeURIComponent("Club/minutes.txt")}`))
+    .data;
+  expect(gone.also).toEqual(["Desk"]);
+  await call("POST", `${api}/bin/${gone.item.id}/restore`);
+  const [shown] = await desk();
+  await call("POST", `${api}/unplace`, { folder: "Desk", ids: [shown.id] });
+  expect(await desk()).toEqual([]);
+  expect((await call("POST", `/api/files/${photos}/places`, add)).status).toBe(400);
+
   await writeFile(join(root, "stray.txt"), "At the top");
   await call("POST", `${api}/tidy`);
   expect((await call("GET", `${api}/list`)).data.loose.top).toBe(0);

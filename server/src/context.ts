@@ -41,7 +41,7 @@ import { type ImportKind, importKinds, type Progress } from "./imports.ts";
 import { Keys } from "./keys.ts";
 import { directLink, LinkError, openLink, pull, safeName, withExtension } from "./links.ts";
 import { LiveDocs } from "./live-docs.ts";
-import { closeFileIndexes, dropFileIndex, freshIndex, staleFileIndex } from "./search.ts";
+import { closeFileIndexes, dropFileIndex, freshIndex, placesOf, staleFileIndex } from "./search.ts";
 import { Secrets } from "./secrets.ts";
 import {
   type App,
@@ -566,7 +566,7 @@ export class Context {
     const writable = lib.role !== "read";
     if (lib.app === "files") {
       const owner = lib.ownerId === null ? undefined : this.state.userById(lib.ownerId);
-      const space = new FileSpace(lib.path, { writable });
+      const space = new FileSpace(lib.path, { writable, places: placesOf(this, lib) });
       return {
         space,
         home: { libraryId, space, path: "" },
