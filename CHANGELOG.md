@@ -16,7 +16,9 @@
   of every two minutes, so idle data disks can sleep. It is made again once after the update.
   Listing by date goes by the file's own date, not by when it was moved here.
 - **Fixed:** a new folder at the top of a place that encrypts everything had its name in the clear.
-
+- **Photos: a wall of squares.** A third look beside the rows and the squares by day: every photo
+  a square, large ones among the small, without dates in between. The rail still says where you
+  are and goes to a month.
 - **Upright pictures fit the screen.** In Photos and in Files' preview, a picture taller than the
   window was only fitted to its width and ran off the bottom; now all of it is shown.
 

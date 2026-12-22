@@ -3,7 +3,14 @@
 import { formatDateTime, get, Icon, plural, qs } from "@allod/web-ui";
 import { tick, untrack } from "svelte";
 import { encrypted, encryptedFor, encryptedMatches } from "./encrypted.svelte.ts";
-import { justify, type Row, squares as squareRows } from "./layout.ts";
+import {
+  justify,
+  type Look,
+  mosaic,
+  mosaicCycle,
+  type Row,
+  squares as squareRows,
+} from "./layout.ts";
 import { type GalleryItem, thumbUrl } from "./types.ts";
 import Viewer from "./Viewer.svelte";
 
@@ -19,7 +26,7 @@ let {
   selected = $bindable([]),
   loaded = $bindable([]),
   months = [],
-  squares = false,
+  look = "rows",
   canWrite = false,
   onChange,
 }: {
@@ -39,8 +46,8 @@ let {
   loaded?: string[];
   /** The timeline's months with how many photos each has, newest first: the rail on the right. */
   months?: { month: string; count: number }[];
-  /** Every photo a square, in even columns, instead of rows that keep their shapes. */
-  squares?: boolean;
+  /** Rows that keep the photos' shapes, squares by day, or squares in two sizes without days. */
+  look?: Look;
   canWrite?: boolean;
   onChange?: () => void;
 } = $props();
@@ -59,6 +66,8 @@ let generation = 0;
 /** After a jump to a year, until the newest have loaded again: more are above. */
 let newerLeft = $state(false);
 let loadingNewer = false;
+/** The first photo after a jump, by its path: where the mosaic's pattern begins. */
+let jumpedTo: string | undefined = $state();
 /** Nothing newer than the first loaded photo is shown while more are above. */
 const ceiling = $derived(newerLeft && items.length ? items[0].sortMs : Number.POSITIVE_INFINITY);
 
@@ -118,6 +127,7 @@ async function load(reset = false, before?: number) {
     );
     if (gen !== generation) return;
     items = reset ? res.items : [...items, ...res.items];
+    if (reset) jumpedTo = before === undefined ? undefined : res.items[0]?.path;
     done = res.items.length < PAGE;
   } catch (e) {
     if (gen === generation) error = (e as Error).message;
@@ -196,10 +206,13 @@ $effect(() => {
 });
 
 // Group by day (under their months), then lay out each day.
-const target = $derived(
-  squares ? (width < 600 ? 100 : 150) : width < 600 ? 120 : width < 1100 ? 180 : 220,
-);
-const gap = $derived(squares ? 2 : 4);
+const target = $derived.by(() => {
+  const small = width < 600;
+  if (look === "mosaic") return small ? 125 : 150;
+  if (look === "squares") return small ? 100 : 150;
+  return small ? 120 : width < 1100 ? 180 : 220;
+});
+const gap = $derived(look === "rows" ? 4 : 2);
 
 const WEEKDAY = new Intl.DateTimeFormat(undefined, { weekday: "long" });
 const SHORT_DAY = new Intl.DateTimeFormat(undefined, {
@@ -242,7 +255,20 @@ interface Group {
 const groups = $derived.by(() => {
   const out: Group[] = [];
   if (width === 0) return out;
-  const lay = squares ? squareRows : justify;
+  if (look === "mosaic") {
+    // All of them in one, without days.
+    let entries = shownItems.map((item, index) => ({ item, index }));
+    // While newer ones load above, only whole rounds of the pattern show there (the rest comes
+    // with the next), so what is in sight isn't laid out anew.
+    if (newerLeft && jumpedTo) {
+      const above = shownItems.findIndex((i) => i.path === jumpedTo);
+      if (above > 0) entries = entries.slice(above % mosaicCycle(width, target, gap));
+    }
+    if (entries.length)
+      out.push({ key: "all", label: "", rows: mosaic(entries, width, target, gap), paths: [] });
+    return out;
+  }
+  const lay = look === "squares" ? squareRows : justify;
   let current: { day: string; entries: { item: GalleryItem; index: number }[] } | undefined;
   let lastMonth: string | undefined;
   const flush = () => {
@@ -393,7 +419,7 @@ $effect(() => {
   const update = () => {
     frame = 0;
     if (galleryEl) railTop = Math.max(16, galleryEl.getBoundingClientRect().top);
-    const first = [...document.querySelectorAll<HTMLElement>(".gallery section[data-month]")].find(
+    const first = [...document.querySelectorAll<HTMLElement>(".gallery [data-month]")].find(
       (el) => el.getBoundingClientRect().bottom > railTop + 40,
     );
     current = first?.dataset.month;
@@ -429,7 +455,7 @@ function removed(paths: string[]) {
 }
 </script>
 
-<div class="gallery" class:with-rail={showRail} class:squares bind:this={galleryEl} bind:clientWidth={width}>
+<div class="gallery" class:with-rail={showRail} class:squares={look !== "rows"} class:mosaic={look === "mosaic"} bind:this={galleryEl} bind:clientWidth={width}>
   {#if newerLeft && items.length && !loading}<div bind:this={topSentinel} class="sentinel"></div>{/if}
   {#if error}
     <p class="error-box">
@@ -451,10 +477,10 @@ function removed(paths: string[]) {
         </h3>
       {/if}
       {#each group.rows as row, r (r)}
-        <div class="row" style:height="{row.height}px" style:gap="{gap}px" style:margin-bottom="{gap}px">
+        <div class="row" data-month={look === "mosaic" ? row.tiles[0]?.item.taken?.slice(0, 7) : undefined} style:height="{row.height}px" style:gap="{gap}px" style:margin-bottom="{gap}px">
           {#each row.tiles as tile (tile.item.path)}
             {@const isChosen = selected.includes(tile.item.path)}
-            <div class="tile" data-path={tile.item.path} class:chosen={isChosen} class:choosing={choosing} style:width="{tile.width}px">
+            <div class="tile" data-path={tile.item.path} class:chosen={isChosen} class:choosing={choosing} style:width="{tile.width}px" style:height={tile.y === undefined ? undefined : `${tile.height}px`} style:left={tile.x === undefined ? undefined : `${tile.x}px`} style:top={tile.y === undefined ? undefined : `${tile.y}px`} class:placed={tile.x !== undefined}>
               <button
                 class="open"
                 aria-pressed={choosing ? isChosen : undefined}
@@ -847,6 +873,12 @@ function removed(paths: string[]) {
   }
   .gallery.squares .tile:hover img {
     transform: none;
+  }
+  .gallery.mosaic .row {
+    position: relative;
+  }
+  .tile.placed {
+    position: absolute;
   }
   .lockmark {
     position: absolute;

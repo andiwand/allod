@@ -9,6 +9,7 @@ import {
   Empty,
   get,
   Icon,
+  type IconName,
   type Library,
   plural,
   post,
@@ -39,6 +40,7 @@ import {
   unlooked,
 } from "./encrypted.svelte.ts";
 import Gallery from "./Gallery.svelte";
+import type { Look } from "./layout.ts";
 import Review from "./Review.svelte";
 import { fileUrl, type Summary, TAG_NAMES, tagName, thumbUrl } from "./types.ts";
 
@@ -530,18 +532,27 @@ async function rename() {
 let linkingAlbum = $state(false);
 
 /**
- * Every photo a square in even columns (as on a phone), or rows that keep each photo's shape.
- * Remembered on this device; a phone starts with squares.
+ * How photos are laid out: rows that keep their shapes, squares by day, or squares in two sizes
+ * without days (as on a phone). Remembered on this device; a phone starts with squares.
  */
-const SQUARES_KEY = "allod.photos.squares";
-let squares = $state(
-  localStorage.getItem(SQUARES_KEY) !== null
-    ? localStorage.getItem(SQUARES_KEY) === "1"
-    : matchMedia("(max-width: 600px)").matches,
-);
-function toggleSquares() {
-  squares = !squares;
-  localStorage.setItem(SQUARES_KEY, squares ? "1" : "0");
+const LOOKS: { id: Look; icon: IconName; label: string }[] = [
+  { id: "rows", icon: "rows", label: "Photos in their shapes" },
+  { id: "squares", icon: "grid", label: "Squares, by day" },
+  { id: "mosaic", icon: "mosaic", label: "Squares in two sizes, without dates" },
+];
+const LOOK_KEY = "allod.photos.look";
+function lookBefore(): Look {
+  const kept = LOOKS.find((l) => l.id === localStorage.getItem(LOOK_KEY));
+  if (kept) return kept.id;
+  // Kept as squares or not before there were three.
+  const squares = localStorage.getItem("allod.photos.squares");
+  if (squares !== null) return squares === "1" ? "squares" : "rows";
+  return matchMedia("(max-width: 600px)").matches ? "squares" : "rows";
+}
+let look: Look = $state(lookBefore());
+function setLook(to: Look) {
+  look = to;
+  localStorage.setItem(LOOK_KEY, to);
 }
 </script>
 
@@ -618,7 +629,11 @@ function toggleSquares() {
         <input class="input" type="search" bind:value={draftQ} placeholder="Search photos" title="What is in them: a dog on the beach, a red car, a birthday cake" aria-label="Search photos" />
       </form>
       {#if view !== "albums" && view !== "review"}
-        <button class="icon-btn" onclick={toggleSquares} aria-label={squares ? "Show photos in their shapes" : "Show photos as squares"} title={squares ? "Photos in their shapes" : "Photos as squares"}><Icon name={squares ? "rows" : "grid"} size={18} /></button>
+        <div class="tabs looks" role="tablist" aria-label="Layout">
+          {#each LOOKS as l (l.id)}
+            <button role="tab" aria-selected={look === l.id} aria-label={l.label} title={l.label} onclick={() => setLook(l.id)}><Icon name={l.icon} size={16} /></button>
+          {/each}
+        </div>
       {/if}
       {#if !selectingNow && view !== "albums" && view !== "review" && view !== "undated"}
         <button class="icon-btn" onclick={() => (choosing = true)} aria-label="Choose photos" title="Choose photos (to download, tag, encrypt…)"><Icon name="check" size={18} /></button>
@@ -767,7 +782,7 @@ function toggleSquares() {
       search={view === "search" ? q : undefined}
       onCoverage={(c) => (coverage = c)}
       months={view === "timeline" ? summary.months : []}
-      {squares}
+      {look}
       {canWrite}
       onChange={refresh}
     />

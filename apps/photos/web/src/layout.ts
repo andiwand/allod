@@ -2,11 +2,17 @@
 
 import type { GalleryItem } from "./types.ts";
 
+/** How the gallery lays photos out. */
+export type Look = "rows" | "squares" | "mosaic";
+
 export interface Tile {
   item: GalleryItem;
   index: number;
   width: number;
   height: number;
+  /** Where it is in its row, if tiles there aren't just side by side (see `mosaic`). */
+  x?: number;
+  y?: number;
 }
 
 export interface Row {
@@ -82,6 +88,65 @@ export function squares(
         .slice(i, i + columns)
         .map(({ item, index }) => ({ item, index, width: size, height: size })),
     });
+  }
+  return rows;
+}
+
+/** Every this many columns a large square, in rows that have some. */
+const LARGE_EVERY = 5;
+
+const columnsOf = (width: number, target: number, gap: number) =>
+  Math.max(3, Math.round((width + gap) / (target + gap)));
+
+/**
+ * After how many photos `mosaic` begins its pattern again (four rows, two of them with large
+ * ones): with a multiple of it put in front, the photos after keep their places and sizes.
+ */
+export function mosaicCycle(width: number, target: number, gap: number): number {
+  const columns = columnsOf(width, target, gap);
+  const larges = Math.floor((columns - 2) / LARGE_EVERY) + 1;
+  return 6 * (columns - larges);
+}
+
+/**
+ * Lays out items as squares in two sizes: rows of small ones, and between them rows two high with
+ * large ones (four small ones' room) among the small, from the left and from the right in turn.
+ * In order, left to right and down; no gaps: what doesn't fill a row with large ones is small.
+ */
+export function mosaic(
+  items: { item: GalleryItem; index: number }[],
+  width: number,
+  target: number,
+  gap: number,
+): Row[] {
+  const columns = columnsOf(width, target, gap);
+  const size = (width - gap * (columns - 1)) / columns;
+  const step = size + gap;
+  const rows: Row[] = [];
+  let at = 0;
+  for (let n = 0; at < items.length; n++) {
+    const larges = new Set<number>();
+    if (n % 2 === 0)
+      for (let c = 0; c + 2 <= columns; c += LARGE_EVERY)
+        larges.add(n % 4 === 0 ? c : columns - 2 - c);
+    // Each large one takes the room of four.
+    if (!larges.size || items.length - at < columns * 2 - larges.size * 3) {
+      const [row] = squares(items.slice(at, at + columns), width, target, gap);
+      if (row) rows.push(row);
+      at += columns;
+      continue;
+    }
+    const tiles: Tile[] = [];
+    for (const line of [0, 1])
+      for (let c = 0; c < columns; c++) {
+        const large = larges.has(c);
+        // The right half of a large one, and its lower half.
+        if (larges.has(c - 1) || (large && line === 1)) continue;
+        const side = large ? size + step : size;
+        const next = items[at++];
+        if (next) tiles.push({ ...next, width: side, height: side, x: c * step, y: line * step });
+      }
+    rows.push({ height: size + step, tiles });
   }
   return rows;
 }

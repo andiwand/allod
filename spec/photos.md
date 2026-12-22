@@ -196,6 +196,9 @@ hide_tags = ["whatsapp", "telegram", "signal", "threema"]   # the default
 Photos with one of these tags stay out of the timeline and its counts; their tag's view, albums
 and search still show them. The web sets it from a tag's view ("Keep out of the timeline").
 
+The web shows photos in one of three looks, remembered on the device: rows that keep their shapes,
+squares by day, and a mosaic, squares in two sizes in one wall without dates.
+
 Origins are decided by the rules above, on the device or the server, with no cloud service.
 Later a local model may sort `unknown` (memes and graphics against photos), but only to suggest,
 never to delete.
