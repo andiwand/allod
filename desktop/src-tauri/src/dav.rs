@@ -5,7 +5,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
@@ -349,8 +350,15 @@ impl Server {
             .body_mut()
             .with_config()
             .limit(256 << 20)
-            .read_to_string()
-            .unwrap_or_default();
+            .read_to_string();
+        let text = match text {
+            Ok(text) => text,
+            // A listing cut short isn't an empty folder: everything would be sent over what is there.
+            Err(e) if matches!(status, 200 | 207) => {
+                return Err(format!("The server's answer was cut short: {e}"));
+            }
+            Err(_) => String::new(),
+        };
         if status == 401 {
             return Err(
                 "The server didn't take the app's password (revoked, or unused for 90 days). \
@@ -402,6 +410,18 @@ impl Server {
         Ok(names)
     }
 
+    /// Why an upload to `url` broke off with `broken`: asked with an empty one on a condition that
+    /// never holds, so it writes nothing.
+    fn why_broken_off(&self, url: &str, broken: String) -> Result<Put, String> {
+        match self.call("PUT", url, &[("if-match", "\"asking\"".into())], ()) {
+            Ok((415, _)) => Ok(Put::Refused),
+            // It would take it, but for its size (or the connection was lost for a moment).
+            Ok((412, _)) => Err(format!("{broken} (Is there room for it on the server?)")),
+            Ok((status, text)) if status >= 400 => Err(answer(status, &text)),
+            _ => Err(broken),
+        }
+    }
+
     fn ensure_dir(&self, segs: &[String]) -> Result<(), String> {
         for n in self.chosen.len() + 1..=segs.len() {
             let dir = &segs[..n];
@@ -430,18 +450,21 @@ fn answer(status: u16, text: &str) -> String {
 struct Exact<R> {
     inner: R,
     left: u64,
+    /// Set when less or more came.
+    wrong: Arc<AtomicBool>,
 }
 
 impl<R: Read> Read for Exact<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.inner.read(buf)?;
         if n == 0 && self.left > 0 {
+            self.wrong.store(true, Ordering::Relaxed);
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "cut short"));
         }
-        self.left = self
-            .left
-            .checked_sub(n as u64)
-            .ok_or_else(|| io::Error::other("more came than the phone said"))?;
+        self.left = self.left.checked_sub(n as u64).ok_or_else(|| {
+            self.wrong.store(true, Ordering::Relaxed);
+            io::Error::other("more came than the phone said")
+        })?;
         Ok(n)
     }
 }
@@ -491,6 +514,7 @@ impl Target for Server {
         }
         // Straight from the phone into the request.
         let (reader, mut writer) = io::pipe().map_err(|e| e.to_string())?;
+        let phones_fault = Arc::new(AtomicBool::new(false));
         let headers = [
             ("content-length", file.size.to_string()),
             ("content-type", "application/octet-stream".into()),
@@ -501,6 +525,7 @@ impl Target for Server {
                 let body = SendBody::from_owned_reader(Exact {
                     inner: reader,
                     left: file.size,
+                    wrong: phones_fault.clone(),
                 });
                 self.call("PUT", &url, &headers, body)
             });
@@ -518,6 +543,9 @@ impl Target for Server {
             (Ok(()), Ok((201 | 204, _))) => Ok(Put::Done),
             // The server's reason (full, only to look at) rather than the broken pipe it caused.
             (_, Ok((status, text))) if !matches!(status, 201 | 204) => Err(answer(status, &text)),
+            // The phone gave all it should, the server broke off: it refuses a file early, and
+            // closes before its reason is read.
+            (_, Err(e)) if !phones_fault.load(Ordering::Relaxed) => self.why_broken_off(&url, e),
             (Err(e), _) | (Ok(()), Err(e)) => Err(e),
             (Ok(()), Ok(_)) => unreachable!(),
         }
@@ -727,6 +755,19 @@ mod tests {
             Err("stopped".into())
         });
         assert_eq!(put, Err("stopped".into()));
+        // Larger than what waits in pipes and sockets: "Photos upload" refuses it early.
+        let refused = Server::open(&account, "/Photos upload", "Cut")
+            .unwrap()
+            .put(
+                "notes.bin",
+                &RemoteFile {
+                    size: 32 << 20,
+                    ..file.clone()
+                },
+                None,
+                &mut |out| out.write_all(&vec![7; 32 << 20]).map_err(|e| e.to_string()),
+            );
+        assert_eq!(refused, Ok(Put::Refused));
         let whole = server.put("whole.bin", &file, None, &mut |out| {
             out.write_all(&vec![7; 1 << 20]).map_err(|e| e.to_string())
         });

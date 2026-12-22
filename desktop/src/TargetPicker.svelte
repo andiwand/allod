@@ -6,6 +6,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { onDestroy } from "svelte";
 import * as api from "./api.ts";
 import Glyph from "./Glyph.svelte";
+import { poll } from "./poll.ts";
 
 let { onchoose }: { onchoose: (target: api.Target) => void } = $props();
 
@@ -14,8 +15,8 @@ let account = $state<api.ServerInfo | null>(null);
 let address = $state("");
 /** Asked to connect: waiting for the user's answer in the browser. */
 let asked = $state<api.Asked | null>(null);
-let polling: ReturnType<typeof setInterval> | undefined;
-onDestroy(() => clearInterval(polling));
+let stopAsking = () => {};
+onDestroy(() => stopAsking());
 let path = $state("/");
 let folders = $state<string[]>([]);
 let busy = $state(false);
@@ -50,33 +51,38 @@ const connect = () =>
   run(async () => {
     const a = await api.serverConnect(address);
     asked = a;
+    stopAsking();
+    stopAsking = poll(
+      async () => {
+        const state = await api.serverConnectAnswer(address, a.secret);
+        return state === "waiting" ? undefined : state;
+      },
+      (state) => {
+        stop();
+        if (state === "denied") error = "It wasn't allowed in the browser.";
+        else toServer();
+      },
+      (e) => {
+        stop();
+        error = String(e);
+      },
+    );
+    // After the asking began: "Open the page again" helps when no browser opened.
     await openUrl(a.page);
-    clearInterval(polling);
-    polling = setInterval(() => wait(a), 2000);
   });
 
-async function wait(a: api.Asked) {
-  try {
-    const state = await api.serverConnectAnswer(address, a.secret);
-    if (state === "waiting" || asked !== a) return;
-    stop();
-    if (state === "denied") error = "It wasn't allowed in the browser.";
-    else await toServer();
-  } catch (e) {
-    stop();
-    error = String(e);
-  }
-}
-
 function stop() {
-  clearInterval(polling);
+  stopAsking();
   asked = null;
 }
 
-async function signOut() {
-  await api.serverSignOut();
-  account = null;
-}
+const signOut = () =>
+  run(async () => {
+    await api.serverSignOut();
+    account = null;
+    folders = [];
+    path = "/";
+  });
 
 async function go(to: string) {
   folders = await api.serverFolders(to);

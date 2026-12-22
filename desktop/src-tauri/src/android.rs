@@ -135,10 +135,19 @@ fn usb_phones() -> Result<Vec<Phone>, String> {
         .iter()
         .map(|d| usb_id(d.vendor_id, d.product_id))
         .collect();
-    // Unplugged: forgotten, so a phone plugged in again signs in again.
+    // Unplugged: forgotten, so a phone plugged in again signs in again. Its name too: another
+    // phone may have the same id (every Samsung has).
     usb.retain(|id, _| ids.contains(id));
-    let mut out = Vec::new();
+    MODELS
+        .lock()
+        .map_err(err)?
+        .retain(|id, _| !id.starts_with("usb-") || ids.contains(id));
+    let mut out: Vec<Phone> = Vec::new();
     for (info, id) in found.iter().zip(ids) {
+        // Two with the same id at once: only the first can be reached.
+        if out.iter().any(|p| p.id == id) {
+            continue;
+        }
         let state = match usb.get(&id) {
             Some(Usb::Ready(_)) => "ready",
             Some(Usb::Connecting) => "unauthorized",
@@ -212,12 +221,27 @@ fn device(id: &str) -> Result<Device, String> {
     }
 }
 
+/// Whether the connection itself is gone. Other errors are of one command or file (not readable,
+/// no room where it goes, not taken by the server): the next one goes over the same connection.
+fn lost(e: &RustADBError) -> bool {
+    use std::io::ErrorKind::{ConnectionAborted, NotConnected};
+    match e {
+        RustADBError::IOError(e) => matches!(e.kind(), ConnectionAborted | NotConnected),
+        RustADBError::UsbError(_) | RustADBError::PoisonError => true,
+        _ => false,
+    }
+}
+
 /// A phone that stopped answering over USB is forgotten, and signed in to again.
-fn forget(id: &str) {
-    if id.starts_with("usb-")
-        && let Ok(mut usb) = USB.lock()
-    {
+fn forget_lost(id: &str, e: &RustADBError) {
+    if !id.starts_with("usb-") || !lost(e) {
+        return;
+    }
+    if let Ok(mut usb) = USB.lock() {
         usb.remove(id);
+    }
+    if let Ok(mut models) = MODELS.lock() {
+        models.remove(id);
     }
 }
 
@@ -240,7 +264,7 @@ fn shell(id: &str, command: &str) -> Result<String, String> {
     let mut out = Vec::new();
     let result = device(id)?.shell_command(command, Some(&mut out), None);
     if let Err(e) = result {
-        forget(id);
+        forget_lost(id, &e);
         return Err(err(e));
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
@@ -360,7 +384,7 @@ pub fn parse_sums(out: &str) -> HashMap<String, String> {
 /// Copies a file from the phone into `out`.
 pub fn pull(id: &str, path: &str, out: &mut dyn Write) -> Result<(), String> {
     device(id)?.pull(path, out).map_err(|e| {
-        forget(id);
+        forget_lost(id, &e);
         err(e)
     })
 }
@@ -511,6 +535,26 @@ mod tests {
         assert!(summary.failed.is_empty(), "{:?}", summary.failed);
         assert_eq!(summary.copied + summary.refused, items.len());
         assert!(to_send().0.is_empty());
+    }
+
+    #[test]
+    fn tells_a_lost_phone_from_a_failed_file() {
+        use std::io::{Error, ErrorKind};
+        assert!(lost(&RustADBError::UsbError(rusb::Error::NoDevice)));
+        assert!(lost(&RustADBError::IOError(Error::from(
+            ErrorKind::ConnectionAborted
+        ))));
+        // The upload was refused, the disk is full, "Stop"; the phone can't read the file.
+        for kind in [
+            ErrorKind::BrokenPipe,
+            ErrorKind::StorageFull,
+            ErrorKind::Other,
+        ] {
+            assert!(!lost(&RustADBError::IOError(Error::from(kind))));
+        }
+        assert!(!lost(&RustADBError::ADBRequestFailed(
+            "Permission denied".into()
+        )));
     }
 
     #[test]

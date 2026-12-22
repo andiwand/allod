@@ -46,6 +46,8 @@ let progress = $state<api.Progress | null>(null);
 let summary = $state<api.Summary | null>(null);
 let copying = $state(false);
 let error = $state<string | null>(null);
+/** Why the copy failed: stays until the next one, while `error` is of the last look at the phone. */
+let copyError = $state<string | null>(null);
 
 const phone = $derived(pickPhone(phones, chosen));
 const step = $derived(current(guide, done));
@@ -107,7 +109,10 @@ async function tick() {
 }
 tick();
 const timer = setInterval(tick, 2000);
-onDestroy(() => clearInterval(timer));
+onDestroy(() => {
+  clearInterval(timer);
+  if (copying) api.cancelBackup();
+});
 
 function skip() {
   if (!step) return;
@@ -124,12 +129,13 @@ function chooseTarget(t: api.Target) {
 }
 
 async function start() {
-  if (!phone || !target) return;
+  if (!phone || !target || copying) return;
   const paths = guide.copy.map((p) => expand(p, vars)).filter((p): p is string => p !== undefined);
   copying = true;
+  picking = false;
   summary = null;
   progress = null;
-  error = null;
+  copyError = null;
   try {
     summary = await api.backup(
       { id: phone.id, paths, target, phone: phone.model ?? phone.id },
@@ -137,7 +143,8 @@ async function start() {
     );
     if (!summary.cancelled && summary.failed.length === 0) copied = true;
   } catch (e) {
-    error = String(e);
+    copyError = String(e);
+    progress = null;
   } finally {
     copying = false;
     tick();
@@ -146,7 +153,7 @@ async function start() {
 </script>
 
 <div class="guide" style:--tint={guide.tint}>
-  <button class="back" onclick={onclose}><Glyph name="back" size={16} /> All tasks</button>
+  <button class="back" onclick={onclose} disabled={copying}><Glyph name="back" size={16} /> All tasks</button>
 
   <header>
     <span class="tile"><Glyph name={guide.icon} size={26} /></span>
@@ -212,6 +219,9 @@ async function start() {
                 </div>
                 {#if progress.current}<p class="current">{progress.current}</p>{/if}
               </div>
+            {/if}
+            {#if s.check.kind === "copied" && copyError}
+              <p class="note bad"><Glyph name="alert" size={16} /> {copyError}</p>
             {/if}
             {#if summary && !copied}
               <p class="note bad">
@@ -315,7 +325,11 @@ async function start() {
     cursor: pointer;
     padding: 4px 0;
   }
-  .back:hover {
+  .back:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .back:not(:disabled):hover {
     color: var(--ink);
   }
   header {

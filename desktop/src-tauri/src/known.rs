@@ -42,6 +42,8 @@ pub type Hasher<'a> = dyn Fn(&[String]) -> Result<HashMap<String, String>, Strin
 
 /// How many paths go in one command to the phone: commands are kept short.
 const COMMAND: usize = 8_000;
+/// How many bytes the phone hashes in one command: "Stop" waits for it.
+const BYTES: u64 = 2 << 30;
 /// How many hashes go in one question to the server.
 const QUESTION: usize = 5_000;
 
@@ -72,17 +74,20 @@ pub fn leave_out_known(
     let mut done = 0;
     let mut batch: Vec<&RemoteFile> = Vec::new();
     let mut length = 0;
+    let mut bytes = 0;
     for (i, f) in missing.iter().enumerate() {
         batch.push(f);
         length += f.path.len() + 3;
-        if length < COMMAND && i + 1 < missing.len() {
+        bytes += f.size;
+        if length < COMMAND && bytes < BYTES && i + 1 < missing.len() {
             continue;
         }
         if cancel.load(Ordering::Relaxed) {
             break;
         }
         let paths: Vec<String> = batch.iter().map(|f| f.path.clone()).collect();
-        let sums = hash(&paths)?;
+        // Those worked out so far are kept when the phone is unplugged: they take a while.
+        let sums = hash(&paths).inspect_err(|_| cache.save())?;
         for f in &batch {
             if let Some(sum) = sums.get(&f.path) {
                 cache.map.insert(Hashes::key(phone, f), sum.clone());
@@ -92,6 +97,7 @@ pub fn leave_out_known(
         report(done, missing.len());
         batch.clear();
         length = 0;
+        bytes = 0;
     }
     cache.save();
     let mut known = HashSet::new();

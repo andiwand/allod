@@ -5,6 +5,23 @@ the section of its version from here.
 
 ## Unreleased
 
+## 0.2.1 — 2026-12-22
+
+- **Connecting to the server works.** The app missed that it was allowed in the browser and
+  always said the code ran out. Each try left an app password on the server: revoke those not
+  used in Allod under your name → Devices and apps.
+- **One file that fails no longer takes the phone with it.** Over USB, a file that couldn't be
+  read or wasn't taken disconnected the phone, and the files after it failed too.
+- **Large files that aren't photos** sent to "Photos upload" are left out and counted, not shown
+  as failed with "Broken pipe".
+- **Why a copy failed stays on the screen;** it was gone after a moment.
+- **Two phones of the same make,** one after the other, no longer get each other's name, and so
+  each other's folder.
+- A listing from the server that is cut short stops the copy, instead of counting as an empty
+  folder.
+- "All tasks" waits until the copy is done or stopped; hashes worked out are kept when the phone is
+  unplugged; the window no longer hangs while the keychain asks.
+
 ## 0.2.0 — 2026-12-21
 
 - **Straight to your Allod server** (0.25.5 or later). Choose "On your Allod server", type its

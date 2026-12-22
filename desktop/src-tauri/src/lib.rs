@@ -98,12 +98,15 @@ struct ServerInfo {
 }
 
 #[tauri::command]
-fn server_account() -> Option<ServerInfo> {
-    let a = Account::load(data_dir().ok()?)?;
-    Some(ServerInfo {
-        url: a.url,
-        user: a.user,
+async fn server_account() -> Result<Option<ServerInfo>, String> {
+    // The keychain may ask the user first: not on the main thread, the window would hang.
+    blocking(|| {
+        Ok(Account::load(data_dir()?).map(|a| ServerInfo {
+            url: a.url,
+            user: a.user,
+        }))
     })
+    .await
 }
 
 /// Asks the server to connect this app: the page to allow it on, and the code it shows.
@@ -129,9 +132,12 @@ async fn server_connect_answer(url: String, secret: String) -> Result<&'static s
 }
 
 #[tauri::command]
-fn server_sign_out() -> Result<(), String> {
-    Account::forget(data_dir()?);
-    Ok(())
+async fn server_sign_out() -> Result<(), String> {
+    blocking(|| {
+        Account::forget(data_dir()?);
+        Ok(())
+    })
+    .await
 }
 
 /// The folders in a folder on the server (`/` for its places).
