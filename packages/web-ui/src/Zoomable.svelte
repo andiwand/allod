@@ -220,6 +220,8 @@ $effect(() => {
     min-height: 0;
     overflow: hidden;
     display: grid;
+    /* As large as the box, so the picture's max-height holds (an auto row grows with it). */
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     place-items: center;
     /* The fingers are this picture's, not the page's (no page zoom, no scrolling). */
     touch-action: none;

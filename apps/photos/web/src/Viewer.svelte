@@ -615,6 +615,7 @@ async function stackAction(action: "cover" | "unstack") {
     position: relative;
     grid-row: 2;
     display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     place-items: center;
     min-height: 0;
   }

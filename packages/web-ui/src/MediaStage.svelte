@@ -86,6 +86,8 @@ function key(e: KeyboardEvent) {
     min-width: 0;
     min-height: 0;
     display: grid;
+    /* The stage's own size, not the picture's: a tall one must not stretch the row past it. */
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
     place-items: center;
     padding: 0 12px 16px;
     box-sizing: border-box;

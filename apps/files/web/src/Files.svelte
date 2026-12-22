@@ -1729,7 +1729,7 @@ const daysLeft = (i: BinItem, days: number) =>
     z-index: 100;
     background: #0e0c0b;
     display: grid;
-    grid-template-rows: auto 1fr;
+    grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
     color: #f4efe6;
   }
   .preview header {

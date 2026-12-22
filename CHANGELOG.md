@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Upright pictures fit the screen.** In Photos and in Files' preview, a picture taller than the
+  window was only fitted to its width and ran off the bottom; now all of it is shown.
+
 ## 0.25.5 — 2026-12-21
 
 - **WebDAV tells which photos a library has.** A POST with the SHA-256 of files, on "Photos
