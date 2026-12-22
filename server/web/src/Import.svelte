@@ -254,7 +254,7 @@ async function keepInFiles(g: RecentGroup) {
   error = "";
   recentNote = "";
   try {
-    await post(`/api/files/${myFiles.id}/upload`, { uploads: g.ids, path: "" });
+    await post(`/api/files/${myFiles.id}/upload`, { uploads: g.ids, path: "", loose: true });
     recent = recent.filter((u) => !g.ids.includes(u.id));
     recentNote = `${g.name} is in ${myFiles.name} now.`;
   } catch (e) {

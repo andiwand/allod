@@ -12,7 +12,7 @@ import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { NameLine } from "@allod/seal";
 import { encryptedNameOf, readNames } from "@allod/seal/node";
-import { cleanLabels, LABELS_FILE, type LabelLine, readLabels } from "./labels.ts";
+import { cleanLabels, ITEMS_FILE, type ItemLine, readItems } from "./items.ts";
 import type { Entry } from "./space.ts";
 
 export interface FileHit {
@@ -81,7 +81,9 @@ export function ftsQuery(q: string): string | undefined {
 }
 
 /** Changes when the tables do: an index of another version is made again. */
-const VERSION = "2";
+const VERSION = "3";
+/** Files larger than this aren't read whole to know them again by content. */
+const HASH_MAX = 512 * 1024 * 1024;
 const STAT_BATCH = 32;
 
 interface Row {
@@ -97,10 +99,17 @@ interface Row {
   inherited: string;
   hidden: number;
   sealed: string | null;
+  item: string | null;
   known: number;
 }
 
-type Lost = Pick<Row, "path" | "size" | "mtime">;
+/** A file something is said of (labels, …) that isn't where it was. */
+interface Lost {
+  path: string;
+  size: number;
+  mtime: number;
+  sha256?: string;
+}
 
 const listOf = (json: string) => JSON.parse(json) as string[];
 
@@ -135,11 +144,12 @@ export class FileIndex {
         id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
         dir INTEGER NOT NULL, kind TEXT NOT NULL, size INTEGER NOT NULL, stamp REAL NOT NULL,
         mtime INTEGER NOT NULL, added INTEGER NOT NULL, labels TEXT NOT NULL,
-        inherited TEXT NOT NULL, hidden INTEGER NOT NULL, sealed TEXT,
+        inherited TEXT NOT NULL, hidden INTEGER NOT NULL, sealed TEXT, item TEXT,
         known INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS files_mtime ON files (mtime);
       CREATE INDEX IF NOT EXISTS files_added ON files (added);
       CREATE INDEX IF NOT EXISTS files_size ON files (size);
+      CREATE INDEX IF NOT EXISTS files_item ON files (item) WHERE item IS NOT NULL;
       CREATE INDEX IF NOT EXISTS files_unread ON files (id) WHERE known = 0;
       CREATE TABLE IF NOT EXISTS labels (
         key TEXT NOT NULL, label TEXT NOT NULL, file INTEGER NOT NULL, PRIMARY KEY (key, file)
@@ -196,12 +206,12 @@ export class FileIndex {
     const touch = this.db.prepare("UPDATE files SET seen = ? WHERE id = ?");
     const insert = this.db.prepare(
       `INSERT INTO files
-         (path, name, dir, kind, size, stamp, mtime, added, labels, inherited, hidden, sealed, known, seen)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (path, name, dir, kind, size, stamp, mtime, added, labels, inherited, hidden, sealed, item, known, seen)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const update = this.db.prepare(
       `UPDATE files SET dir = ?, kind = ?, size = ?, stamp = ?, mtime = ?, added = ?, labels = ?,
-         inherited = ?, hidden = ?, sealed = ?, known = ?, seen = ? WHERE id = ?`,
+         inherited = ?, hidden = ?, sealed = ?, item = ?, known = ?, seen = ? WHERE id = ?`,
     );
     const addText = this.db.prepare(
       "INSERT INTO fts (rowid, name, labels, text) VALUES (?, ?, ?, ?)",
@@ -216,6 +226,7 @@ export class FileIndex {
     let changed = 0;
     /** Labelled names that aren't there: files gone, or moved by something else. */
     const orphans: Lost[] = [];
+    const unsure: { path: string; size: number; modified: string }[] = [];
 
     const walk = async (rel: string, above: string[], out: boolean): Promise<void> => {
       if (this.closed) return;
@@ -228,8 +239,8 @@ export class FileIndex {
         return;
       }
       const has = (name: string) => entries.some((e) => e.name === name);
-      const said = has(LABELS_FILE)
-        ? await readLabels(dir).catch(() => new Map<string, LabelLine>())
+      const said = has(ITEMS_FILE)
+        ? await readItems(dir).catch(() => new Map<string, ItemLine>())
         : undefined;
       const names = entries.some((e) => encryptedNameOf(e.name))
         ? await readNames(dir).catch(() => new Map<string, NameLine>())
@@ -237,7 +248,13 @@ export class FileIndex {
       for (const line of said?.values() ?? []) {
         if (!line.size || !line.modified || has(line.name)) continue;
         const path = rel ? `${rel}/${line.name}` : line.name;
-        orphans.push({ path, size: line.size, mtime: Date.parse(line.modified) });
+        const { size, modified, sha256 } = line;
+        orphans.push({
+          path,
+          size,
+          mtime: Date.parse(modified),
+          ...(sha256 ? { sha256 } : {}),
+        });
       }
       const shown = entries.filter(
         (e) => !e.name.startsWith(".") && (e.isFile() || e.isDirectory()),
@@ -261,7 +278,15 @@ export class FileIndex {
           const form = encryptedNameOf(e.name);
           const line = form?.dir === isDir ? names?.get(form.id) : undefined;
           const sealed = line && line.dir === isDir ? JSON.stringify(line) : null;
-          const own = sealed ? [] : (said?.get(e.name)?.labels ?? []);
+          const noted = said?.get(e.name);
+          const own = sealed ? [] : (noted?.labels ?? []);
+          const item = sealed ? (form?.id ?? null) : (noted?.id ?? null);
+          if (noted && !isDir && !sealed) {
+            const modified = info.mtime.toISOString();
+            const as = noted.size === Number(info.size) && noted.modified === modified;
+            if (!as || (!noted.sha256 && Number(info.size) <= HASH_MAX))
+              unsure.push({ path, size: Number(info.size), modified });
+          }
           const hidden = out || (isDir && said?.get(e.name)?.hidden === true);
           if (isDir)
             below.push({ rel: path, labels: cleanLabels([...above, ...own]), out: hidden });
@@ -278,7 +303,8 @@ export class FileIndex {
             row.labels === labels &&
             row.inherited === inherited &&
             row.hidden === (hidden ? 1 : 0) &&
-            row.sealed === sealed
+            row.sealed === sealed &&
+            row.item === item
           ) {
             touch.run(generation, row.id);
             continue;
@@ -305,6 +331,7 @@ export class FileIndex {
               inherited,
               hidden ? 1 : 0,
               sealed,
+              item,
               known,
               generation,
               id,
@@ -324,6 +351,7 @@ export class FileIndex {
                 inherited,
                 hidden ? 1 : 0,
                 sealed,
+                item,
                 known,
                 generation,
               ).lastInsertRowid,
@@ -359,35 +387,78 @@ export class FileIndex {
     for (const g of gone) {
       dropText.run(g.id);
       dropLabels.run(g.id);
-      if (!g.dir && g.size > 0 && g.labels !== "[]") lost.set(g.path, g);
+      if (!g.dir && g.size > 0 && g.item && !g.sealed)
+        lost.set(g.path, {
+          ...lost.get(g.path),
+          path: g.path,
+          size: g.size,
+          mtime: g.mtime,
+        });
     }
     this.db.prepare("DELETE FROM files WHERE seen <> ?").run(generation);
     this.db.exec("COMMIT");
     this.lost = [...lost.values()];
+    this.unsure = unsure;
     this.lastRefresh = Date.now();
     this.setMeta("refreshed", String(this.lastRefresh));
     if (changed || gone.length) this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     return changed + gone.length;
   }
 
-  /** Labelled files the last listing found gone. */
+  /** Files with something said of them that the last listing found gone. */
   private lost: Lost[] = [];
+  /** Those whose size, date or content isn't noted as it is now. */
+  private unsure: { path: string; size: number; modified: string }[] = [];
+
+  /** Files whose size, date and content are to be noted (see `ItemLine`); each answered once. */
+  unnoted(): { path: string; size: number; modified: string; hash: boolean }[] {
+    const list = this.unsure;
+    this.unsure = [];
+    return list.map((f) => ({ ...f, hash: f.size <= HASH_MAX }));
+  }
 
   /**
-   * Labelled files that went since the listing before, and where each is now if one file without
-   * labels has its size and date: something else moved it. Each answered once.
+   * Entries with the id of another one (a folder something else copied, what is noted of it
+   * included): all but the one known longest. They get ids of their own.
    */
-  moved(): { from: string; to: string }[] {
+  twins(): string[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT path FROM files f WHERE item IS NOT NULL AND sealed IS NULL AND EXISTS
+             (SELECT 1 FROM files o WHERE o.item = f.item AND o.id < f.id)`,
+        )
+        .all() as unknown as Row[]
+    ).map((r) => r.path);
+  }
+
+  /**
+   * Files with something said of them that went since the listing before, and where each is now:
+   * something else moved it. That is the one other file with its size and date, or else (`hash`)
+   * with its content. Each answered once.
+   */
+  async moved(
+    hash?: (path: string) => Promise<string | undefined>,
+  ): Promise<{ from: string; to: string }[]> {
     const lost = this.lost;
     this.lost = [];
     const out: { from: string; to: string }[] = [];
     const like = this.db.prepare(
-      "SELECT path FROM files WHERE dir = 0 AND size = ? AND mtime = ? AND labels = '[]' LIMIT 2",
+      "SELECT path FROM files WHERE dir = 0 AND size = ? AND mtime = ? AND item IS NULL LIMIT 2",
+    );
+    const sameSize = this.db.prepare(
+      "SELECT path FROM files WHERE dir = 0 AND size = ? AND item IS NULL LIMIT 21",
     );
     for (const g of lost) {
       if (lost.some((o) => o !== g && o.size === g.size && o.mtime === g.mtime)) continue;
       const found = like.all(g.size, g.mtime) as { path: string }[];
       if (found.length === 1 && found[0]) out.push({ from: g.path, to: found[0].path });
+      if (found.length || !g.sha256 || !hash) continue;
+      const alike = sameSize.all(g.size) as { path: string }[];
+      if (alike.length > 20) continue;
+      const same: string[] = [];
+      for (const { path } of alike) if ((await hash(path)) === g.sha256) same.push(path);
+      if (same.length === 1 && same[0]) out.push({ from: g.path, to: same[0] });
     }
     return out;
   }

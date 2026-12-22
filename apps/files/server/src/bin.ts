@@ -22,9 +22,9 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
-import type { NameLine } from "@allod/seal";
+import { isId, type NameLine } from "@allod/seal";
 import { appendName, removeName } from "@allod/seal/node";
-import { cleanLabels, type LabelLine } from "./labels.ts";
+import { cleanLabels, type ItemLine } from "./items.ts";
 import { encryptedDiskName, type FileSpace, FileSpaceError, nameLine } from "./space.ts";
 
 /** The bin's folder at the root of a place (hidden, like every name starting with a dot). */
@@ -49,6 +49,9 @@ export interface BinItem {
   /** Its labels, and whether it was kept out of "All files": back with it when restored. */
   labels?: string[];
   hidden?: true;
+  /** Its own id, and the folder a loose one was released from (see items.ts). */
+  item?: string;
+  from?: string;
 }
 
 const ID = /^[a-z0-9]{1,16}-[a-f0-9]{12}$/;
@@ -144,6 +147,8 @@ export class FileBin {
           ? { labels: cleanLabels(meta.labels) }
           : {}),
         ...(meta.hidden === true ? { hidden: true as const } : {}),
+        ...(typeof meta.item === "string" && isId(meta.item) ? { item: meta.item } : {}),
+        ...(typeof meta.from === "string" && meta.from ? { from: meta.from } : {}),
       },
     };
   }
@@ -174,6 +179,8 @@ export class FileBin {
     const said = await this.space.labelsAt(abs);
     if (said?.labels.length) item.labels = said.labels;
     if (said?.hidden) item.hidden = true;
+    if (said?.id) item.item = said.id;
+    if (said?.from) item.from = said.from;
     let copied = false;
     try {
       await mkdir(join(dir, "content"), { recursive: true });
@@ -193,18 +200,22 @@ export class FileBin {
     }
     for (const p of [dir, join(dir, "content"), join(dir, "item.json")]) await this.space.adopt(p);
     if (line) await removeName(dirname(abs), line.id).catch(() => {});
-    await this.space.dropLabels(abs);
+    await this.space.dropLabels(abs, true);
     return item;
   }
 
   /** Gives what was restored to `target` its labels back. */
   private async relabel(item: BinItem, target: string): Promise<void> {
     await this.space.dropLabels(target);
-    if (!item.labels?.length && !item.hidden) return;
+    if (!item.labels?.length && !item.hidden && !item.from) return;
+    // A program may have written it anew since, and that one is it now (see items.ts).
+    const heir = await this.space.labelsAt(join(this.space.root, item.path));
     const info = await stat(target).catch(() => undefined);
-    const line: LabelLine = {
+    const line: ItemLine = {
       name: basename(target),
       labels: item.labels ?? [],
+      ...(item.item && heir?.id !== item.item ? { id: item.item } : {}),
+      ...(item.from ? { from: item.from } : {}),
       ...(item.hidden ? { hidden: true } : {}),
       ...(info?.isFile() ? { size: info.size, modified: info.mtime.toISOString() } : {}),
     };

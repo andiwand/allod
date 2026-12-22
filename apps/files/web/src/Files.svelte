@@ -56,6 +56,8 @@ import {
 } from "./all.ts";
 import { listFolder, PlaceCrypt, typeOf } from "./crypt.ts";
 import LabelDialog from "./LabelDialog.svelte";
+import { isLoose, isShelf, LOOSE_FOLDER, ownFolders, shelfLength } from "./loose.ts";
+import MoveDialog from "./MoveDialog.svelte";
 
 interface Place {
   id: number;
@@ -81,6 +83,8 @@ interface Entry {
   /** In "All files": when it came to the place, and the labels of the folders it is in. */
   added?: string;
   inherited?: string[];
+  /** A loose one's path before it was released from its folder. */
+  from?: string;
 }
 interface Encryption {
   /** The folder whose rule encrypts what comes in here, or null. */
@@ -103,6 +107,8 @@ interface Sending {
   encrypt: boolean;
   /** Labels it gets: those "All files" is narrowed to. */
   labels: string[];
+  /** Into no folder. */
+  loose: boolean;
 }
 
 let {
@@ -224,9 +230,8 @@ let renaming: Entry | undefined = $state();
 let newName = $state("");
 let making = $state(false);
 let newFolder = $state("");
-let moving: Entry | undefined = $state();
-let moveTo = $state("");
-let moveDirs: Entry[] | undefined = $state();
+/** What a place is being chosen for. */
+let moving: Entry[] | undefined = $state();
 /** A folder (its path) something is dragged over, to move it there. */
 let over: string | undefined = $state();
 let previewClose: HTMLButtonElement | undefined = $state();
@@ -279,10 +284,18 @@ const looseUrl = $derived(`${base}?view=loose`);
 function here(e?: Entry): string {
   if (view === "all") return allUrl(wanted, e?.path);
   const url = view === "loose" ? looseUrl : at(path);
-  return e ? `${url}${url.includes("?") ? "&" : "?"}open=${encodeURIComponent(e.name)}` : url;
+  return e ? `${url}${url.includes("?") ? "&" : "?"}open=${encodeURIComponent(refOf(e))}` : url;
 }
 /** What `open` in the address says of a file. */
-const refOf = (e: Entry) => (view === "all" ? e.path : e.name);
+const refOf = (e: Entry) => (view === "folders" ? e.name : e.path);
+
+// Where loose files are kept is no folder to show: an address of one shows them all.
+$effect(() => {
+  if (!wholePlace || !isShelf(path)) return;
+  const open = params.get("open");
+  const to = `${looseUrl}${open === null ? "" : `&open=${encodeURIComponent(`${path}/${open}`)}`}`;
+  untrack(() => navigate(to, true));
+});
 const fileUrl = (e: Entry, download = false) =>
   `/api/files/${place?.id}/file${qs({ path: e.path, download: download ? "1" : undefined })}`;
 const thumbUrl = (e: Entry, size: "s" | "l" = "s") =>
@@ -354,7 +367,7 @@ const allLabels = $derived(
     sealedFiles.map((e) => distinct([...labelsOf(e), ...inheritedOf(e)])),
   ),
 );
-/** The folder a file is in, by the names shown; "" for one in no folder. */
+/** The folder a file is in, by the names shown; "" for a loose one. */
 const folderName = (e: Entry) =>
   e.path
     .split("/")
@@ -363,16 +376,17 @@ const folderName = (e: Entry) =>
       const line = sealedFolders[parts.slice(0, i + 1).join("/")];
       return line ? label({ name, dir: true, encrypted: line }) : name;
     })
+    .slice(shelfLength(e.path))
     .join("/");
 function toggleLabel(l: string) {
   const without = wanted.filter((w) => w.toLowerCase() !== l.toLowerCase());
   navigate(allUrl(without.length < wanted.length ? without : [...wanted, l]));
 }
 
-/** The files in no folder: an entry of its own in the list of folders. */
-const loose = $derived(
-  wholePlace && view === "folders" && !path ? (entries ?? []).filter((e) => !e.dir) : [],
-);
+/** How many loose files and folders there are, and how many of them lie at the place's top. */
+let looseCount = $state({ all: 0, top: 0 });
+/** They are an entry of their own in the list of folders. */
+const loose = $derived(wholePlace && view === "folders" && !path ? looseCount.all : 0);
 /** Folders first, then by the name shown (numbers in order); all files as they are sorted. */
 const shown = $derived.by(() => {
   const list = entries ?? [];
@@ -380,12 +394,13 @@ const shown = $derived.by(() => {
     const by = compare(sort);
     return merge(list, sealedShown, (a, b) => by(factsOf(a), factsOf(b)), more);
   }
-  const some =
-    view === "loose"
-      ? list.filter((e) => !e.dir)
-      : wholePlace && !path
-        ? list.filter((e) => e.dir)
-        : list;
+  // Loose ones as they come in, newest first; a folder kept together above them.
+  if (view === "loose")
+    return list.toSorted(
+      (a, b) =>
+        Number(b.dir) - Number(a.dir) || Date.parse(changedOf(b)) - Date.parse(changedOf(a)),
+    );
+  const some = wholePlace && !path ? list.filter((e) => e.dir) : list;
   return some.toSorted(
     (a, b) =>
       Number(b.dir) - Number(a.dir) ||
@@ -416,7 +431,6 @@ $effect(() => {
         ...sealedFiles.map((e) => e.encrypted),
         ...Object.values(sealedFolders),
         ...crumbLines,
-        ...(moveDirs ?? []).map((e) => e.encrypted),
         ...(bin?.items ?? []).map((i) => i.encrypted),
       ]),
     );
@@ -522,11 +536,37 @@ function nearEnd(node: HTMLElement) {
   return { destroy: () => o.disconnect() };
 }
 
+async function refreshLoose(id: number) {
+  const mine = ++turn;
+  try {
+    const res = await get<{
+      entries: Entry[];
+      top: number;
+      writable: boolean;
+      encryption: Encryption;
+    }>(`/api/files/${id}/loose`);
+    if (mine !== turn) return;
+    await reveal(res.entries.map((e) => e.encrypted));
+    if (mine !== turn) return;
+    entries = res.entries;
+    looseCount = { all: res.entries.length, top: res.top };
+    writable = editable = res.writable;
+    encryption = res.encryption;
+    crumbLines = [];
+    error = "";
+  } catch (e) {
+    if (mine !== turn) return;
+    entries = [];
+    error = (e as Error).message;
+  }
+}
+
 async function refresh() {
   const id = place?.id;
   const at = path;
-  if (id === undefined) return;
+  if (id === undefined || (wholePlace && isShelf(path))) return;
   if (view === "all") return refreshAll(id);
+  if (view === "loose") return refreshLoose(id);
   const mine = ++turn;
   try {
     const res = await get<{
@@ -535,11 +575,14 @@ async function refresh() {
       editable: boolean;
       encryption: Encryption;
       crumbs: (NameLine | null)[];
+      loose?: { all: number; top: number };
     }>(`/api/files/${id}/list${qs({ path: at })}`);
     if (mine !== turn) return;
     await reveal([...res.entries.map((e) => e.encrypted), ...res.crumbs]);
     if (mine !== turn) return;
-    entries = res.entries;
+    // Where loose files are kept shows as an entry of its own.
+    entries = res.entries.filter((e) => !(wholePlace && e.path === LOOSE_FOLDER));
+    looseCount = res.loose ?? { all: 0, top: 0 };
     writable = res.writable;
     editable = res.editable;
     encryption = res.encryption;
@@ -646,7 +689,7 @@ $effect(() => {
     const current = reading ?? preview;
     if (!list || !place || showing === name || (current && refOf(current) === name)) return;
     const e = [...list, ...sealedFiles].find((x) => refOf(x) === name && !x.dir);
-    if (!e && view !== "all") return;
+    if (!e && view === "folders") return;
     const id = place.id;
     reading = undefined;
     if (preview) closePreview();
@@ -750,25 +793,36 @@ $effect(() => () => {
   for (const c of controllers.values()) c.abort();
 });
 
-function add(files: Picked[]) {
+async function add(files: Picked[]) {
   if (!place || !writable) return;
   error = "";
-  const into = path;
   const id = place.id;
+  // Without a folder, files go to the loose ones; a folder dropped there is loose as a whole.
+  const none = wholePlace && !path;
+  let into = path;
+  const labels = wanted;
   // The folder encrypts what comes in: encrypted here, before it leaves the device.
   const encrypt = encryption?.rule !== null && encryption?.rule !== undefined;
+  if (view === "loose" && files.some((p) => p.folder))
+    try {
+      into = (await post<{ path: string }>(`/api/files/${id}/loose`)).path;
+    } catch (e) {
+      error = (e as Error).message;
+      return;
+    }
   sending = [
     ...sending.filter((s) => !s.done),
     ...files.map((p) => ({
       key: `${Math.random()}`,
       file: p.file,
       folder: p.folder,
-      into,
+      into: p.folder ? into : path,
       place: id,
       received: 0,
       done: false,
       encrypt,
-      labels: wanted,
+      labels,
+      loose: none && !p.folder,
     })),
   ];
   pump();
@@ -802,6 +856,7 @@ async function send(item: Sending) {
         path: item.into,
         uploads: [info.id],
         encrypted: { [info.id]: sealed.line },
+        loose: item.loose,
       });
     } else {
       info = await createUpload(item.file, item.folder);
@@ -810,6 +865,7 @@ async function send(item: Sending) {
         path: item.into,
         uploads: [info.id],
         labels: item.labels,
+        loose: item.loose,
       });
     }
     update({ received: item.file.size, done: true });
@@ -974,6 +1030,7 @@ async function encryptItem(e: Entry) {
           path: into,
           name: line.id,
           encrypted: line,
+          instead: item.path,
         });
         if (item.hidden) await post(`/api/files/${id}/hidden`, { path: made.path, hidden: true });
         for (const child of await listFolder(id, item.path)) await one(child, made.path);
@@ -985,7 +1042,7 @@ async function encryptItem(e: Entry) {
           lastModified: Date.parse(item.modified),
         });
         const sealed = await c.encryptFile(file, item.labels);
-        await putFile(id, into, sealed.source, {}, sealed.line);
+        await putFile(id, into, sealed.source, { instead: item.path }, sealed.line);
       } else {
         // Encrypted already (inside a folder being encrypted): moved along as it is.
         await post(`/api/files/${id}/move`, { path: item.path, to: into, name: item.name });
@@ -1020,10 +1077,12 @@ async function decryptItem(e: Entry) {
         const made = await post<{ path: string }>(`/api/files/${id}/folder`, {
           path: into,
           name,
+          instead: item.path,
         }).catch(async () =>
           post<{ path: string }>(`/api/files/${id}/folder`, {
             path: into,
             name: `${name} (decrypted)`,
+            instead: item.path,
           }),
         );
         if (d?.labels?.length)
@@ -1036,7 +1095,11 @@ async function decryptItem(e: Entry) {
           type: d.type,
           lastModified: Date.parse(d.modified) || Date.now(),
         });
-        await putFile(id, into, file, { plain: true, labels: d.labels ?? [] });
+        await putFile(id, into, file, {
+          plain: true,
+          labels: d.labels ?? [],
+          instead: item.path,
+        });
       } else {
         await post(`/api/files/${id}/move`, { path: item.path, to: into, name: item.name });
         return;
@@ -1067,16 +1130,28 @@ async function setRule(on: boolean) {
   }
 }
 
-/** Encrypts the plain things in this folder, where they are. */
+/** Encrypts the plain things in this folder, where they are; for a whole place the loose ones too. */
 async function encryptHere() {
   confirmAll = false;
   encryptionOpen = false;
-  for (const e of (entries ?? []).filter((x) => !x.encrypted)) await encryptItem(e);
+  if (!place) return;
+  let list = entries ?? [];
+  if (wholePlace && !path)
+    try {
+      const res = await get<{ entries: Entry[] }>(`/api/files/${place.id}/loose`);
+      list = [...list.filter((e) => e.dir), ...res.entries];
+    } catch (e) {
+      error = (e as Error).message;
+      return;
+    }
+  for (const e of list.filter((x) => !x.encrypted)) await encryptItem(e);
 }
 
 /** Of the folder; "All files" is none. */
 const inFolder = $derived(view === "all" ? [] : (entries ?? []));
-const plainHere = $derived(inFolder.filter((e) => !e.encrypted).length);
+const plainHere = $derived(
+  inFolder.filter((e) => !e.encrypted && !(loose && !e.dir)).length + loose,
+);
 const encryptedHere = $derived(inFolder.filter((e) => e.encrypted).length);
 /** The folder (or the one above) encrypts what comes in, or something here is encrypted. */
 const anyEncrypted = $derived(
@@ -1165,39 +1240,144 @@ async function setHidden(e: Entry, hidden: boolean) {
 // ---------- moving ----------
 
 const parentOf = (p: string) => p.split("/").slice(0, -1).join("/");
-/** Not where it is already, and a folder not into itself. */
+/** Not where it is already, a folder not into itself, and a file not beside the folders. */
 const canMove = (e: Entry | undefined, to: string) =>
-  !!e && to !== parentOf(e.path) && to !== e.path && !to.startsWith(`${e.path}/`);
+  !!e &&
+  to !== parentOf(e.path) &&
+  to !== e.path &&
+  !to.startsWith(`${e.path}/`) &&
+  !(wholePlace && !to && !e.dir);
 
-async function move(e: Entry, to: string) {
-  if (!place || !canMove(e, to)) return;
+async function move(list: Entry[], to: string) {
+  if (!place) return;
+  const id = place.id;
+  moving = undefined;
   try {
-    await post(`/api/files/${place.id}/move`, { path: e.path, to, name: e.name });
-    moving = undefined;
+    for (const e of list)
+      if (canMove(e, to)) await post(`/api/files/${id}/move`, { path: e.path, to, name: e.name });
+    choosing = false;
+    chosen = [];
+  } catch (err) {
+    error = (err as Error).message;
+  }
+  await refresh();
+}
+
+function startMove(list: Entry[]) {
+  error = "";
+  moving = list;
+}
+
+interface Moved {
+  from: string;
+  to: string;
+  encrypted?: NameLine;
+  labels?: string[];
+}
+type Release = { apart?: boolean; label?: string };
+/** Released things others see only by a folder that is shared: asked about first. */
+let asking: { list: Entry[]; options: Release; shared: string[] } | undefined = $state();
+
+/** Takes things out of their folders: they are loose then ("Unsorted"). */
+async function release(list: Entry[], options: Release = {}, sure = false) {
+  if (!place) return;
+  const id = place.id;
+  moving = undefined;
+  asking = undefined;
+  error = "";
+  // Together, a loose one stays as it is; taken apart, it isn't one any more.
+  const some = options.apart ? list : list.filter((e) => !isLoose(e) || !shelfLength(e.path));
+  if (!some.length) return;
+  let problem = "";
+  try {
+    const res = await post<{ moved: Moved[]; shared?: string[] }>(`/api/files/${id}/release`, {
+      paths: some.map((e) => e.path),
+      ...options,
+      sure,
+    });
+    if (res.shared) {
+      asking = { list, options, shared: res.shared };
+      return;
+    }
+    const paths = res.moved.map((m) => m.to);
+    const what = some.length === 1 && some[0] ? label(some[0]) : plural(some.length, "thing");
+    if (paths.length)
+      tell(
+        what,
+        options.apart ? "is taken apart, in Unsorted." : "is in Unsorted now.",
+        "Undo",
+        () => putBack(id, { paths }),
+      );
+    problem = await sealLabels(id, res.moved);
+    choosing = false;
+    chosen = [];
+  } catch (err) {
+    problem = (err as Error).message;
+  }
+  await refresh();
+  if (problem) error = problem;
+}
+
+/** Encrypted files taken out of labelled folders get their labels here: only the app can. */
+async function sealLabels(id: number, moved: Moved[]): Promise<string> {
+  const list = moved.filter((m) => m.encrypted && m.labels?.length);
+  if (!list.length || !crypt) return "";
+  if (seal.locked && !(await requireUnlock())) return "Encrypted files didn't get the labels.";
+  await reveal(list.map((m) => m.encrypted));
+  for (const m of list) {
+    const d = details(m);
+    if (!d || !m.encrypted) return "Encrypted files didn't get the labels.";
+    const labels = distinct([...(d.labels ?? []), ...(m.labels ?? [])]);
+    const line = await crypt.seal(m.encrypted.id, { ...d, labels }, false);
+    await post(`/api/files/${id}/names`, { path: parentOf(m.to), lines: [line] });
+  }
+  return "";
+}
+
+/** Puts loose things back where they were released from; offers the others from there too. */
+async function putBack(id: number, what: { paths: string[] } | { folder: string }) {
+  moving = undefined;
+  error = "";
+  let problem = "";
+  try {
+    const { moved } = await post<{ moved: Moved[] }>(`/api/files/${id}/putback`, what);
+    choosing = false;
+    chosen = [];
+    const gone = new Set(moved.map((m) => m.from));
+    const from = (view === "loose" ? (entries ?? []) : []).filter((e) => gone.has(e.path));
+    const top = from.length === 1 ? from[0]?.from?.split("/").slice(0, -1)[0] : undefined;
+    const others = (entries ?? []).filter(
+      (e) => top && !gone.has(e.path) && e.from?.startsWith(`${top}/`),
+    ).length;
+    if (top && others)
+      tell(plural(others, "more"), `came from ${whence(top)}.`, "Put back too", () =>
+        putBack(id, { folder: top }),
+      );
+  } catch (err) {
+    problem = (err as Error).message;
+  }
+  if (id === place?.id) await refresh();
+  if (problem) error = problem;
+}
+
+/** Moves files lying at the top of the place to where loose ones are kept. */
+async function tidyUp() {
+  if (!place) return;
+  try {
+    await post(`/api/files/${place.id}/tidy`);
     await refresh();
   } catch (err) {
     error = (err as Error).message;
   }
 }
 
-async function browseMove(to: string) {
-  const id = place?.id;
-  moveTo = to;
-  moveDirs = undefined;
-  try {
-    const res = await get<{ entries: Entry[] }>(`/api/files/${id}/list${qs({ path: to })}`);
-    if (moveTo === to) moveDirs = res.entries.filter((e) => e.dir);
-  } catch (err) {
-    error = (err as Error).message;
-    moveDirs = [];
-  }
-}
-
-function startMove(e: Entry) {
-  error = "";
-  moving = e;
-  browseMove(parentOf(e.path));
-}
+/** A path to show of where something was; the names of encrypted folders aren't known here. */
+const whence = (from: string) =>
+  from
+    .split("/")
+    .slice(shelfLength(from))
+    .map((c) => (/^[a-z2-7]{26}$/.test(c) ? "encrypted folder" : c))
+    .join("/");
 
 // Dragging a row onto a folder (or a folder above, in the path) moves it there.
 let dragged: Entry | undefined;
@@ -1222,9 +1402,30 @@ const dropOn = (to: string) => ({
     ev.preventDefault();
     ev.stopPropagation();
     over = undefined;
-    move(e, to);
+    move([e], to);
   },
 });
+/** What `over` is while something is dragged over Unsorted. */
+const UNSORTED = "\0unsorted";
+const canRelease = (e: Entry | undefined) => wholePlace && !!e && !shelfLength(e.path);
+const dropLoose = {
+  ondragover: (ev: DragEvent) => {
+    if (!canRelease(dragged)) return;
+    ev.preventDefault();
+    over = UNSORTED;
+  },
+  ondragleave: () => {
+    if (over === UNSORTED) over = undefined;
+  },
+  ondrop: (ev: DragEvent) => {
+    const e = dragged;
+    if (!e || !canRelease(e)) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    over = undefined;
+    release([e]);
+  },
+};
 function dragEnd() {
   dragged = undefined;
   over = undefined;
@@ -1250,9 +1451,14 @@ interface Bin {
   quota: string | null;
 }
 
-/** What was just moved to the bin, to take back. */
-let undo: { place: number; item: BinItem } | undefined = $state();
-let undoTimer: ReturnType<typeof setTimeout> | undefined;
+/** What was just done, and what can be done about it. */
+let note: { what: string; text: string; act: string; run: () => void } | undefined = $state();
+function tell(what: string, text: string, act: string, run: () => void) {
+  clearTimeout(noteTimer);
+  note = { what, text, act, run };
+  noteTimer = setTimeout(() => (note = undefined), 10_000);
+}
+let noteTimer: ReturnType<typeof setTimeout> | undefined;
 let binOpen = $state(false);
 let bin: Bin | undefined = $state();
 /** An item's id, or "all", waiting for a yes before it goes for good. */
@@ -1265,23 +1471,17 @@ async function remove(e: Entry) {
   const id = place.id;
   try {
     const res = await del<{ item: BinItem }>(`/api/files/${id}/item${qs({ path: e.path })}`);
-    clearTimeout(undoTimer);
-    undo = { place: id, item: res.item };
-    undoTimer = setTimeout(() => (undo = undefined), 10_000);
+    tell(label(res.item), "is in the bin.", "Undo", () => takeBack(id, res.item));
     await refresh();
   } catch (err) {
     error = (err as Error).message;
   }
 }
 
-async function takeBack() {
-  const u = undo;
-  if (!u) return;
-  undo = undefined;
-  clearTimeout(undoTimer);
+async function takeBack(id: number, item: BinItem) {
   try {
-    await post(`/api/files/${u.place}/bin/${encodeURIComponent(u.item.id)}/restore`);
-    if (u.place === place?.id) await refresh();
+    await post(`/api/files/${id}/bin/${encodeURIComponent(item.id)}/restore`);
+    if (id === place?.id) await refresh();
   } catch (err) {
     error = (err as Error).message;
   }
@@ -1343,15 +1543,17 @@ const daysLeft = (i: BinItem, days: number) =>
       <div class="titles">
         <nav class="crumbs" aria-label="Folder">
           <button class="crumb" class:over={over === ""} onclick={() => navigate(at(""))} {...dropOn("")}>{place?.name ?? "Files"}</button>
+          {#if wholePlace && (view === "loose" || shelfLength(path))}<Icon name="right" size={14} /><button class="crumb" class:over={over === UNSORTED} onclick={() => navigate(looseUrl)} {...dropLoose}>Unsorted</button>{/if}
           {#each crumbs as c, i (i)}
+            {#if i >= (wholePlace ? shelfLength(path) : 0)}
             <Icon name="right" size={14} />
             {@const to = crumbs.slice(0, i + 1).join("/")}
             <button class="crumb" class:over={over === to} onclick={() => navigate(at(to))} {...dropOn(to)}>{#if crumbLines[i]}<Icon name={seal.locked ? "lock" : "unlock"} size={13} />{/if}{crumbLabel(c, i)}</button>
+            {/if}
           {/each}
-          {#if view === "loose"}<Icon name="right" size={14} /><button class="crumb" onclick={() => navigate(looseUrl)}>Unsorted</button>{/if}
         </nav>
         <p class="subtitle">
-          {#if !entries}&nbsp;{:else if view === "all"}{plural(plainTotal + sealedShown.length, "file")}{#if stillReading} · still reading the folders…{/if}{:else if view === "loose"}{plural(shown.length, "file")} in no folder{:else}{plural(entries.length, "item")}{/if}
+          {#if !entries}&nbsp;{:else if view === "all"}{plural(plainTotal + sealedShown.length, "file")}{#if stillReading} · still reading the folders…{/if}{:else if view === "loose"}{plural(shown.length, "thing")} in no folder{:else}{plural(shown.length + (loose ? 1 : 0), "item")}{/if}
           {#if view === "all" && seal.locked && sealedFiles.length && narrowed(filter)}· <button class="link" onclick={() => requireUnlock()}>unlock</button> to look through {plural(sealedFiles.length, "encrypted file")} too{/if}
           {#if place?.by}· shared by {place.by}{/if}
         {#if place?.kind === "photos" && writable}· Photos picks up what you change here{/if}
@@ -1417,6 +1619,7 @@ const daysLeft = (i: BinItem, days: number) =>
           <button class="btn quiet small" onclick={() => (chosen = chosen.length === shown.length ? [] : shown.map((e) => e.path))}>{chosen.length === shown.length ? "None" : "All"}</button>
           <span class="grow"></span>
           <button class="btn ghost small" onclick={() => { choosing = false; chosen = []; }}>Cancel</button>
+          {#if writable}<button class="btn ghost small" disabled={!chosen.length} onclick={() => startMove(shown.filter((e) => chosen.includes(e.path)))}><Icon name="move" size={16} /> Move…</button>{/if}
           {#if canLabel}<button class="btn ghost small" disabled={!chosen.length} onclick={() => startLabels(shown.filter((e) => chosen.includes(e.path)))}><Icon name="tag" size={16} /> Labels</button>{/if}
           {#if writable}<button class="btn ghost small" disabled={!chosen.length} onclick={removeChosen}><Icon name="trash" size={16} /> Delete</button>{/if}
           <button class="btn small" disabled={!chosen.length || zipping} onclick={() => downloadMany(shown.filter((e) => chosen.includes(e.path)))}><Icon name="download" size={16} /> {zipping ? "Making the zip…" : "Download"}</button>
@@ -1430,6 +1633,13 @@ const daysLeft = (i: BinItem, days: number) =>
       <AllBar bind:words bind:kind bind:sort labels={allLabels} {wanted} onLabel={toggleLabel} />
     {/if}
 
+    {#if view === "loose" && writable && looseCount.top}
+      <p class="tidy">
+        <span>{plural(looseCount.top, "file")} {looseCount.top === 1 ? "lies" : "lie"} at the top of {place?.name} on disk. Tidying up moves {looseCount.top === 1 ? "it" : "them"} into the folder {LOOSE_FOLDER}, by month.</span>
+        <button class="btn ghost small" onclick={tidyUp}>Tidy up</button>
+      </p>
+    {/if}
+
     {#if places?.length === 0}
       {#if !error}<Empty mark="/brand/apps/files.svg" title="No folders for you yet">Ask an admin to give you one.</Empty>{/if}
     {:else if entries === undefined}
@@ -1437,18 +1647,18 @@ const daysLeft = (i: BinItem, days: number) =>
     {:else if view === "all" && !shown.length && !error && (narrowed(filter) || stillReading)}
       <p class="muted">{stillReading ? "Reading the folders…" : "No files like that."}</p>
     {:else if view === "loose" && !shown.length && !error}
-      <Empty mark="/brand/apps/files.svg" title="Every file is in a folder">Files added without a folder show here.</Empty>
-    {:else if !shown.length && !loose.length && !error}
+      <Empty mark="/brand/apps/files.svg" title="Nothing here">Files added without a folder show here, and what you take out of its folder.</Empty>
+    {:else if !shown.length && !loose && !error}
       <Empty mark="/brand/apps/files.svg" title={crumbs.length ? "This folder is empty" : "Nothing here yet"}>
         {#if writable}Drop files or whole folders anywhere on this page; they keep their names and folders.{:else}There is nothing in this folder.{/if}
       </Empty>
     {:else if grid}
       <ul class="grid">
-        {#if loose.length && !choosing}
-          <li class="tile">
+        {#if loose && !choosing}
+          <li class="tile" class:over={over === UNSORTED} {...dropLoose}>
             <button class="open" onclick={() => navigate(looseUrl)} title="Files in no folder">
               <span class="pic"><Icon name="inbox" size={34} /></span>
-              <span class="name">Unsorted <small class="muted">{count(loose.length)}</small></span>
+              <span class="name">Unsorted <small class="muted">{count(loose)}</small></span>
             </button>
           </li>
         {/if}
@@ -1475,12 +1685,12 @@ const daysLeft = (i: BinItem, days: number) =>
       </ul>
     {:else}
       <ul class="list">
-        {#if loose.length && !choosing}
-          <li class="row">
+        {#if loose && !choosing}
+          <li class="row" class:over={over === UNSORTED} {...dropLoose}>
             <button class="open" onclick={() => navigate(looseUrl)} title="Files in no folder">
               <span class="ico"><Icon name="inbox" size={20} /></span>
               <span class="name">Unsorted</span>
-              <small class="muted">{plural(loose.length, "file")} in no folder</small>
+              <small class="muted">{plural(loose, "thing")} in no folder</small>
             </button>
           </li>
         {/if}
@@ -1531,7 +1741,7 @@ const daysLeft = (i: BinItem, days: number) =>
                   <button class="icon-btn wide" aria-label="Share {e.name}" title="Share" onclick={() => (linking = e)}><Icon name="link" size={17} /></button>
                 {/if}
                 <button class="icon-btn" aria-label="Rename {label(e)}" title="Rename" onclick={async () => { if (e.encrypted && !(await unlocked(e))) return; renaming = e; newName = label(e); }}><Icon name="edit" size={17} /></button>
-                <button class="icon-btn wide" aria-label="Move {label(e)}" title="Move to…" onclick={() => startMove(e)}><Icon name="move" size={17} /></button>
+                <button class="icon-btn wide" aria-label="Move {label(e)}" title="Move to…" onclick={() => startMove([e])}><Icon name="move" size={17} /></button>
                 <button class="icon-btn wide" aria-label="Delete {label(e)}" title="Delete (to the bin)" onclick={() => remove(e)}><Icon name="trash" size={17} /></button>
                 <button class="icon-btn narrow" aria-label="More for {label(e)}" title="More" onclick={() => (acting = e)}><Icon name="more" size={17} /></button>
               {/if}
@@ -1566,11 +1776,12 @@ const daysLeft = (i: BinItem, days: number) =>
     </div>
   {/if}
 
-  {#if undo}
+  {#if note}
+    {@const n = note}
     <div class="card toast" role="status">
-      <span><strong>{label(undo.item)}</strong> is in the bin.</span>
-      <button class="btn quiet small" onclick={takeBack}><Icon name="undo" size={16} /> Undo</button>
-      <button class="icon-btn" aria-label="Close" onclick={() => (undo = undefined)}><Icon name="close" size={16} /></button>
+      <span><strong>{n.what}</strong> {n.text}</span>
+      <button class="btn quiet small" onclick={() => { const { run } = n; note = undefined; run(); }}><Icon name="undo" size={16} /> {n.act}</button>
+      <button class="icon-btn" aria-label="Close" onclick={() => (note = undefined)}><Icon name="close" size={16} /></button>
     </div>
   {/if}
 </div>
@@ -1660,7 +1871,7 @@ const daysLeft = (i: BinItem, days: number) =>
       {#if wholePlace && e.dir}
         <button class="dir" onclick={() => { acting = undefined; setHidden(e, !e.hidden); }}><Icon name={e.hidden ? "eye" : "eyeOff"} size={18} /><span>{e.hidden ? "Show in All files again" : "Keep out of All files"}</span></button>
       {/if}
-      <button class="dir" onclick={() => { acting = undefined; startMove(e); }}><Icon name="move" size={18} /><span>Move to…</span></button>
+      <button class="dir" onclick={() => { acting = undefined; startMove([e]); }}><Icon name="move" size={18} /><span>Move to…</span></button>
       {#if place?.kind === "files" && !e.encrypted}
         <button class="dir" onclick={() => { acting = undefined; linking = e; }}><Icon name="link" size={18} /><span>Share</span></button>
       {/if}
@@ -1692,7 +1903,7 @@ const daysLeft = (i: BinItem, days: number) =>
   {@const own = labelsOf(e)}
   {@const from = view === "all" ? inheritedOf(e).filter((l) => !hasLabel(own, l)) : []}
   {@const folder = view === "all" ? folderName(e) : ""}
-  {#if own.length || from.length || folder || (e.hidden && wholePlace)}
+  {#if own.length || from.length || folder || e.from || (e.hidden && wholePlace)}
     <span class="about">
       {#if e.hidden && wholePlace}<small class="muted">not in All files</small>{/if}
       {#each own.slice(0, 3) as l (l)}
@@ -1703,6 +1914,7 @@ const daysLeft = (i: BinItem, days: number) =>
         <button class="chip tag from" onclick={() => navigate(allUrl([l]))} title="{l}: a label of the folder it is in">{l}</button>
       {/each}
       {#if folder}<button class="folder" onclick={() => navigate(at(parentOf(e.path)))} title="In {folder}"><Icon name="folder" size={13} />{folder.split("/").at(-1)}</button>{/if}
+      {#if e.from && writable && place}{@const id = place.id}{@const was = whence(parentOf(e.from)) || place.name}<button class="folder" onclick={() => putBack(id, { paths: [e.path] })} title="Put back in {was}"><Icon name="undo" size={13} />{was}</button>{/if}
     </span>
   {/if}
 {/snippet}
@@ -1722,30 +1934,29 @@ const daysLeft = (i: BinItem, days: number) =>
   {/snippet}
 </Dialog>
 
-<Dialog bind:open={() => !!moving, (v) => !v && (moving = undefined)} title="Move to…" width={440}>
-  <p class="where">Where should <strong>{moving ? label(moving) : ""}</strong> go?</p>
-  <nav class="mcrumbs" aria-label="Folder">
-    <button class="btn quiet small" onclick={() => browseMove("")}>{place?.name}</button>
-    {#each moveTo.split("/").filter(Boolean) as c, i (i)}
-      <Icon name="right" size={14} />
-      <button class="btn quiet small" onclick={() => browseMove(moveTo.split("/").slice(0, i + 1).join("/"))}>{c}</button>
-    {/each}
-  </nav>
-  <ul class="dirs">
-    {#if moveDirs === undefined}
-      <li class="skeleton" style="height: 40px; border-radius: 9px"></li>
-    {:else}
-      {#each moveDirs.filter((d) => d.path !== moving?.path) as d (d.path)}
-        <li><button class="dir" onclick={() => browseMove(d.path)}><Icon name="folder" size={18} /><span>{label(d)}</span>{#if d.encrypted}<Icon name="lock" size={13} />{/if}<Icon name="right" size={16} /></button></li>
-      {:else}
-        <li class="muted">No folders in here.</li>
-      {/each}
-    {/if}
-  </ul>
-  {#if error}<p class="error-box">{error}</p>{/if}
+{#if moving && place}
+  {@const list = moving}
+  {@const id = place.id}
+  <MoveDialog
+    items={list}
+    place={id}
+    placeName={place.name}
+    loose={wholePlace}
+    {label}
+    {reveal}
+    {whence}
+    onMove={(to) => move(list, to)}
+    onRelease={(options) => release(list, options)}
+    onPutBack={() => putBack(id, { paths: list.map((e) => e.path) })}
+    onClose={() => (moving = undefined)}
+  />
+{/if}
+
+<Dialog bind:open={() => !!asking, (v) => !v && (asking = undefined)} title="Others see this" width={420}>
+  <p>{asking?.shared.length === 1 ? "The folder" : "The folders"} <strong>{asking?.shared.join(", ")}</strong> {asking?.shared.length === 1 ? "is" : "are"} shared. Who sees it only there won't see it any more once it is out.</p>
   {#snippet actions()}
-    <button class="btn ghost" onclick={() => (moving = undefined)}>Cancel</button>
-    <button class="btn" disabled={!canMove(moving, moveTo)} onclick={() => moving && move(moving, moveTo)}>Move here</button>
+    <button class="btn ghost" onclick={() => (asking = undefined)}>Cancel</button>
+    <button class="btn" onclick={() => asking && release(asking.list, asking.options, true)}>Take it out</button>
   {/snippet}
 </Dialog>
 
@@ -2036,30 +2247,22 @@ const daysLeft = (i: BinItem, days: number) =>
     background: var(--accent-soft);
     box-shadow: inset 0 0 0 2px var(--accent);
   }
-  .where {
-    margin: 0;
-    overflow-wrap: anywhere;
-  }
-  .mcrumbs {
+  .tidy {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 2px;
-    color: var(--muted);
+    gap: 12px;
+    margin: 0 0 14px;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    font-size: 13.5px;
+    color: var(--ink-2);
   }
-  .dirs {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 2px;
-    max-height: 300px;
-    overflow: auto;
+  .tidy span {
+    flex: 1;
   }
-  .dirs .muted {
-    color: var(--muted);
-    padding: 8px 10px;
+  .tidy .btn {
+    flex: none;
   }
   .dir {
     width: 100%;

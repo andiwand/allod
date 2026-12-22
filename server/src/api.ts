@@ -18,6 +18,8 @@ import {
   FileBin,
   type FileKind,
   FileSpaceError,
+  LOOSE_FOLDER,
+  type Moved,
   nameLine,
 } from "@allod/files-server";
 import { type Message, MessagesLocked } from "@allod/messages-server";
@@ -1019,6 +1021,10 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       writable: space.writable && !single,
       // What is in the files may be changed (also where only one file is shared).
       editable: space.writable,
+      // At the top of a place: how many loose files and folders there are.
+      ...(kind === "files" && !(await space.resolve(filePath(req))).slice(space.root.length)
+        ? { loose: await space.countLoose() }
+        : {}),
       encryption: await folderEncryption(space, kind, await space.resolve(filePath(req))),
       crumbs: await crumbsOf(space, filePath(req)),
     }));
@@ -1103,6 +1109,113 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     await files(() => space.hideFolder(String(body.path ?? ""), body.hidden === true));
     changed();
     return { ok: true };
+  });
+
+  // ---------- loose files: in no folder ----------
+
+  /** A place of the user's own, or one an admin gives: not someone's photos or a share. */
+  const placeToSort = async (req: Request) => {
+    const p = await placeToChange(req);
+    if (p.kind !== "files") throw new HttpError(400, "not in this place");
+    return p;
+  };
+  /** What is shared of moved things goes along. */
+  const movedShares = (libraryId: number, moved: readonly Moved[]) => {
+    for (const m of moved) ctx.state.moveShares(libraryId, m.from, m.to);
+  };
+
+  router.get("/api/files/:id/loose", async (req) => {
+    const { space, kind } = await place(req);
+    if (kind !== "files") throw new HttpError(400, "this place only shows its folders");
+    return files(async () => ({
+      entries: await space.loose(),
+      top: (await space.countLoose()).top,
+      writable: space.writable,
+      encryption: await folderEncryption(space, kind, join(space.root, LOOSE_FOLDER)),
+    }));
+  });
+
+  /**
+   * Releases things from their folders. Where people see them only by a folder that is shared,
+   * it asks first (`shared`, what is shared) and does nothing without `sure`.
+   */
+  router.post("/api/files/:id/release", async (req) => {
+    const { space, changed, home } = await placeToSort(req);
+    const body = await readJson<{
+      paths?: unknown;
+      apart?: boolean;
+      label?: string;
+      sure?: boolean;
+    }>(req, 4 * 1024 * 1024);
+    const paths = strings(body.paths);
+    if (!paths.length) throw new HttpError(400, "which files?");
+    const apart = body.apart === true;
+    if (!body.sure) {
+      const shared = ctx.state
+        .sharesOf(home.libraryId)
+        .filter((s) =>
+          paths.some(
+            (p) =>
+              p.startsWith(`${s.path}/`) || (apart && (s.path === p || s.path.startsWith(`${p}/`))),
+          ),
+        );
+      if (shared.length) return { shared: [...new Set(shared.map((s) => s.title))], moved: [] };
+    }
+    const moved: Moved[] = [];
+    try {
+      for (const path of paths) {
+        const some = await files(() =>
+          space.release(path, { apart, ...(body.label ? { label: String(body.label) } : {}) }),
+        );
+        movedShares(home.libraryId, some);
+        moved.push(...some);
+      }
+    } finally {
+      changed();
+    }
+    return { moved };
+  });
+
+  /** Puts loose things back where they were released from: `paths`, or all from `folder`. */
+  router.post("/api/files/:id/putback", async (req) => {
+    const { space, changed, home } = await placeToSort(req);
+    const body = await readJson<{ paths?: unknown; folder?: string }>(req, 4 * 1024 * 1024);
+    const folder = String(body.folder ?? "");
+    const paths = folder
+      ? (await files(() => space.loose()))
+          .filter((e) => e.from === folder || e.from?.startsWith(`${folder}/`))
+          .map((e) => e.path)
+      : strings(body.paths);
+    if (!paths.length) throw new HttpError(400, "which files?");
+    const moved: Moved[] = [];
+    try {
+      for (const path of paths) {
+        const one = await files(() => space.putBack(path));
+        movedShares(home.libraryId, [one]);
+        moved.push(one);
+      }
+    } finally {
+      changed();
+    }
+    return { moved };
+  });
+
+  /** Where a loose folder made now goes: what is dropped with its folders is put in there. */
+  router.post("/api/files/:id/loose", async (req) => {
+    const { space } = await placeToSort(req);
+    return { path: await files(() => space.looseFolder(new Date())) };
+  });
+
+  /** Moves the files at the top of the place to where Allod keeps loose ones. */
+  router.post("/api/files/:id/tidy", async (req) => {
+    const { space, changed, home } = await placeToSort(req);
+    try {
+      const moved = await files(() => space.tidy());
+      movedShares(home.libraryId, moved);
+      return { moved };
+    } finally {
+      changed();
+    }
   });
 
   router.get("/api/files/:id/file", async (req) => {
@@ -1345,13 +1458,20 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
 
   router.post("/api/files/:id/folder", async (req) => {
     const { space, changed } = await placeToChange(req);
-    const body = await readJson<{ path?: string; name?: string; encrypted?: unknown }>(req);
+    const body = await readJson<{
+      path?: string;
+      name?: string;
+      encrypted?: unknown;
+      /** What it takes the place of (encrypted, or decrypted). */
+      instead?: string;
+    }>(req);
     const line = body.encrypted
       ? await files(async () => nameLine(body.encrypted, true))
       : undefined;
     const path = await files(() =>
       space.mkdir(String(body.path ?? ""), String(body.name ?? ""), line),
     );
+    if (body.instead) await files(() => space.succeed(String(body.instead), path));
     changed();
     return { path };
   });
@@ -1509,6 +1629,10 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       encrypted?: Record<string, unknown>;
       /** Kept plain even in a folder that encrypts (the user decrypted it on purpose). */
       plain?: boolean;
+      /** With `path` "": into no folder, kept with the loose ones. */
+      loose?: boolean;
+      /** What it takes the place of (encrypted, or decrypted). */
+      instead?: string;
       /** Labels for the plain files (encrypted ones have theirs in their names line). */
       labels?: unknown;
     }>(req);
@@ -1527,9 +1651,13 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       );
     const placed: string[] = [];
     try {
-      const into = String(body.path ?? "");
+      const path = String(body.path ?? "");
       for (const upload of uploads) {
         const rel = relative(ctx.uploadRoot(upload), upload.path).split(sep).join("/");
+        const into =
+          body.loose === true && kind === "files" && !path
+            ? await files(async () => space.looseFolder((await stat(upload.path)).mtime))
+            : path;
         const sealed = body.encrypted?.[upload.id];
         if (kind === "shared") {
           const folder = await files(() => space.resolve(join(into, dirname(rel))));
@@ -1561,6 +1689,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
       const plain = placed.filter((p) => !encryptedNameOf(basename(p)));
       if (labels.length && plain.length && kind !== "photos")
         await files(() => space.label(plain, { add: labels }));
+      if (body.instead && placed[0])
+        await files(() => space.succeed(String(body.instead), placed[0] as string));
     } finally {
       if (placed.length) changed();
     }

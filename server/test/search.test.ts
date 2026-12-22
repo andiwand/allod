@@ -1,6 +1,6 @@
 // One search across the apps: files by name and document text, photo albums by name.
 
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -206,6 +206,70 @@ it("lists all files whatever their folder, with labels, and sees changes made ou
   expect((await call("GET", `/api/files/${photos}/all`)).status).toBe(400);
   expect((await call("GET", "/api/files/9999/all")).status).toBe(404);
   await rm(join(work, "data", "users", "anna", "files", "outside.txt"));
+});
+
+it("releases files from their folders and puts them back, asking where they are shared", async () => {
+  const me = (await call("GET", "/api/me")).data;
+  const files = me.libraries.find((l: { app: string }) => l.app === "files").id;
+  const photos = me.libraries.find((l: { app: string }) => l.app === "photos").id;
+  const api = `/api/files/${files}`;
+  const text = new TextEncoder().encode("A loose one");
+  const modified = Date.parse("2025-03-04T10:00:00Z");
+  const loose = async () =>
+    (await call("GET", `${api}/loose`)).data.entries.map((e: { path: string }) => e.path);
+
+  // Added into no folder: by its own date, out of the way of the folders.
+  const id = await upload("loose.txt", text);
+  await call("POST", `${api}/upload`, { path: "", uploads: [id], loose: true });
+  expect(await loose()).toContainEqual(
+    expect.stringMatching(/^Unsorted\/\d{4}\/\d{4}-\d{2}\/loose\.txt$/),
+  );
+  const top = (await call("GET", `${api}/list`)).data;
+  expect(top.loose.all).toBeGreaterThan(0);
+
+  await call("POST", `${api}/folder`, { path: "", name: "Club" });
+  const root = join(work, "data", "users", "anna", "files");
+  await writeFile(join(root, "Club", "minutes.txt"), "Minutes");
+  await utimes(join(root, "Club", "minutes.txt"), new Date(modified), new Date(modified));
+  await call("POST", `${api}/labels`, { paths: ["Club/minutes.txt"], add: ["club"] });
+  await call("POST", "/api/shares", { libraryId: files, path: "Club" });
+  const release = { paths: ["Club/minutes.txt"] };
+  const asked = (await call("POST", `${api}/release`, release)).data;
+  expect(asked).toEqual({ shared: ["Club"], moved: [] });
+  expect(await loose()).not.toContain("Unsorted/2025/2025-03/minutes.txt");
+  const done = (await call("POST", `${api}/release`, { ...release, sure: true })).data;
+  expect(done.moved[0].to).toBe("Unsorted/2025/2025-03/minutes.txt");
+  const back = (await call("POST", `${api}/putback`, { folder: "Club" })).data;
+  expect(back.moved.map((m: { to: string }) => m.to)).toEqual(["Club/minutes.txt"]);
+
+  // A program that saves by deleting and writing anew (over WebDAV) loses nothing.
+  const { password } = (await call("POST", "/api/me/app-passwords", { name: "Laptop" })).data;
+  const dav = (method: string, path: string, headers = {}, body?: string) =>
+    fetch(`${base}/dav/My%20files/${path}`, {
+      method,
+      headers: { authorization: `Basic ${btoa(`anna:${password}`)}`, ...headers },
+      ...(body ? { body } : {}),
+    }).then((r) => r.status);
+  const labels = async () =>
+    (await call("GET", `${api}/list?path=Club`)).data.entries.map(
+      (e: { name: string; labels?: string[] }) => [e.name, e.labels],
+    );
+  expect(await dav("DELETE", "Club/minutes.txt")).toBe(204);
+  expect(await dav("PUT", "Club/minutes.txt", {}, "Minutes, second")).toBe(201);
+  expect(await labels()).toEqual([["minutes.txt", ["club"]]]);
+  expect(await dav("PUT", "Club/save.tmp1", {}, "Minutes, third")).toBe(201);
+  expect(await dav("DELETE", "Club/minutes.txt")).toBe(204);
+  const destination = `${base}/dav/My%20files/Club/minutes.txt`;
+  expect(await dav("MOVE", "Club/save.tmp1", { destination })).toBe(201);
+  expect(await labels()).toEqual([["minutes.txt", ["club"]]]);
+
+  await writeFile(join(root, "stray.txt"), "At the top");
+  await call("POST", `${api}/tidy`);
+  expect((await call("GET", `${api}/list`)).data.loose.top).toBe(0);
+  expect((await call("GET", `/api/files/${photos}/loose`)).status).toBe(400);
+  expect((await call("POST", `${api}/release`, { paths: ["../x"], sure: true })).status).not.toBe(
+    200,
+  );
 });
 
 it("shows what is new for the home page: files changed last, notes written in last", async () => {

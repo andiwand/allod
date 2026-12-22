@@ -1,8 +1,9 @@
 # Files
 
 Files shows folders on the server as they are: to browse, add to, rename, move and delete in.
-A folder is the truth, and Files is a window onto it; the only thing it adds is a small file for
-labels (see "Labels"). Planned parts are marked as such.
+A folder is the truth, and Files is a window onto it; the only things it adds are a small
+hidden file with what it remembers of files (see "What Allod remembers of a file") and one folder
+for files that are in none (see "Loose files"). Planned parts are marked as such.
 
 ## Places
 
@@ -54,23 +55,22 @@ folder they are in, people set for all of them at once.
 
 ## All files, folders, Unsorted
 
-A Files library (My files, folders an admin gives) has three views. They show the same files; no
-view moves anything on disk.
+A Files library (My files, folders an admin gives) has three views. They show the same files;
+looking never moves anything.
 
 - **All files,** the first one shown: every file whatever its folder, newest first (by the file's
   own date), or oldest first, added last, by name, largest first. Narrowed by labels (several:
   files that have all of them), a kind (documents, pictures, videos, sound, archives, other) and
   words in the name, the labels or a document's text. A row says which folder the file is in.
-- **Folders:** the folders as they are. The files that lie in the library's folder itself, in no
-  folder, are not listed among them but behind one entry, **Unsorted**.
-- **Unsorted** is that entry opened. It is no folder on disk: over WebDAV and in a file manager
-  these files are in the library's folder, as before.
+- **Folders:** the folders as they are, and one entry, **Unsorted**, for what is in none.
+- **Unsorted** is that entry opened: loose files, newest first, and above them loose folders. A
+  row says where its file was released from, and puts it back there.
 
-Files added in All files or Unsorted go to the library's folder, so into Unsorted (with the
-folders they were dropped with, if any); added while All files is narrowed to labels, they get
-those labels. A folder can be **kept out of All files**, with everything in it (a phone backup's
-thousands of files, say); it is still there in Folders and in search. Photos' folders and what
-others share show as folders only.
+Files added in All files or Unsorted, or at the top of Folders, are loose. A folder dropped in
+Unsorted is a loose folder; elsewhere it is an ordinary one. What is added while All files is
+narrowed to labels gets those labels. A folder can be **kept out of All files**, with everything
+in it (a phone backup's thousands of files, say); it is still there in Folders and in search.
+Photos' folders and what others share show as folders only.
 
 - **Added** is when a file came to the place: its creation on this disk, the earliest the index
   knows (saving a document writes a new file). Restoring the folder from a backup resets it.
@@ -90,27 +90,79 @@ Files and folders can have labels, any number up to 50, of up to 64 characters; 
 case are the same label. A folder's labels count for everything in it. (Photos have tags, in
 Photos.)
 
-- **On disk:** `.allod-labels.jsonl` in the folder the labelled things are in, one JSON line each:
-
-  ```json
-  { "name": "Invoice.pdf", "labels": ["tax", "2026"], "size": 48213, "modified": "2026-11-29T10:00:00.000Z" }
-  { "name": "Phones", "labels": [], "hidden": true }
-  ```
-
-  `hidden` keeps a folder out of All files. A later line for a name replaces an earlier one. The
-  file is written whole and renamed into place, goes when nothing is left to say, and like every
-  dot name isn't shown or reachable, over WebDAV either.
+- **On disk** they are in `.allod-files.jsonl` (see the next section).
 - **They go along** with a rename, move, copy, a file being saved or overwritten, and through the
-  bin and back, in Files and over WebDAV. A folder moved or renamed by anything else keeps the
-  labels of what is in it. A labelled *file* something else moved is found again by its size and
-  date (`size` and `modified`, or newer ones the index knows), if exactly one file without labels
-  has them. Lost: a program that deletes a file and then writes it anew.
+  bin and back, in Files and over WebDAV.
 - **Encrypted items** have their labels in their names line, sealed (see
-  [`encryption.md`](encryption.md)), never in `.allod-labels.jsonl`; the server refuses them.
+  [`encryption.md`](encryption.md)), never in `.allod-files.jsonl`; the server refuses them.
 - **Who sees them:** everyone with access to the place, also a folder shared with someone here
   (its own content's labels, not those of folders above it). Links don't show them.
 - **API:** POST `/api/files/:id/labels` `{paths, add, remove}`, GET the labels in use; POST
   `/api/files/:id/hidden` `{path, hidden}`; `labels` on POST `/api/files/:id/upload`.
+
+## What Allod remembers of a file
+
+A file's place is its path; what it *is* doesn't hang on it. Once there is something to remember
+of a file or folder (labels, where it was released from), it gets an **id**, and a line in
+`.allod-files.jsonl`, a hidden file in the folder it is in:
+
+```json
+{ "name": "Invoice.pdf", "id": "k3v…", "labels": ["tax", "2026"], "size": 48213, "modified": "2026-11-29T10:00:00.000Z", "sha256": "9f2c…" }
+{ "name": "Notes.txt", "id": "b7q…", "labels": [], "from": "Taxes/Notes.txt", "size": 812, "modified": "2026-10-02T08:00:00.000Z" }
+{ "name": "Phones", "id": "x2m…", "labels": [], "hidden": true }
+```
+
+- `id`: 26 characters of base32, as in encrypted items' names (whose id is that one). `from`:
+  the path it was released from. `hidden` keeps a folder out of All files. A later line for a
+  name replaces an earlier one.
+- The file is written whole and renamed into place, goes when nothing is left to say, and like
+  every dot name isn't shown or reachable, over WebDAV either. Files nothing is said of have no
+  line and no id.
+- **Files are the truth,** this file included: the index on the config disk maps ids to paths and
+  can be made again from it at any time.
+- **Moved by something else:** a folder keeps what is said of the things in it. A *file* with a
+  line is found again by its size and date, if exactly one file without a line has them; else by
+  its content (`sha256`, noted for files up to 512 MB) among at most 20 of its size.
+- **Deleted and written anew** under its name within two minutes, as some programs save, also by
+  a rename over WebDAV: it is the same file, with its id and labels.
+- **Copied:** the copy has the labels, not the id or `from`. Two files with one id (a folder
+  copied by something else): the later one gets a new id.
+
+## Loose files
+
+A file or folder needn't be in the folder structure. It is **loose** if it lies in the library's
+folder itself (files only) or in `Unsorted/`, by month:
+
+```
+My files/
+  Taxes/2024/Return.pdf
+  Unsorted/2026/2026-11/Scan.pdf       a file, by the month of its own date
+  Unsorted/2026/2026-12/Trip/…         a folder kept together, by the month it was released
+```
+
+- The months only keep the folder from filling up; Allod doesn't show them. Over WebDAV and in a
+  file manager they are folders like any other. A folder `Unsorted` that was there before counts
+  as this one: what is in it shows as loose, wherever in it it lies.
+- **Release** ("Move to…" → Out of its folder, or drop it on Unsorted) moves it there. It keeps
+  its name (a taken one gets " (2)") and labels, and remembers where it was.
+- **A folder** is released together, or **taken apart**: every file in it loose, with the labels
+  the folders gave it and, if wanted, the folder's name as a label. Folders left empty go;
+  hidden files in them keep them there. A folder with encrypted folders in it can't be taken
+  apart (their names would be lost); encrypted files in it can, and the app seals their labels.
+- **Put back** moves it where it was, making folders again that are gone (not encrypted ones:
+  that is refused). A taken name gets " (2)". Afterwards Allod offers the others from that
+  folder. A folder renamed or moved in Allod in the meantime is followed.
+- **Into a folder:** any loose file or folder can go into any folder; it then forgets where it was.
+- **Tidy up** moves files lying in the library's folder itself into `Unsorted/`. Only on request:
+  until then they stay where they are, and show as loose all the same.
+- **Shared folders:** taking something out of a folder that is shared takes it from the people who
+  see it there; Allod says so first. Something shared itself stays shared.
+- Not in Photos' folders nor in what others share.
+- **API:** GET `/api/files/:id/loose` (`entries`, with `from`; `top`: how many files lie in the
+  library's folder itself), POST `…/loose` (`path`: where a loose folder made now goes),
+  POST `…/release` `{paths, apart, label, sure}` (answers `moved`, or `shared` with nothing moved,
+  until `sure`), POST `…/putback` `{paths}` or `{folder}`, POST `…/tidy`; `loose: true` on
+  POST `…/upload`; `instead` on upload and folder: the item it replaces (encrypted, decrypted).
 
 ## What Files does
 
@@ -191,7 +243,8 @@ at it), and people who can only look can't delete, see or change the bin.
 - **Delete for good** removes one item, **Empty the bin** all of them.
 - **After 30 days** an item is removed for good: the server looks on start and once a day, in
   every Files library and folder read in place. An item without a readable `item.json` counts
-  from its folder's date. `labels` and `hidden` are in it too, to come back with the item.
+  from its folder's date. `labels`, `hidden`, `from` and the id (`item`) are in it too, to come
+  back with the item (a new id if a file written since has it).
 - **Quota:** the bin is in the place's folder, so in someone's own folder it counts towards their
   quota until it is emptied. Files says how much emptying it frees.
 - **API:** GET `/api/files/:id/bin` (`items` with id, name, path, deletedAt, by, size, dir;

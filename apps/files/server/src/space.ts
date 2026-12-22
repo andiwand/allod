@@ -23,13 +23,16 @@ import { pipeline } from "node:stream/promises";
 import { isId, NAMES_FILE, type NameLine } from "@allod/seal";
 import { appendName, encryptedNameOf, readNames, removeName } from "@allod/seal/node";
 import {
-  changeLabels,
+  changeItems,
   cleanLabel,
   cleanLabels,
-  LABELS_FILE,
-  type LabelLine,
-  readLabels,
-} from "./labels.ts";
+  ITEMS_FILE,
+  type ItemLine,
+  readItems,
+  recallGone,
+  rememberGone,
+} from "./items.ts";
+import { isShelf, LOOSE_FOLDER, looseItem, shelfFor } from "./loose.ts";
 
 export interface Entry {
   name: string;
@@ -47,6 +50,17 @@ export interface Entry {
   labels?: string[];
   /** A folder kept out of "All files". */
   hidden?: true;
+  /** A loose one's path before it was released from its folder. */
+  from?: string;
+}
+
+/** Something released from its folder, or put back: where it was and where it is now. */
+export interface Moved {
+  from: string;
+  to: string;
+  /** An encrypted file: the labels it gets (`labels`) are for the app to seal. */
+  encrypted?: NameLine;
+  labels?: string[];
 }
 
 /**
@@ -105,6 +119,14 @@ function inside(folder: string, path: string): boolean {
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
+/** What was said of a file still holds; its content's hash only if it is as it was. */
+function sameFile(before: ItemLine | undefined, now: ItemLine): Partial<ItemLine> {
+  if (!before) return {};
+  if (before.size === now.size && before.modified === now.modified) return before;
+  const { sha256: _, ...rest } = before;
+  return rest;
+}
+
 export class FileSpace {
   readonly root: string;
   readonly writable: boolean;
@@ -159,8 +181,8 @@ export class FileSpace {
     });
     const lines = names.some((n) => encryptedNameOf(n)) ? await readNames(dir) : undefined;
     const labels =
-      options.labels && this.only === undefined && names.includes(LABELS_FILE)
-        ? await readLabels(dir)
+      options.labels && this.only === undefined && names.includes(ITEMS_FILE)
+        ? await readItems(dir)
         : undefined;
     const entries: Entry[] = [];
     for (const name of names) {
@@ -181,6 +203,7 @@ export class FileSpace {
       const said = labels?.get(name);
       if (said?.labels.length && !entry.encrypted) entry.labels = said.labels;
       if (said?.hidden && entry.dir) entry.hidden = true;
+      if (said?.from && looseItem(rel, entry.dir) === rel) entry.from = said.from;
       entries.push(entry);
     }
     return entries.sort(
@@ -247,7 +270,7 @@ export class FileSpace {
     const add = cleanLabels(change.add ?? []);
     const drop = new Set(cleanLabels(change.remove ?? []).map((l) => l.toLowerCase()));
     // Everything is looked at first, so a wrong path changes nothing.
-    const folders = new Map<string, LabelLine[]>();
+    const folders = new Map<string, ItemLine[]>();
     for (const path of paths) {
       const abs = await this.resolve(path);
       if (abs === this.root) throw new FileSpaceError("the folder itself can't have labels");
@@ -255,7 +278,7 @@ export class FileSpace {
       if (!info) throw new FileSpaceError("no such file", 404);
       if (await this.encryptedAt(abs))
         throw new FileSpaceError("an encrypted item's labels are set in the app, encrypted");
-      const line: LabelLine = { name: basename(abs), labels: [] };
+      const line: ItemLine = { name: basename(abs), labels: [] };
       if (info.isFile()) {
         line.size = info.size;
         line.modified = info.mtime.toISOString();
@@ -263,14 +286,14 @@ export class FileSpace {
       folders.set(dirname(abs), [...(folders.get(dirname(abs)) ?? []), line]);
     }
     for (const [dir, items] of folders)
-      await this.changeLabels(dir, (lines) => {
+      await this.changeItems(dir, (lines) => {
         for (const item of items) {
           const before = lines.get(item.name);
           const labels = cleanLabels([
             ...(before?.labels ?? []).filter((l) => !drop.has(l.toLowerCase())),
             ...add,
           ]);
-          lines.set(item.name, { ...item, labels, ...(before?.hidden ? { hidden: true } : {}) });
+          lines.set(item.name, { ...sameFile(before, item), ...item, labels });
         }
         return true;
       });
@@ -283,7 +306,7 @@ export class FileSpace {
     if (abs === this.root) throw new FileSpaceError("the folder itself can't be left out");
     if (!(await stat(abs).catch(() => undefined))?.isDirectory())
       throw new FileSpaceError("no such folder", 404);
-    await this.changeLabels(dirname(abs), (lines) => {
+    await this.changeItems(dirname(abs), (lines) => {
       const { hidden: _, ...line } = lines.get(basename(abs)) ?? {
         name: basename(abs),
         labels: [],
@@ -293,25 +316,25 @@ export class FileSpace {
     });
   }
 
-  private changeLabels(dir: string, change: (lines: Map<string, LabelLine>) => boolean) {
-    return changeLabels(dir, change, (path) => this.adopt(path)).catch((error) => {
+  private changeItems(dir: string, change: (lines: Map<string, ItemLine>) => boolean) {
+    return changeItems(dir, change, (path) => this.adopt(path)).catch((error) => {
       if (error instanceof FileSpaceError) throw error;
       throw new FileSpaceError("the labels can't be written there");
     });
   }
 
   /** What is said about the entry at `abs` (its labels), if anything. */
-  async labelsAt(abs: string): Promise<LabelLine | undefined> {
-    return (await readLabels(dirname(abs)).catch(() => undefined))?.get(basename(abs));
+  async labelsAt(abs: string): Promise<ItemLine | undefined> {
+    return (await readItems(dirname(abs)).catch(() => undefined))?.get(basename(abs));
   }
 
   /**
    * Gives the entry now at `abs` the labels `line` holds, besides those it has. Labels never stop
    * what they go along with: what can't be written is left.
    */
-  async giveLabels(abs: string, line: LabelLine | undefined): Promise<void> {
+  async giveLabels(abs: string, line: ItemLine | undefined): Promise<void> {
     if (!line) return;
-    await this.changeLabels(dirname(abs), (lines) => {
+    await this.changeItems(dirname(abs), (lines) => {
       const name = basename(abs);
       const there = lines.get(name);
       lines.set(name, {
@@ -324,9 +347,40 @@ export class FileSpace {
     }).catch(() => {});
   }
 
-  /** Forgets the labels of a name in a folder (what had it is gone, or something new has it). */
-  async dropLabels(abs: string): Promise<void> {
-    await this.changeLabels(dirname(abs), (lines) => lines.delete(basename(abs))).catch(() => {});
+  /**
+   * Forgets what was said of a name in a folder (what had it is gone, or something new has it).
+   * `deleted`: for a moment it is still known, for programs that save by deleting first.
+   */
+  async dropLabels(abs: string, deleted = false): Promise<void> {
+    await this.changeItems(dirname(abs), (lines) => {
+      const line = lines.get(basename(abs));
+      if (line && deleted) rememberGone(abs, line);
+      return lines.delete(basename(abs));
+    }).catch(() => {});
+  }
+
+  /** Notes a file's size, date and content as they are now, and gives it an id of its own. */
+  async noteFile(path: string, now: Partial<ItemLine>): Promise<void> {
+    const abs = await this.resolve(path);
+    await this.changeItems(dirname(abs), (lines) => {
+      const line = lines.get(basename(abs));
+      if (!line) return false;
+      const { sha256: _, ...rest } = line;
+      lines.set(line.name, { ...rest, ...now });
+      return true;
+    }).catch(() => {});
+  }
+
+  /** Gives an entry another id: a copy something else made came with the first one's. */
+  async renewId(path: string): Promise<void> {
+    const abs = await this.resolve(path);
+    await this.changeItems(dirname(abs), (lines) => {
+      const line = lines.get(basename(abs));
+      if (!line) return false;
+      const { id: _, from: __, ...rest } = line;
+      lines.set(line.name, rest);
+      return true;
+    }).catch(() => {});
   }
 
   /** The labels of a file something else moved (from `from` to `to`, paths) follow it. */
@@ -365,13 +419,14 @@ export class FileSpace {
 
   /**
    * Renames or moves `path` to the folder `to` (default: where it is) as `name`. A taken name is
-   * refused, unless `overwrite` (then what is there is deleted first).
+   * refused, unless `overwrite` (then what is there is deleted first). `saving`: a program may be
+   * putting a new version where it just deleted the old one, whose labels it then gets.
    */
   async move(
     path: string,
     to: string | undefined,
     name: string,
-    options: { overwrite?: boolean } = {},
+    options: { overwrite?: boolean; saving?: boolean } = {},
   ): Promise<string> {
     this.mustWrite();
     this.mustName(name, "file");
@@ -387,6 +442,7 @@ export class FileSpace {
     if (line && name !== basename(from))
       throw new FileSpaceError("an encrypted item is renamed in the app, not by its name on disk");
     const existed = await lstat(target).catch(() => undefined);
+    const isDir = (await stat(from).catch(() => undefined))?.isDirectory() ?? false;
     if (existed) {
       if (!options.overwrite) throw new FileSpaceError(`${name} exists already`, 409);
       await rm(target, { recursive: true, force: true });
@@ -401,11 +457,237 @@ export class FileSpace {
     if (line && across) await removeName(dirname(from), line.id).catch(() => {});
     // What was overwritten keeps its labels for what took its place (how some apps save).
     if (!existed) await this.dropLabels(target);
+    const was = toPosix(relative(this.root, from));
+    const now = toPosix(relative(this.root, target));
     if (labels) {
-      await this.giveLabels(target, labels);
+      // In a folder of the user's again, it isn't loose any more.
+      const { from: _, ...settled } = labels;
+      await this.giveLabels(target, looseItem(now, isDir) === now ? labels : settled);
       await this.dropLabels(from);
+    } else if (options.saving && !existed && !isDir)
+      await this.giveLabels(target, recallGone(target));
+    if (isDir) await this.followFolder(was, now);
+    return now;
+  }
+
+  // ---------- loose files ----------
+
+  /** The folders loose things are kept in: "Unsorted", its years and their months, if there. */
+  private async shelves(): Promise<string[]> {
+    const out: string[] = [];
+    const walk = async (rel: string) => {
+      const entries = await readdir(join(this.root, rel), { withFileTypes: true }).catch(() => []);
+      if (!entries.length) return;
+      out.push(rel);
+      for (const e of entries)
+        if (e.isDirectory() && isShelf(`${rel}/${e.name}`)) await walk(`${rel}/${e.name}`);
+    };
+    await walk(LOOSE_FOLDER);
+    return out;
+  }
+
+  /** Files and folders in no folder of the user's: those in "Unsorted", and files at the top. */
+  async loose(): Promise<Entry[]> {
+    const lists = await Promise.all(
+      ["", ...(await this.shelves())].map((path) => this.list(path, { labels: true })),
+    );
+    return lists.flat().filter((e) => looseItem(e.path, e.dir) === e.path);
+  }
+
+  /** How many of them there are, and how many lie at the top (to be tidied up). */
+  async countLoose(): Promise<{ all: number; top: number }> {
+    const count = async (rel: string) =>
+      (await readdir(join(this.root, rel), { withFileTypes: true }).catch(() => [])).filter((e) => {
+        const path = rel ? `${rel}/${e.name}` : e.name;
+        return (
+          this.visible(e.name) &&
+          (e.isFile() || e.isDirectory()) &&
+          looseItem(path, e.isDirectory()) === path
+        );
+      }).length;
+    const top = await count("");
+    let all = top;
+    for (const shelf of await this.shelves()) all += await count(shelf);
+    return { all, top };
+  }
+
+  /** Makes the folders of `path` that aren't there; each step is checked like any path. */
+  async folders(path: string): Promise<string> {
+    let dir = this.root;
+    for (const folder of path.split("/").filter(Boolean)) {
+      dir = await this.resolve(toPosix(relative(this.root, join(dir, folder))));
+      // An encrypted folder can't be made again: its name was in its names line.
+      if (encryptedNameOf(folder) && !(await lstat(dir).catch(() => undefined)))
+        throw new FileSpaceError("its encrypted folder is gone; put it in another one", 409);
+      const made = await mkdir(dir).then(
+        () => true,
+        (error: NodeJS.ErrnoException) => {
+          if (error.code !== "EEXIST") throw new FileSpaceError("its folder can't be made");
+          return false;
+        },
+      );
+      if (made) await this.adopt(dir);
+      if (!(await stat(dir).catch(() => undefined))?.isDirectory())
+        throw new FileSpaceError(`a file is where the folder ${folder} would be`, 409);
     }
-    return toPosix(relative(this.root, target));
+    return dir;
+  }
+
+  /** Where a new loose file with this date goes; the folder is made. */
+  async looseFolder(date: Date): Promise<string> {
+    this.mustWrite();
+    const path = shelfFor(date);
+    await this.folders(path);
+    return path;
+  }
+
+  /** Moves something to a folder that is there, under a free name: " (2)" if its own is taken. */
+  private async moveFree(path: string, to: string, name = basename(path)): Promise<string> {
+    const abs = await this.resolve(path);
+    const info = await lstat(abs).catch(() => undefined);
+    if (!info) throw new FileSpaceError("no such file", 404);
+    const ext = info.isDirectory() ? "" : extname(name);
+    const stem = name.slice(0, name.length - ext.length);
+    const dir = await this.resolve(to);
+    // An encrypted one is named by its id, which nothing else has.
+    if (await this.encryptedAt(abs)) return this.move(path, to, basename(path));
+    for (let n = 1; n < 1000; n++) {
+      const free = n === 1 ? name : `${stem} (${n})${ext}`;
+      if (join(dir, free) === abs) return path;
+      if (await lstat(join(dir, free)).catch(() => undefined)) continue;
+      return this.move(path, to, free);
+    }
+    throw new FileSpaceError(`${name} is taken too often there`, 409);
+  }
+
+  /** Notes on a loose thing where it was released from. */
+  private async cameFrom(path: string, from: string): Promise<void> {
+    const abs = await this.resolve(path);
+    const info = await stat(abs);
+    await this.changeItems(dirname(abs), (lines) => {
+      lines.set(basename(abs), {
+        name: basename(abs),
+        labels: [],
+        ...(info.isFile() ? { size: info.size, modified: info.mtime.toISOString() } : {}),
+        ...lines.get(basename(abs)),
+        from,
+      });
+      return true;
+    });
+  }
+
+  /**
+   * Releases a file or folder from the folder it is in: it is loose then, and remembers where it
+   * was. A folder stays together, unless `apart`: then each file in it is loose on its own, with
+   * the labels of the folders it was in and `label`, and folders left empty go.
+   */
+  async release(path: string, options: { apart?: boolean; label?: string } = {}): Promise<Moved[]> {
+    this.mustWrite();
+    const abs = await this.resolve(path);
+    const was = toPosix(relative(this.root, abs));
+    if (abs === this.root || isShelf(was))
+      throw new FileSpaceError("this can't be released from its folder");
+    const info = await stat(abs).catch(() => undefined);
+    if (!info || (!info.isFile() && !info.isDirectory()))
+      throw new FileSpaceError("no such file", 404);
+    const dir = info.isDirectory();
+    if (dir && options.apart) return this.takeApart(was, options.label);
+    const loose = looseItem(was, dir) === was;
+    if (loose && was.includes("/")) throw new FileSpaceError("it is in no folder already", 409);
+    const to = await this.looseFolder(dir ? new Date() : info.mtime);
+    const line = await this.encryptedAt(abs);
+    const now = await this.moveFree(was, to);
+    // A file at the top was in no folder: nowhere to put it back to.
+    if (!loose) await this.cameFrom(now, was);
+    return [{ from: was, to: now, ...(line && !dir ? { encrypted: line } : {}) }];
+  }
+
+  private async takeApart(top: string, label: string | undefined): Promise<Moved[]> {
+    if (label !== undefined && !cleanLabel(label))
+      throw new FileSpaceError("a label is 1 to 64 characters");
+    const files: { path: string; labels: string[] }[] = [];
+    const dirs: string[] = [];
+    // Everything is looked at first: a folder that can't be taken apart stays whole.
+    const look = async (path: string, above: string[]) => {
+      const abs = await this.resolve(path);
+      if (await this.encryptedAt(abs))
+        throw new FileSpaceError("an encrypted folder is only released as a whole", 409);
+      const labels = [...above, ...((await this.labelsAt(abs))?.labels ?? [])];
+      dirs.push(path);
+      for (const e of await this.list(path)) {
+        if ((await lstat(await this.resolve(e.path))).isSymbolicLink()) continue;
+        if (e.dir) await look(e.path, labels);
+        else files.push({ path: e.path, labels });
+      }
+    };
+    await look(top, label ? [label] : []);
+    // A loose folder's files go back to where it was.
+    const home = (await this.labelsAt(await this.resolve(top)))?.from ?? top;
+    const moved: Moved[] = [];
+    for (const file of files) {
+      const abs = await this.resolve(file.path);
+      const line = await this.encryptedAt(abs);
+      const now = await this.moveFree(file.path, await this.looseFolder((await stat(abs)).mtime));
+      await this.cameFrom(now, home + file.path.slice(top.length));
+      const labels = cleanLabels(file.labels);
+      if (!line && labels.length) await this.label([now], { add: labels });
+      moved.push({ from: file.path, to: now, ...(line ? { encrypted: line, labels } : {}) });
+    }
+    for (const path of dirs.reverse()) await this.removeEmpty(path);
+    return moved;
+  }
+
+  /** Removes a folder with nothing in it but what Allod or a file manager left there. */
+  private async removeEmpty(path: string): Promise<void> {
+    const abs = await this.resolve(path);
+    const left = await readdir(abs).catch(() => ["?"]);
+    const litter =
+      /^(\.allod-files\.jsonl|\.allod-names\.jsonl|\.DS_Store|\._.*|Thumbs\.db|desktop\.ini)$/;
+    if (!left.every((name) => litter.test(name))) return;
+    await rm(abs, { recursive: true, force: true });
+    await this.dropLabels(abs);
+  }
+
+  /** `now` took the place of `was` (encrypted, or decrypted): released from the same folder. */
+  async succeed(was: string, now: string): Promise<void> {
+    const from = (await this.labelsAt(await this.resolve(was)))?.from;
+    if (from && was !== now) await this.cameFrom(now, from);
+  }
+
+  /** Puts a loose thing back where it was released from; folders that are gone are made again. */
+  async putBack(path: string): Promise<Moved> {
+    this.mustWrite();
+    const abs = await this.resolve(path);
+    const from = (await this.labelsAt(abs))?.from;
+    if (!from) throw new FileSpaceError("it isn't known where it was", 409);
+    const parts = from.split("/").filter(Boolean);
+    const name = parts.pop() as string;
+    const parent = parts.join("/");
+    await this.folders(parent);
+    const was = toPosix(relative(this.root, abs));
+    return { from: was, to: await this.moveFree(was, parent, name) };
+  }
+
+  /** Moves the files at the top of the place to where loose ones are kept. */
+  async tidy(): Promise<Moved[]> {
+    this.mustWrite();
+    const moved: Moved[] = [];
+    for (const e of await this.list("")) if (!e.dir) moved.push(...(await this.release(e.path)));
+    return moved;
+  }
+
+  /** A folder went from `was` to `now`: loose things released from it go back there. */
+  private async followFolder(was: string, now: string): Promise<void> {
+    for (const shelf of await this.shelves())
+      await this.changeItems(join(this.root, shelf), (lines) => {
+        let changed = false;
+        for (const [name, line] of lines)
+          if (line.from?.startsWith(`${was}/`)) {
+            lines.set(name, { ...line, from: now + line.from.slice(was.length) });
+            changed = true;
+          }
+        return changed;
+      }).catch(() => {});
   }
 
   /** A file or folder in the space (the space itself for ""). */
@@ -477,7 +759,10 @@ export class FileSpace {
       throw error;
     }
     await this.adopt(abs);
-    if (!existing) await this.dropLabels(abs);
+    if (!existing) {
+      await this.dropLabels(abs);
+      await this.giveLabels(abs, recallGone(abs));
+    }
     return { path: toPosix(relative(this.root, abs)), created: !existing };
   }
 
@@ -525,7 +810,7 @@ export class FileSpace {
         source === from ||
         this.visible(basename(source)) ||
         basename(source) === NAMES_FILE ||
-        basename(source) === LABELS_FILE,
+        basename(source) === ITEMS_FILE,
     }).catch((error: NodeJS.ErrnoException) => {
       throw error.code === "EEXIST"
         ? new FileSpaceError(`${name} exists already`, 412)
@@ -534,7 +819,12 @@ export class FileSpace {
     if (line) await appendName(dirname(target), line);
     await this.adopt(target);
     if (!existed) await this.dropLabels(target);
-    await this.giveLabels(target, await this.labelsAt(from));
+    const said = await this.labelsAt(from);
+    if (said) {
+      // Another file: with an id of its own, and released from nowhere.
+      const { id: _, from: __, ...copied } = said;
+      await this.giveLabels(target, copied);
+    }
     return toPosix(relative(this.root, target));
   }
 
@@ -557,7 +847,7 @@ export class FileSpace {
     const line = await this.encryptedAt(abs);
     await rm(abs, { recursive: true, force: true });
     if (line) await removeName(dirname(abs), line.id).catch(() => {});
-    await this.dropLabels(abs);
+    await this.dropLabels(abs, true);
   }
 
   /**

@@ -1,27 +1,35 @@
-// Labels of files and folders, and folders kept out of "All files": a hidden file in each folder,
-// `.allod-labels.jsonl`, one JSON line per labelled entry, by its name. It moves with its folder,
-// whatever moves it. See "Labels" in spec/files.md.
+// What Allod knows about files and folders besides themselves: an id, labels, where a loose one
+// came from, folders kept out of "All files". A hidden file in each folder, `.allod-files.jsonl`,
+// one JSON line per entry there is something to say about, by its name. It moves with its folder,
+// whatever moves it. See "What Allod remembers of a file" in spec/files.md.
 
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { open, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { isId, newId } from "@allod/seal";
+import { encryptedNameOf } from "@allod/seal/node";
 
-export const LABELS_FILE = ".allod-labels.jsonl";
+export const ITEMS_FILE = ".allod-files.jsonl";
 /** At most this many labels on one file or folder. */
 export const MAX_LABELS = 50;
 const MAX_LENGTH = 64;
 
-export interface LabelLine {
+export interface ItemLine {
   /** The entry's name in the folder (an encrypted one's id). */
   name: string;
+  /** Its own for good, wherever it goes (an encrypted one's is the id in its name). */
+  id?: string;
   /** Not of an encrypted entry: its labels are sealed in its names line. */
   labels: string[];
   /** A folder kept out of "All files", with everything in it. */
   hidden?: true;
-  /** A file's size and date when it was labelled: finds it again when something else moved it. */
+  /** A loose one's path before it was released from its folder: "put back" goes there. */
+  from?: string;
+  /** A file's size, date and content as last seen: finds it again when something else moved it. */
   size?: number;
   modified?: string;
+  sha256?: string;
 }
 
 /** A label as it is kept (spaces tidied), or undefined if it can't be one. */
@@ -41,10 +49,11 @@ export function cleanLabels(values: readonly unknown[]): string[] {
   return [...out.values()].slice(0, MAX_LABELS);
 }
 
-const says = (line: LabelLine) => line.labels.length > 0 || line.hidden === true;
+const says = (line: ItemLine) =>
+  line.labels.length > 0 || line.hidden === true || line.from !== undefined;
 
-function parse(text: string): Map<string, LabelLine> {
-  const out = new Map<string, LabelLine>();
+function parse(text: string): Map<string, ItemLine> {
+  const out = new Map<string, ItemLine>();
   for (const raw of text.split("\n")) {
     if (!raw.trim()) continue;
     let v: Record<string, unknown>;
@@ -54,12 +63,17 @@ function parse(text: string): Map<string, LabelLine> {
       continue;
     }
     if (!v || typeof v.name !== "string" || !v.name) continue;
-    const line: LabelLine = {
+    const line: ItemLine = {
       name: v.name,
+      ...(typeof v.id === "string" && isId(v.id) ? { id: v.id } : {}),
       labels: cleanLabels(Array.isArray(v.labels) ? v.labels : []),
       ...(v.hidden === true ? { hidden: true as const } : {}),
+      ...(typeof v.from === "string" && v.from ? { from: v.from } : {}),
       ...(typeof v.size === "number" ? { size: v.size } : {}),
       ...(typeof v.modified === "string" ? { modified: v.modified } : {}),
+      ...(typeof v.sha256 === "string" && /^[0-9a-f]{64}$/.test(v.sha256)
+        ? { sha256: v.sha256 }
+        : {}),
     };
     // A later line for a name replaces an earlier one.
     if (says(line)) out.set(line.name, line);
@@ -69,11 +83,11 @@ function parse(text: string): Map<string, LabelLine> {
 }
 
 /** The labels of what is in a folder, by name; empty if there are none. */
-export async function readLabels(folder: string): Promise<Map<string, LabelLine>> {
+export async function readItems(folder: string): Promise<Map<string, ItemLine>> {
   let handle: Awaited<ReturnType<typeof open>>;
   try {
     // Never through a link: it could lead out of the place.
-    handle = await open(join(folder, LABELS_FILE), constants.O_RDONLY | constants.O_NOFOLLOW);
+    handle = await open(join(folder, ITEMS_FILE), constants.O_RDONLY | constants.O_NOFOLLOW);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") return new Map();
@@ -94,19 +108,22 @@ const queues = new Map<string, Promise<unknown>>();
  * file, then renamed) if it says something changed. Without lines left, the file goes.
  * `written` is called with the file's path once it is there.
  */
-export async function changeLabels(
+export async function changeItems(
   folder: string,
-  change: (lines: Map<string, LabelLine>) => boolean,
+  change: (lines: Map<string, ItemLine>) => boolean,
   written?: (path: string) => Promise<void>,
 ): Promise<void> {
-  const path = join(folder, LABELS_FILE);
+  const path = join(folder, ITEMS_FILE);
   const before = queues.get(path) ?? Promise.resolve();
   const run = before
     .catch(() => {})
     .then(async () => {
-      const lines = await readLabels(folder);
+      const lines = await readItems(folder);
       if (!change(lines)) return;
-      const keep = [...lines.values()].filter(says);
+      const keep = [...lines.values()].filter(says).map((l) => ({
+        ...l,
+        id: encryptedNameOf(l.name)?.id ?? l.id ?? newId(),
+      }));
       if (!keep.length) return rm(path, { force: true });
       const tmp = join(folder, `.allod-${randomBytes(8).toString("hex")}.part`);
       try {
@@ -130,4 +147,24 @@ export async function changeLabels(
     if (queues.get(path) === tail) queues.delete(path);
   });
   return run;
+}
+
+/**
+ * What was said of files just deleted, by path: some programs save by deleting a file and writing
+ * it anew, and the new one is still the same file to its user.
+ */
+const goneLately = new Map<string, { line: ItemLine; at: number }>();
+const LATELY = 2 * 60_000;
+
+export function rememberGone(abs: string, line: ItemLine): void {
+  const now = Date.now();
+  for (const [path, gone] of goneLately) if (now - gone.at > LATELY) goneLately.delete(path);
+  goneLately.set(abs, { line, at: now });
+}
+
+/** What was said of the file deleted at this path a moment ago, once. */
+export function recallGone(abs: string): ItemLine | undefined {
+  const gone = goneLately.get(abs);
+  goneLately.delete(abs);
+  return gone && Date.now() - gone.at <= LATELY ? gone.line : undefined;
 }

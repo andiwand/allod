@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { newEntryKey, newId, openName, sealName } from "@allod/seal";
 import { appendName } from "@allod/seal/node";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { FileBin, FileIndex, FileSpace, LABELS_FILE } from "../src/index.ts";
+import { FileBin, FileIndex, FileSpace, ITEMS_FILE } from "../src/index.ts";
 
 let work: string;
 let root: string;
@@ -49,7 +49,7 @@ it("adds and takes away labels, upper and lower case the same", async () => {
   expect((await labelsIn(""))["loose.pdf"]).toEqual(["Tax"]);
   // Without labels left, nothing is left in the folder.
   await space.label(["loose.pdf"], { remove: ["tax"] });
-  await expect(readFile(join(root, LABELS_FILE))).rejects.toThrow(/ENOENT/);
+  await expect(readFile(join(root, ITEMS_FILE))).rejects.toThrow(/ENOENT/);
 });
 
 it("keeps labels through a rename, a move, a copy and saving", async () => {
@@ -130,7 +130,7 @@ it("finds a labelled file again that something else moved, edited since or not",
   await index.list(root);
   await rename(join(root, "loose.pdf"), join(root, "Taxes", "renamed.pdf"));
   await index.list(root);
-  const moved = index.moved();
+  const moved = await index.moved();
   expect(moved).toEqual([{ from: "loose.pdf", to: "Taxes/renamed.pdf" }]);
   expect(await space.followLabels("loose.pdf", "Taxes/renamed.pdf")).toBe(true);
   expect(await labelsIn("Taxes")).toMatchObject({ "renamed.pdf": ["a"] });
@@ -150,7 +150,7 @@ it("doesn't guess between two files alike", async () => {
   }
   await put("three.pdf", "loose");
   await index.list(root);
-  expect(index.moved()).toEqual([]);
+  expect(await index.moved()).toEqual([]);
 });
 
 it("keeps what was known when the folder isn't there", async () => {

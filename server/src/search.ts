@@ -2,11 +2,12 @@
 // files (names and the text of documents). Each app answers a few of its best; the web app shows
 // them together and leads into each app's own search for more. See "Search and AI" in PLAN.md.
 
-import { rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDocument, TextReader } from "@allod/documents-server";
-import { type FileHit, FileIndex, FileSpace, LABELS_FILE } from "@allod/files-server";
+import { type FileHit, FileIndex, FileSpace, ITEMS_FILE } from "@allod/files-server";
 import type { GalleryItem } from "@allod/photos-server";
 import { NAMES_FILE } from "@allod/seal";
 import type { Context } from "./context.ts";
@@ -64,7 +65,7 @@ function placeIndex(ctx: Context, lib: Pick<Library, "id" | "path">): PlaceIndex
         },
         onFail: (error) => ctx.log(`files ${lib.path}: watching stopped (${error.message})`),
         // Hidden names don't show, but for labels and the names of encrypted items.
-        skip: (name) => name.startsWith(".") && name !== LABELS_FILE && name !== NAMES_FILE,
+        skip: (name) => name.startsWith(".") && name !== ITEMS_FILE && name !== NAMES_FILE,
       }),
     };
     place = made;
@@ -120,6 +121,27 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Without watching (too many folders, a system that can't), read again after two minutes. */
 const REFRESH_AFTER = 2 * 60_000;
 
+async function sha256(path: string): Promise<string> {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+/** Notes how files with labels (or else something said of them) are now, to know them again. */
+async function noteFiles(place: PlaceIndex): Promise<void> {
+  const space = new FileSpace(place.root, { writable: true });
+  for (const { path, size, modified, hash } of place.index.unnoted()) {
+    const sha = hash
+      ? await space
+          .file(path)
+          .then(sha256)
+          .catch(() => undefined)
+      : undefined;
+    if (hash && !sha) continue;
+    await space.noteFile(path, { size, modified, ...(sha ? { sha256: sha } : {}) }).catch(() => {});
+  }
+}
+
 /** Reads the place again, until nothing changed while it was read. */
 function readPlace(ctx: Context, place: PlaceIndex): Promise<void> {
   place.run ??= (async () => {
@@ -134,12 +156,23 @@ function readPlace(ctx: Context, place: PlaceIndex): Promise<void> {
       place.read = true;
       // Files something else moved keep their labels.
       const space = new FileSpace(place.root, { writable: true });
-      for (const { from, to } of place.index.moved())
+      const hash = async (path: string) => {
+        const abs = await space.file(path);
+        return sha256(abs).catch(() => undefined);
+      };
+      for (const { from, to } of await place.index.moved((p) => hash(p).catch(() => undefined)))
         if (await space.followLabels(from, to).catch(() => false)) place.stale = true;
+      for (const path of place.index.twins()) {
+        await space.renewId(path).catch(() => {});
+        place.stale = true;
+      }
       if (!place.stale) break;
     }
     // Documents' text comes after, behind what is asked for.
-    void place.index.readTexts(place.root, textFor(ctx)).catch(() => {});
+    void place.index
+      .readTexts(place.root, textFor(ctx))
+      .then(() => noteFiles(place))
+      .catch(() => {});
   })().finally(() => {
     delete place.run;
   });

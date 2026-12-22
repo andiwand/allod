@@ -1,5 +1,6 @@
 export { BIN_DAYS, BIN_FOLDER, type BinItem, FileBin } from "./bin.ts";
-export { cleanLabel, cleanLabels, LABELS_FILE, type LabelLine } from "./labels.ts";
+export { cleanLabel, cleanLabels, ITEMS_FILE, type ItemLine } from "./items.ts";
+export { isShelf, LOOSE_FOLDER, looseItem, shelfFor } from "./loose.ts";
 export {
   type AllQuery,
   type AllSort,
@@ -15,6 +16,7 @@ export {
   encryptedDiskName,
   FileSpace,
   FileSpaceError,
+  type Moved,
   nameLine,
   validName,
 } from "./space.ts";

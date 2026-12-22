@@ -9,7 +9,14 @@
   or on several chosen, and on files added while the list is narrowed to a label. They are kept in
   a small hidden file in each folder and go along when things are moved, copied, deleted and
   restored; encrypted files' labels are encrypted.
-- **Unsorted.** Files in no folder no longer lie among the folders, but behind one entry.
+- **Unsorted.** Files needn't be in a folder. Those in none are behind one entry, and new files
+  added without a folder go there (on disk into `Unsorted/`, by month). Files already lying at the
+  top stay until you press Tidy up.
+- **Out of a folder and back.** A file or folder can be released from the folder structure and put
+  back where it was, also when that folder is gone by then. A folder stays together or is taken
+  apart into its files, with its name as their label. If the folder is shared, Allod asks first.
+- **Files are known by more than their path.** One with labels keeps them when another program
+  moves it, or saves it by deleting and writing it anew.
 - **Importing Google Drive again knows files you moved,** renamed or edited since (those imported
   from this version on), and can label what it brings.
 - **Files' index is on the config disk,** and is brought up to date when something changed instead

@@ -955,6 +955,15 @@ export class State {
           .run(to + r.path.slice(from.length), r.id);
   }
 
+  /** What is shared of a Files library, by anyone. */
+  sharesOf(libraryId: number): Share[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM share_links WHERE library_id = ? AND kind = 'files'")
+        .all(libraryId) as unknown as ShareRow[]
+    ).map(shareOf);
+  }
+
   /** What a user shares, newest first. */
   shares(userId: number): Share[] {
     return (

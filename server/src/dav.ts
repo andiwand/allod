@@ -971,7 +971,7 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
     const parentPath = to.slice(0, -1).join("/");
     if (same) {
       if (move) {
-        await from.space.move(rel.join("/"), parentPath, name, { overwrite });
+        await from.space.move(rel.join("/"), parentPath, name, { overwrite, saving: true });
         ctx.state.moveShares(c.id, rel.join("/"), to.join("/"));
       } else if (source.dir && !deep) {
         if (existing) await from.space.remove(to.join("/"));
