@@ -40,8 +40,8 @@ formats in the specs.
   threads and search, HTML in a sandbox.
 - **Files** ([spec](spec/files.md)) and **Documents** ([spec](spec/documents.md)): the server's
   folders, or all files by date and label whatever their folder; files released from their folder
-  and put back, or shown in several; WebDAV, a bin, zips; Office
-  files and PDFs shown, searched and edited, also together.
+  and put back, or shown in several; WebDAV (by label too), a bin, zips; Office files and PDFs
+  shown, searched and edited, also together.
 - **Notes** ([spec](spec/notes.md)): Markdown, notebooks, checklists, Keep import; changes made at
   once merged.
 - **Calendar** ([spec](spec/calendar.md)) and **Contacts** ([spec](spec/contacts.md)): `.ics`
@@ -118,8 +118,9 @@ Known gaps of what is built, by app. Details in each spec's open points.
 - **Notes:** changes shown letter by letter as typed; a rich editor.
 - **Photos:** AV1 videos get no preview (the image's small ffmpeg has no AV1 decoder); a better
   date arriving later doesn't move the file; open questions in [spec/photos.md](spec/photos.md).
-- **Files:** a label renamed or removed everywhere at once; an encrypted file replaced over WebDAV
-  loses its labels (the server can't read them).
+- **Files:** who a folder is shared with sees what it only shows, if its owner says so; a label
+  given or taken over WebDAV; a label renamed or removed everywhere at once; an encrypted file
+  replaced over WebDAV loses its labels (the server can't read them).
 - **Encryption:** Mail and Messages read in the browser (now on the server only); encrypting per
   mail account or chat; matching a WhatsApp export with a backup isn't done for encrypted chats;
   command-line imports into an encrypting Messages archive (the server names its chats).

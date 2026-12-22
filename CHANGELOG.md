@@ -18,6 +18,8 @@
 - **One file in several folders.** "Show here too" in "Move to…" lets a folder show a file or
   folder that is in another one. It is the same file everywhere; taking it out of a folder leaves
   the others as they are. Over WebDAV it shows in every folder too. People a folder is shared with don't see what it only shows.
+- **Labels over WebDAV.** Beside My files, "My files by label" has a folder for each label with its
+  files, to open and to save. Labels themselves are changed in Allod.
 - **Files are known by more than their path.** One with labels keeps them when another program
   moves it, or saves it by deleting and writing it anew.
 - **Importing Google Drive again knows files you moved,** renamed or edited since (those imported

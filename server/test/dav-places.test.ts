@@ -172,3 +172,58 @@ it("moves only which folder shows it, and takes out only the entry", async () =>
   await dav("PUT", at("S/Desk/Copy.txt"), { body: "copy" });
   expect(await read("S/Taxes/Invoice.txt")).toBe("four");
 });
+
+it("has a folder for each label, to look at and to save in", async () => {
+  const label = (paths: string[], add: string[]) =>
+    anna.call("POST", `/api/files/${id}/labels`, { paths, add });
+  await mkdir(join(root(), "L/Trip"), { recursive: true });
+  await mkdir(join(root(), "L/Home"), { recursive: true });
+  await writeFile(join(root(), "L/Trip/plan.txt"), "trip");
+  await writeFile(join(root(), "L/Home/plan.txt"), "home");
+  await label(["L/Home/plan.txt"], ["to do", "a/b"]);
+  await label(["L/Trip"], ["to do"]);
+  const top = "/dav/My%20files%20by%20label";
+  const names = async (path: string) =>
+    hrefs((await dav("PROPFIND", top + path, { headers: { depth: "1" } })).text)
+      .slice(1)
+      .map((h) => h.slice("/dav/My files by label/".length));
+  await expect
+    .poll(async () => hrefs((await dav("PROPFIND", "/dav/", { headers: { depth: "1" } })).text))
+    .toContain("/dav/My files by label/");
+  expect(await names("")).toEqual(["a-b/", "to do/"]);
+  expect(await names("/to%20do")).toEqual(["to do/plan.txt", "to do/plan (2).txt"]);
+  expect((await dav("GET", `${top}/to%20do/plan%20(2).txt`)).text).toBe("trip");
+  expect((await dav("PUT", `${top}/to%20do/plan%20(2).txt`, { body: "new" })).status).toBe(204);
+  expect(await read("L/Trip/plan.txt")).toBe("new");
+  expect((await dav("PROPFIND", `${top}/to%20do/plan%20(2).txt`)).text).toContain(
+    "<D:getcontentlength>3<",
+  );
+  // The folders are the labels: nothing is made, moved or deleted in them.
+  for (const [method, path] of [
+    ["DELETE", "/to%20do"],
+    ["DELETE", "/to%20do/plan.txt"],
+    ["PUT", "/to%20do/other.txt"],
+    ["MKCOL", "/new"],
+    ["MOVE", "/to%20do/plan.txt"],
+    ["PUT", ""],
+  ] as const)
+    expect(
+      (
+        await dav(method, top + path, {
+          ...to("L/x.txt"),
+          ...(method === "PUT" ? { body: "" } : {}),
+        })
+      ).status,
+      `${method} ${path}`,
+    ).toBe(403);
+  expect(
+    (
+      await dav("COPY", at("L/Home/plan.txt"), {
+        headers: { destination: `${base}${top}/to%20do/c.txt` },
+      })
+    ).status,
+  ).toBe(403);
+  expect(await read("L/Home/plan.txt")).toBe("home");
+  for (const path of ["/none", "/to%20do/none.txt", "/to%20do/plan.txt/x"])
+    expect((await dav("GET", top + path)).status).toBe(404);
+});

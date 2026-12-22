@@ -264,7 +264,7 @@ export class Context {
     for (const f of fetching) f.stop.abort();
     await Promise.all(fetching.map((f) => f.done));
     this.keys.close();
-    closeFileIndexes();
+    await closeFileIndexes();
     for (const sealer of this.sealers.values()) sealer.forget();
     this.sealers.clear();
     await this.queue.catch(() => {});

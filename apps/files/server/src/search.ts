@@ -648,6 +648,11 @@ export class FileIndex {
     };
   }
 
+  /** Whether any file or folder has a label. */
+  hasLabels(): boolean {
+    return this.db.prepare("SELECT 1 FROM labels LIMIT 1").get() !== undefined;
+  }
+
   /** The labels in use, most used first, with how many files show with each. */
   labels(): { name: string; count: number }[] {
     return this.db

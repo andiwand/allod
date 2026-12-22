@@ -1101,6 +1101,8 @@ export function buildApi(ctx: Context, setupCode: () => string | undefined) {
     if (!paths.length) throw new HttpError(400, "which files?");
     await files(() => space.label(paths, { add: strings(body.add), remove: strings(body.remove) }));
     changed();
+    // Read again now: WebDAV shows labels it knows, and doesn't look for new ones itself.
+    if (kind === "files") void freshIndex(ctx, ctx.access(userOf(req), libraryId(req)));
     return { ok: true };
   });
 

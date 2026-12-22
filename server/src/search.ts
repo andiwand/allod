@@ -30,6 +30,9 @@ interface PlaceIndex {
   /** Read since the server started: reading it again is quick. */
   read: boolean;
   run?: Promise<void>;
+  /** Being written down after a reading (see `noteFiles`): waited for when the server stops. */
+  noting?: Promise<void>;
+  closed?: true;
 }
 const indexes = new Map<number, PlaceIndex>();
 
@@ -75,6 +78,7 @@ function placeIndex(ctx: Context, lib: Pick<Library, "id" | "path">): PlaceIndex
 }
 
 function closePlace(place: PlaceIndex): void {
+  place.closed = true;
   place.watch.close();
   place.index.close();
 }
@@ -93,11 +97,13 @@ export function dropFileIndex(ctx: Context, libraryId: number): void {
   removeIndex(indexPath(ctx, libraryId));
 }
 
-export function closeFileIndexes(): void {
-  for (const p of indexes.values()) closePlace(p);
+export async function closeFileIndexes(): Promise<void> {
+  const places = [...indexes.values()];
+  for (const p of places) closePlace(p);
   indexes.clear();
   void textReader?.close();
   textReader = undefined;
+  await Promise.all(places.map((p) => p.noting?.catch(() => {})));
 }
 
 /**
@@ -121,9 +127,12 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Without watching (too many folders, a system that can't), read again after two minutes. */
 const REFRESH_AFTER = 2 * 60_000;
 
-async function sha256(path: string): Promise<string> {
+async function sha256(path: string, place: PlaceIndex): Promise<string> {
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  for await (const chunk of createReadStream(path)) {
+    if (place.closed) throw new Error("closed");
+    hash.update(chunk);
+  }
   return hash.digest("hex");
 }
 
@@ -131,12 +140,14 @@ async function sha256(path: string): Promise<string> {
 async function noteFiles(place: PlaceIndex): Promise<void> {
   const space = new FileSpace(place.root, { writable: true });
   for (const { path, size, modified, hash } of place.index.unnoted()) {
+    if (place.closed) return;
     const sha = hash
       ? await space
           .file(path)
-          .then(sha256)
+          .then((abs) => sha256(abs, place))
           .catch(() => undefined)
       : undefined;
+    if (place.closed) return;
     if (hash && !sha) continue;
     await space.noteFile(path, { size, modified, ...(sha ? { sha256: sha } : {}) }).catch(() => {});
   }
@@ -158,7 +169,7 @@ function readPlace(ctx: Context, place: PlaceIndex): Promise<void> {
       const space = new FileSpace(place.root, { writable: true });
       const hash = async (path: string) => {
         const abs = await space.file(path);
-        return sha256(abs).catch(() => undefined);
+        return sha256(abs, place).catch(() => undefined);
       };
       for (const { from, to } of await place.index.moved((p) => hash(p).catch(() => undefined)))
         if (await space.followLabels(from, to).catch(() => false)) place.stale = true;
@@ -170,7 +181,11 @@ function readPlace(ctx: Context, place: PlaceIndex): Promise<void> {
     // Documents' text comes after, behind what is asked for.
     void place.index
       .readTexts(place.root, textFor(ctx))
-      .then(() => noteFiles(place))
+      .then(() => {
+        if (place.closed) return;
+        place.noting = noteFiles(place);
+        return place.noting;
+      })
       .catch(() => {});
   })().finally(() => {
     delete place.run;
@@ -206,6 +221,17 @@ export async function freshIndex(
   }
   const done = await Promise.race([run.then(() => true), sleep(4000).then(() => false)]);
   return { index, reading: !done };
+}
+
+/**
+ * Whether anything in a Files library has a label, as far as is known: it is only read for this if
+ * it wasn't since the server started (labels given in Allod have it read, see the API).
+ */
+export async function hasLabels(ctx: Context, lib: Pick<Library, "id" | "path">): Promise<boolean> {
+  const place = placeIndex(ctx, lib);
+  // Not waited for: until it is, what was known before the server started counts.
+  if (!place.read) await freshIndex(ctx, lib, { wait: false });
+  return place.index.hasLabels();
 }
 
 /** Where things of a Files library are by their id, for its `FileSpace` (see "In several folders"). */

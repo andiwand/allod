@@ -340,6 +340,14 @@ drive").
     Sending a photo again is harmless: the intake knows it. The collection lists what was sent
     since the server started (MKCOL makes folders there, DELETE only forgets an entry: a
     backup app tidying up never deletes photos); reading files back is done in Photos.
+  - **"<place> by label"** ("My files by label") for My files and folders an admin gives, once
+    something in them has a label: a folder for each label, with the files that have it (also from
+    a folder they are in), whatever their folder; what is kept out of All files, and encrypted
+    files (the server can't read their labels), aren't there. Of two files with the same name one
+    gets " (2)"; a "/" in a label shows as "-". They can be opened, and saved by writing over
+    them. Everything else is refused: a label folder deleted in a file manager would take the
+    label from all its files, with no way back. It is beside the place, not in it, so syncing
+    the place doesn't fetch files twice.
 - **Methods:** OPTIONS (no sign-in needed; `DAV: 1, 2`), PROPFIND (Depth 0 or 1; infinity is
   refused with `propfind-finite-depth`; displayname, resourcetype, getcontentlength,
   getlastmodified, creationdate, getetag, getcontenttype, supportedlock, lockdiscovery, and when

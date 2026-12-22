@@ -26,6 +26,7 @@ import { buildGroupware, GROUPWARE_ROOTS } from "./caldav.ts";
 import { AccessError, type Context, formatBytes, QuotaError } from "./context.ts";
 import { contentType, HttpError, type Request, sendFile } from "./http.ts";
 import { type ImportRun, importKinds } from "./imports.ts";
+import { freshIndex, hasLabels } from "./search.ts";
 import { type LibraryAccess, StateError, type User } from "./state.ts";
 import { diskSpace } from "./usage.ts";
 
@@ -144,6 +145,7 @@ if (!importKinds.some((k) => k.id === INTAKE_KIND)) {
 
 type Collection =
   | { kind: "place"; name: string; id: number }
+  | { kind: "labels"; name: string; id: number }
   | { kind: "intake"; name: string; lib: LibraryAccess };
 
 /** A name that works as a path segment everywhere: no slashes, not hidden. */
@@ -652,6 +654,13 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
         id: place.id,
         make: (name) => ({ kind: "place", name, id: place.id }),
       });
+      const lib = place.kind === "files" ? ctx.state.libraryById(place.id) : undefined;
+      if (lib && (await hasLabels(ctx, lib)))
+        wanted.push({
+          name: `${segmentName(place.name, place.id)} by label`,
+          id: place.id + 0.25,
+          make: (name) => ({ kind: "labels", name, id: place.id }),
+        });
     }
     for (const lib of ctx.state.librariesFor(user.id)) {
       if (lib.app !== "photos" || lib.role === "read") continue;
@@ -740,7 +749,8 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
                 dir: true,
                 size: 0,
                 modified: info?.mtime ?? new Date(),
-                writable: c.kind === "intake" || (await placeWritable(user, c.id)),
+                writable:
+                  c.kind === "intake" || (c.kind === "place" && (await placeWritable(user, c.id))),
               },
               request,
             ),
@@ -1086,6 +1096,8 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
     const dest = destinationOf(req);
     const target = await collectionOf(user, dest[0]);
     if (!target) throw new HttpError(409, "the folder it goes into is not there");
+    if (target.kind === "labels")
+      throw new HttpError(403, "these folders come from the labels, which are changed in Allod");
     if (target.kind !== "place")
       throw new HttpError(403, "Photos upload takes new files only (PUT them there)");
     const wanted = dest.slice(1);
@@ -1252,6 +1264,138 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
       hrefOf([collection, ...rel], false),
     )}</D:href></D:lockroot></D:activelock></D:lockdiscovery></D:prop>\n`;
     send(req, 200, body, { "content-type": XML_TYPE, "lock-token": `<${token}>` });
+  }
+
+  // ---------- a place by label: a folder per label, with the files that have it ----------
+
+  /**
+   * Made from the labels, not folders on disk: to look at, and to save in the files that are
+   * there. Labels are given and taken in Allod; deleting a folder here would else take them from
+   * everything in it.
+   */
+  async function byLabel(
+    req: Request,
+    user: User,
+    c: Extract<Collection, { kind: "labels" }>,
+    rel: string[],
+  ): Promise<void> {
+    const { space, changed, owner } = await ctx.space(user, c.id);
+    const lib = ctx.access(user, c.id);
+    const { index } = await freshIndex(ctx, lib);
+    const method = req.method;
+    const refuse = () => {
+      throw new HttpError(403, "these folders come from the labels, which are changed in Allod");
+    };
+    const labels = distinctNames(
+      index
+        .labels()
+        .filter((l) => l.count > 0)
+        .map((l) => ({ label: l.name, name: segmentName(l.name, c.id), dir: true }))
+        .sort((a, b) => (a.label < b.label ? -1 : 1)),
+    );
+    const [folder, name, ...more] = rel;
+    const label = labels.find((l) => l.shown === folder)?.label;
+    const files =
+      label === undefined
+        ? []
+        : distinctNames(
+            index
+              .all({ labels: [label], limit: 1_000_000 })
+              .entries.sort((a, b) => (a.path < b.path ? -1 : 1)),
+          );
+    const file = name === undefined ? undefined : files.find((f) => f.shown === name);
+    const there = more.length === 0 && (name !== undefined ? file : folder === undefined || label);
+    if (!there) {
+      if (["GET", "HEAD", "PROPFIND"].includes(method)) throw new HttpError(404, "no such file");
+      refuse();
+    }
+    const dirAt = (segments: string[]): Resource => ({
+      href: hrefOf([c.name, ...segments], true),
+      name: segments.at(-1) ?? c.name,
+      dir: true,
+      size: 0,
+      modified: new Date(index.lastRefresh || Date.now()),
+      writable: false,
+    });
+    const fileAt = (f: Entry & { shown: string }): Resource => ({
+      href: hrefOf([c.name, folder as string, f.shown], false),
+      name: f.shown,
+      dir: false,
+      size: f.size,
+      modified: new Date(f.modified),
+      etag: etagOf(f),
+      writable: space.writable,
+    });
+
+    switch (method) {
+      case "PROPFIND": {
+        const request = propRequest(await readText(req));
+        const deep = depthOf(req) === "1";
+        // As it is now, not as the index knew it.
+        if (file) {
+          const now = { ...(await space.info(file.path)), shown: file.shown };
+          multistatus(req, [responseXml(fileAt(now), request)]);
+          return;
+        }
+        const below = !deep
+          ? []
+          : folder === undefined
+            ? labels.map((l) => dirAt([l.shown]))
+            : files.map(fileAt);
+        multistatus(
+          req,
+          [dirAt(folder === undefined ? [] : [folder]), ...below].map((r) =>
+            responseXml(r, request),
+          ),
+        );
+        return;
+      }
+      case "GET":
+      case "HEAD": {
+        if (file) {
+          await sendFile(req, await space.file(file.path), {
+            cache: "private, no-cache",
+            untrusted: true,
+          });
+          return;
+        }
+        const names =
+          folder === undefined ? labels.map((l) => `${l.shown}/`) : files.map((f) => f.shown);
+        send(req, 200, `${names.join("\n")}\n`);
+        return;
+      }
+      case "PUT": {
+        if (!file) return refuse();
+        if (!space.writable) throw new HttpError(403, "you can only look at this folder");
+        if (req.raw.headers["content-range"])
+          throw new HttpError(400, "send the whole file; partial PUT isn't supported");
+        const existing = await space.info(file.path);
+        preconditions(req, etagOf(existing));
+        const left = await room(owner, existing.size);
+        checkLength(req, left);
+        const modified = modifiedHint(req);
+        await space.write(file.path, req.raw, {
+          overwrite: true,
+          ...(Number.isFinite(left) ? { limit: left } : {}),
+          ...(modified ? { modified } : {}),
+        });
+        changed();
+        send(req, 204, "", {
+          etag: etagOf(await space.info(file.path)),
+          ...(modified ? { "x-oc-mtime": "accepted" } : {}),
+        });
+        return;
+      }
+      case "LOCK":
+        if (!file || !space.writable) return refuse();
+        await lock(req, rel, c.name);
+        return;
+      case "UNLOCK":
+        send(req, 204);
+        return;
+      default:
+        refuse();
+    }
   }
 
   // ---------- an upload collection: into Photos ----------
@@ -1533,6 +1677,7 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
       if (!c) throw new HttpError(404, "no such place");
       if (req.method === "POST") await known(req, user, c);
       else if (c.kind === "intake") await intake(req, user, c, segments.slice(1));
+      else if (c.kind === "labels") await byLabel(req, user, c, segments.slice(1));
       else await place(req, user, c, segments.slice(1));
     } catch (error) {
       if (req.res.headersSent) {
