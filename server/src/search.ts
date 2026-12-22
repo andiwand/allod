@@ -162,10 +162,9 @@ function readPlace(ctx: Context, place: PlaceIndex): Promise<void> {
       };
       for (const { from, to } of await place.index.moved((p) => hash(p).catch(() => undefined)))
         if (await space.followLabels(from, to).catch(() => false)) place.stale = true;
-      for (const path of place.index.twins()) {
-        await space.renewId(path).catch(() => {});
-        place.stale = true;
-      }
+      // Where nothing can be written, two keep one id, and nothing is read again for it.
+      for (const path of place.index.twins())
+        if (await space.renewId(path).catch(() => false)) place.stale = true;
       if (!place.stale) break;
     }
     // Documents' text comes after, behind what is asked for.

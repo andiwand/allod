@@ -371,16 +371,22 @@ export class FileSpace {
     }).catch(() => {});
   }
 
-  /** Gives an entry another id: a copy something else made came with the first one's. */
-  async renewId(path: string): Promise<void> {
+  /**
+   * Gives an entry another id: a copy something else made came with the first one's. Answers
+   * whether it has one now.
+   */
+  async renewId(path: string): Promise<boolean> {
     const abs = await this.resolve(path);
+    let renewed = false;
     await this.changeItems(dirname(abs), (lines) => {
       const line = lines.get(basename(abs));
       if (!line) return false;
       const { id: _, from: __, ...rest } = line;
       lines.set(line.name, rest);
+      renewed = true;
       return true;
-    }).catch(() => {});
+    });
+    return renewed;
   }
 
   /** The labels of a file something else moved (from `from` to `to`, paths) follow it. */
@@ -672,7 +678,11 @@ export class FileSpace {
   async tidy(): Promise<Moved[]> {
     this.mustWrite();
     const moved: Moved[] = [];
-    for (const e of await this.list("")) if (!e.dir) moved.push(...(await this.release(e.path)));
+    for (const e of await this.list("")) {
+      // A link stays: it may lead somewhere by where it lies.
+      if (e.dir || (await lstat(join(this.root, e.path))).isSymbolicLink()) continue;
+      moved.push(...(await this.release(e.path)));
+    }
     return moved;
   }
 
