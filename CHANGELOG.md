@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.26.0 — 2026-12-22
 
 - **Files opens on all your files.** Every file whatever its folder, newest first (or by name,
   size or when it was added), narrowed by label, kind and words. The folders are one tap away, as
-  they were. Nothing moves on disk. A folder can be kept out of the list, a phone backup say.
+  they were. Looking moves nothing on disk. A folder can be kept out of the list, a phone backup say.
 - **Labels in Files.** On files and folders (a folder's count for everything in it), one at a time
   or on several chosen, and on files added while the list is narrowed to a label. They are kept in
   a small hidden file in each folder and go along when things are moved, copied, deleted and
@@ -17,7 +17,9 @@
   apart into its files, with its name as their label. If the folder is shared, Allod asks first.
 - **One file in several folders.** "Show here too" in "Move to…" lets a folder show a file or
   folder that is in another one. It is the same file everywhere; taking it out of a folder leaves
-  the others as they are. Over WebDAV it shows in every folder too. People a folder is shared with don't see what it only shows.
+  the others as they are. People a folder is shared with don't see what it only shows. Over WebDAV
+  it is in every folder too: a shown file can be opened and saved, not renamed, and what is in a
+  shown folder can only be looked at.
 - **Labels over WebDAV.** Beside My files, "My files by label" has a folder for each label with its
   files, to open and to save. Labels themselves are changed in Allod.
 - **Files are known by more than their path.** One with labels keeps them when another program
