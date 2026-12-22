@@ -8,7 +8,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, extname, join, relative, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
   type Entry,
@@ -475,6 +475,117 @@ function preconditions(req: Request, etag: string | undefined): void {
   }
 }
 
+/** Where a path a client asks for really is, in a place whose folders show things of others too. */
+interface Followed {
+  /** The real path (as asked for, where nothing is there). */
+  path: string;
+  /** It is something the folder only shows. */
+  extra?: { folder: string; id: string };
+  /** It is in a folder that is only shown where the client looks. */
+  inside: boolean;
+  /** The real folders on the way, for `namedExtras`. */
+  way: string[];
+}
+
+/** Names as they are, a taken one with " (2)": the same names for the same things each time. */
+function distinctNames<T extends { name: string; dir: boolean }>(
+  list: readonly T[],
+  taken: Iterable<string> = [],
+): (T & { shown: string })[] {
+  const used = new Set([...taken].map((n) => n.toLowerCase()));
+  return list.map((e) => {
+    const ext = e.dir ? "" : extname(e.name);
+    const stem = e.name.slice(0, e.name.length - ext.length);
+    let shown = e.name;
+    for (let n = 2; used.has(shown.toLowerCase()); n++) shown = `${stem} (${n})${ext}`;
+    used.add(shown.toLowerCase());
+    return { ...e, shown };
+  });
+}
+
+/**
+ * What a folder shows of other folders, each under a name free in it. Not a folder the client came
+ * through: one that reads everything below would never end.
+ */
+async function namedExtras(space: FileSpace, folder: string, way: readonly string[]) {
+  const extras = (await space.extras(folder)).filter(
+    (e) => !e.dir || ![...way, folder].some((w) => w === e.path || w.startsWith(`${e.path}/`)),
+  );
+  if (!extras.length) return [];
+  extras.sort((a, b) => (a.path < b.path ? -1 : 1));
+  return distinctNames(
+    extras,
+    (await space.list(folder)).map((e) => e.name),
+  );
+}
+
+async function follow(space: FileSpace, rel: readonly string[]): Promise<Followed> {
+  const there = (path: string) =>
+    space.info(path).then(
+      () => true,
+      () => false,
+    );
+  const asked = rel.join("/");
+  if (!rel.length || (await there(asked))) return { path: asked, inside: false, way: [] };
+  let at = "";
+  let inside = false;
+  const way: string[] = [];
+  for (const [i, name] of rel.entries()) {
+    const next = at ? `${at}/${name}` : name;
+    if (await there(next)) {
+      at = next;
+      continue;
+    }
+    const found = (await namedExtras(space, at, way).catch(() => [])).find((e) => e.shown === name);
+    // Nothing there: a new name, maybe, in the folder come to.
+    if (!found) return { path: [next, ...rel.slice(i + 1)].join("/"), inside, way };
+    if (i === rel.length - 1)
+      return {
+        path: found.path,
+        extra: { folder: at, id: found.id ?? "" },
+        inside,
+        way: [...way, at],
+      };
+    way.push(at);
+    at = found.path;
+    inside = true;
+  }
+  return { path: at, inside, way };
+}
+
+/**
+ * Shown things just taken out of a folder, by the folder and their name there: a program that
+ * saves by deleting and writing anew still means the same file.
+ */
+const takenOut = new Map<string, { path: string; at: number }>();
+const TAKEN_MS = 2 * 60_000;
+const takenKey = (space: FileSpace, folder: string, name: string) =>
+  `${space.root}\0${folder}\0${name}`;
+
+async function takeOut(space: FileSpace, rel: string[], to: Followed): Promise<void> {
+  if (!to.extra) return;
+  const now = Date.now();
+  for (const [key, t] of takenOut) if (now - t.at > TAKEN_MS) takenOut.delete(key);
+  await space.removePlace(to.extra.folder, to.extra.id);
+  takenOut.set(takenKey(space, to.extra.folder, rel.at(-1) as string), { path: to.path, at: now });
+}
+
+/** Where something new at this path goes: to the shown file that was taken out there just now. */
+async function putAnew(space: FileSpace, to: Followed): Promise<Followed> {
+  const parts = to.path.split("/");
+  const name = parts.pop() as string;
+  const folder = parts.join("/");
+  const key = takenKey(space, folder, name);
+  const taken = takenOut.get(key);
+  takenOut.delete(key);
+  if (!taken || Date.now() - taken.at > TAKEN_MS) return to;
+  const back = await space.addPlace(taken.path, folder).then(
+    () => true,
+    () => false,
+  );
+  return back ? { ...to, path: taken.path } : to;
+}
+
 const notFound = (error: unknown) => {
   if (error instanceof FileSpaceError && error.status === 404) return undefined;
   throw error;
@@ -671,20 +782,23 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
     rel: string[],
   ): Promise<void> {
     const { space, changed, owner, kind } = await ctx.space(user, c.id);
-    const path = rel.join("/");
     const method = req.method;
-    const resource = (e: Entry, segments: string[]): Resource => ({
+    const resource = (e: Entry, segments: string[], shown = false): Resource => ({
       href: hrefOf(segments, e.dir),
       name: segments.at(-1) ?? c.name,
       dir: e.dir,
       size: e.size,
       modified: new Date(e.modified),
       ...(e.dir ? {} : { etag: etagOf(e) }),
-      writable: space.writable,
+      writable: space.writable && !to.inside && !shown,
     });
     const mustWrite = () => {
       if (!space.writable) throw new HttpError(403, "you can only look at this folder");
+      // Deleting a folder, many clients delete what is in it first: the real things.
+      if (to.inside)
+        throw new HttpError(403, "this folder is really in another one; change it there");
     };
+    let to: Followed = { path: rel.join("/"), inside: false, way: [] };
 
     if (hidden(rel)) {
       // Hidden files can't be reached; what clients write there anyway (._ files) is let go.
@@ -701,6 +815,11 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
       else throw new HttpError(404, "no such file");
       return;
     }
+
+    if (kind === "files") to = await follow(space, rel);
+    // Where it really is: the same as asked for, but for what a folder only shows.
+    const path = to.path;
+    const real = path.split("/").filter(Boolean);
 
     switch (method) {
       case "PROPFIND": {
@@ -744,6 +863,8 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
             if (shown.has(path ? `${path}/${e.name}` : e.name)) continue;
             out.push(responseXml(resource(e, [...segments, e.name]), request));
           }
+          for (const e of await namedExtras(space, path, to.way))
+            out.push(responseXml(resource(e, [...segments, e.shown], e.dir), request));
           const taken = new Set(listed.map((e) => e.name));
           for (const a of arrived) {
             if (taken.has(a.name)) continue;
@@ -784,7 +905,11 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
         }
         const self = await space.info(path);
         if (self.dir) {
-          const names = (await space.list(path)).map((e) => (e.dir ? `${e.name}/` : e.name));
+          const shown = await namedExtras(space, path, to.way);
+          const names = [
+            ...(await space.list(path)),
+            ...shown.map((e) => ({ ...e, name: e.shown })),
+          ].map((e) => (e.dir ? `${e.name}/` : e.name));
           send(req, 200, `${names.join("\n")}\n`);
           return;
         }
@@ -799,8 +924,10 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
         if (rel.length === 0) throw new HttpError(405, "this is a folder");
         if (req.raw.headers["content-range"])
           throw new HttpError(400, "send the whole file; partial PUT isn't supported");
-        const existing = await space.info(path).catch(notFound);
+        let existing = await space.info(path).catch(notFound);
         if (existing?.dir) throw new HttpError(405, "this is a folder");
+        const target = existing || kind !== "files" ? path : (await putAnew(space, to)).path;
+        if (target !== path) existing = await space.info(target).catch(notFound);
         // Sent again under a name that arrived encrypted: the new one takes its place.
         const before =
           existing || kind !== "files" ? undefined : await ctx.arrivals.get(space.root, path);
@@ -808,7 +935,7 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
         const left = await room(owner, existing?.size ?? 0);
         checkLength(req, left);
         const modified = modifiedHint(req);
-        const folder = await space.resolve(rel.slice(0, -1).join("/"));
+        const folder = await space.resolve(real.slice(0, -1).join("/"));
         if (!existing && kind === "files" && (await encryptionRule(space.root, folder))) {
           // Into a folder that encrypts: encrypted as it streams in; never plain on disk.
           let received = 0;
@@ -843,7 +970,7 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
           send(req, 201, "", { etag, ...(modified ? { "x-oc-mtime": "accepted" } : {}) });
           return;
         }
-        const written = await space.write(path, req.raw, {
+        const written = await space.write(target, req.raw, {
           overwrite: req.raw.headers["if-none-match"] !== "*",
           ...(Number.isFinite(left) ? { limit: left } : {}),
           ...(modified ? { modified } : {}),
@@ -865,9 +992,9 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
         if (body) throw new HttpError(415, "MKCOL takes no body");
         if (await space.info(path).catch(notFound))
           throw new HttpError(405, "this is there already");
-        const parent = await space.info(rel.slice(0, -1).join("/")).catch(notFound);
+        const parent = await space.info(real.slice(0, -1).join("/")).catch(notFound);
         if (!parent?.dir) throw new HttpError(409, "the folder it goes into is not there");
-        await space.mkdir(rel.slice(0, -1).join("/"), rel.at(-1) as string);
+        await space.mkdir(real.slice(0, -1).join("/"), real.at(-1) as string);
         changed();
         send(req, 201);
         return;
@@ -890,6 +1017,13 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
         }
         const existing = await space.info(path);
         if (!existing.dir) preconditions(req, etagOf(existing));
+        if (to.extra) {
+          // Only shown here: this folder doesn't any more, and the thing stays where it is.
+          await takeOut(space, rel, to);
+          changed();
+          send(req, 204);
+          return;
+        }
         // Into the place's bin, as in Files.
         await new FileBin(space).trash(path, user.username);
         changed();
@@ -898,7 +1032,7 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
       }
       case "COPY":
       case "MOVE": {
-        await copyOrMove(req, user, { space, changed }, c, rel);
+        await copyOrMove(req, user, { space, changed, kind }, c, rel, to);
         return;
       }
       case "PROPPATCH": {
@@ -939,33 +1073,60 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
   async function copyOrMove(
     req: Request,
     user: User,
-    from: { space: FileSpace; changed: () => void },
+    from: { space: FileSpace; changed: () => void; kind: string },
     c: Extract<Collection, { kind: "place" }>,
-    rel: string[],
+    asked: string[],
+    found: Followed,
   ): Promise<void> {
+    const rel = found.path.split("/").filter(Boolean);
     const move = req.method === "MOVE";
     if (rel.length === 0) throw new HttpError(403, "a place itself can't be moved or copied");
-    if (move && !from.space.writable) throw new HttpError(403, "you can only look at this folder");
+    if (move && (!from.space.writable || found.inside))
+      throw new HttpError(403, "you can only look at this folder");
     const dest = destinationOf(req);
     const target = await collectionOf(user, dest[0]);
     if (!target) throw new HttpError(409, "the folder it goes into is not there");
     if (target.kind !== "place")
       throw new HttpError(403, "Photos upload takes new files only (PUT them there)");
-    const to = dest.slice(1);
-    if (to.length === 0) throw new HttpError(403, "a place itself can't be replaced");
+    const wanted = dest.slice(1);
+    if (wanted.length === 0) throw new HttpError(403, "a place itself can't be replaced");
     const overwrite = String(req.raw.headers.overwrite ?? "T").toUpperCase() !== "F";
     const deep = String(req.raw.headers.depth ?? "infinity").toLowerCase() !== "0";
     const same = target.id === c.id;
-    if (same && to.join("/") === rel.join("/"))
+    if (same && wanted.join("/") === asked.join("/"))
       throw new HttpError(403, "the source and the destination are the same");
     const dst = same
       ? { ...from, owner: undefined as User | undefined }
       : await ctx.space(user, target.id);
     if (!dst.space.writable) throw new HttpError(403, "you can only look at that folder");
+    let there: Followed = { path: wanted.join("/"), inside: false, way: [] };
+    if (dst.kind === "files") {
+      there = await follow(dst.space, wanted);
+      if (there.inside)
+        throw new HttpError(403, "that folder is really in another one; change it there");
+      if (move && found.extra) {
+        await moveShown(from, dst, found, asked, there, same);
+        send(req, 201);
+        return;
+      }
+      const fresh = !(await dst.space.info(there.path).catch(notFound));
+      if (fresh && !(await from.space.info(rel.join("/"))).dir)
+        there = await putAnew(dst.space, there);
+      if (same && there.extra && there.path === found.path) {
+        if (!move) throw new HttpError(403, "that folder shows it already");
+        // Into a folder that showed it: it is there for real now, once.
+        there = { ...there, path: [there.extra.folder, wanted.at(-1)].filter(Boolean).join("/") };
+        delete there.extra;
+      }
+    }
+    const to = there.path.split("/");
     const source = await from.space.info(rel.join("/"));
     const parent = await dst.space.info(to.slice(0, -1).join("/")).catch(notFound);
     if (!parent?.dir) throw new HttpError(409, "the folder it goes into is not there");
     const existing = await dst.space.info(to.join("/")).catch(notFound);
+    // Replaced is only a shown file's content: never a folder that is really somewhere else.
+    if (there.extra && (existing?.dir || source.dir))
+      throw new HttpError(403, "this is really in another folder; change it there");
     if (existing && !overwrite) throw new HttpError(412, `${to.at(-1)} is there already`);
     const name = to.at(-1) as string;
     const parentPath = to.slice(0, -1).join("/");
@@ -999,6 +1160,26 @@ export function buildDav(ctx: Context, options: { quietMs?: number } = {}) {
       }
     }
     send(req, existing ? 204 : 201);
+  }
+
+  /** Another folder shows it instead: the thing itself stays where it is. */
+  async function moveShown(
+    from: { space: FileSpace; changed: () => void },
+    dst: { space: FileSpace },
+    source: Followed,
+    asked: string[],
+    to: Followed,
+    same: boolean,
+  ): Promise<void> {
+    const parts = to.path.split("/");
+    const name = parts.pop();
+    if (!same || name !== asked.at(-1))
+      throw new HttpError(403, "this is really in another folder; rename or move it there");
+    if (await dst.space.info(to.path).catch(notFound))
+      throw new HttpError(412, `${name} is there already`);
+    await from.space.addPlace(source.path, parts.join("/"));
+    await from.space.removePlace(source.extra?.folder ?? "", source.extra?.id ?? "");
+    from.changed();
   }
 
   async function treeBytes(space: FileSpace, path: string): Promise<number> {

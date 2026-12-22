@@ -186,6 +186,12 @@ made of folders or across disks, and nothing says which files are the same.
   thing itself takes it from every folder, and the note says from which; restored, it is back in
   all of them. Moving a shown entry changes which folder shows it.
 - **Folders** can be shown too, but not in themselves.
+- **Over WebDAV** they are listed too, one whose name is taken with " (2)". Reading and writing a
+  shown file is reading and writing the real one, also for a program that saves by a temporary
+  file or by deleting first. DELETE takes out only the entry, MOVE to another folder moves only
+  the entry, COPY makes a file of its own; a new name is refused (rename it where it is). What is
+  *in* a shown folder can only be looked at: Finder and others delete a folder by deleting what is
+  in it first, which would be the real things. A folder shown somewhere below itself is left out.
 - **Not shown** in a file manager on the disk, in zips of the folder, nor to people the folder is
   shared with, who would otherwise reach outside of what they were given: the Share dialog says
   how many things that are. In All files and in search a file is there once.
