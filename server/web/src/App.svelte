@@ -11,7 +11,6 @@ import {
   get,
   Icon,
   type Library,
-  LockButton,
   loadSeal,
   onUnauthorized,
   post,
@@ -189,7 +188,6 @@ $effect(() => {
           <span class="avatar">{user.displayName.slice(0, 1).toUpperCase()}</span>
           <span><strong>{user.displayName}</strong><small>@{user.username}</small></span>
         </button>
-        <LockButton />
         <button class="icon-btn" onclick={signOut} aria-label="Sign out" title="Sign out"><Icon name="logout" /></button>
       </div>
     </aside>

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **No lock button next to your name any more.** Lock and unlock under your name → Encryption;
+  opening something encrypted still asks to unlock.
+
 ## 0.26.0 — 2026-12-22
 
 - **Files opens on all your files.** Every file whatever its folder, newest first (or by name,

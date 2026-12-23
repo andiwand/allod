@@ -191,7 +191,7 @@ async function finish(e: SubmitEvent) {
       <span class="badge"><Icon name="lock" size={28} /></span>
       <p>
         Your key is made and this browser is unlocked. Encrypted things show a small lock.
-        Use the lock button to lock them again.
+        To lock them again: your name → Encryption → Lock.
       </p>
     </div>
   {/if}
